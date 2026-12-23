@@ -40,6 +40,10 @@ FastCert is a modular ACME and TLS certificate lifecycle library for Go. Its roo
 | `dns/libdns` | Lightweight `libdns` DNS-01 adapter and 31 built-in providers (`cloudflare`, `alidns`, `tencentcloud`, `huaweicloud`, `volcengine`, `edgeone`, `westcn`, `porkbun`, `gandi`, `namecheap`, `namesilo`, `namedotcom`, `spaceship`, `vercel`, `bunny`, `desec`, `netcup`, `ionos`, `cloudns`, `he`, `easydns`, `digitalocean`, `hetzner`, `duckdns`, `dynv6`, `njalla`, `acmedns`, `rfc2136`, `powerdns`, `unifi`, `godaddy`) |
 | `dns/libdns/route53` | Isolated AWS Route 53 `libdns` provider submodule |
 | `dns/libdns/googleclouddns` | Isolated Google Cloud DNS `libdns` provider submodule |
+| `dns/libdns/azure` | Isolated Azure DNS `libdns` provider submodule (`go 1.26.0`) |
+| `dns/libdns/oraclecloud` | Isolated Oracle Cloud Infrastructure DNS `libdns` provider submodule |
+| `dns/libdns/linode` | Isolated Linode (Akamai Cloud) DNS `libdns` provider submodule |
+| `dns/libdns/netlify` | Isolated Netlify DNS `libdns` provider submodule |
 | `dns/lego` | Compatibility DNS-01 provider layer backed by `lego/v5` |
 | `store/sql/integration` | Real SQLite integration tests for `store/sql` |
 | `test/pebble` | Embedded Pebble v2 + in-memory authoritative DNS end-to-end conformance suite |

@@ -40,6 +40,10 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 | `dns/libdns` | 轻量 `libdns` DNS-01 适配层及 31 家内置提供商（`cloudflare`、`alidns`、`tencentcloud`、`huaweicloud`、`volcengine`、`edgeone`、`westcn`、`porkbun`、`gandi`、`namecheap`、`namesilo`、`namedotcom`、`spaceship`、`vercel`、`bunny`、`desec`、`netcup`、`ionos`、`cloudns`、`he`、`easydns`、`digitalocean`、`hetzner`、`duckdns`、`dynv6`、`njalla`、`acmedns`、`rfc2136`、`powerdns`、`unifi`、`godaddy`） |
 | `dns/libdns/route53` | 物理隔离的 AWS Route 53 `libdns` 提供商子模块 |
 | `dns/libdns/googleclouddns` | 物理隔离的 Google Cloud DNS `libdns` 提供商子模块 |
+| `dns/libdns/azure` | 物理隔离的 Azure DNS `libdns` 提供商子模块（`go 1.26.0`） |
+| `dns/libdns/oraclecloud` | 物理隔离的 Oracle Cloud Infrastructure DNS `libdns` 提供商子模块 |
+| `dns/libdns/linode` | 物理隔离的 Linode（Akamai Cloud）DNS `libdns` 提供商子模块 |
+| `dns/libdns/netlify` | 物理隔离的 Netlify DNS `libdns` 提供商子模块 |
 | `dns/lego` | 基于 `lego/v5` 的兼容 DNS-01 提供商适配层 |
 | `store/sql/integration` | `store/sql` 的真实 SQLite 集成测试 |
 | `test/pebble` | 嵌入式 Pebble v2 + 内存权威 DNS 端到端一致性测试套件 |

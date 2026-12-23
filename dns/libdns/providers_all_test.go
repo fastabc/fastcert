@@ -31,7 +31,7 @@ func TestLightweightProvidersRegistered(t *testing.T) {
 			t.Fatalf("New(%q) failed: prov=%v err=%v", want, prov, err)
 		}
 	}
-	for _, forbidden := range []string{"route53", "googleclouddns", "azure", "oraclecloud"} {
+	for _, forbidden := range []string{"route53", "googleclouddns", "azure", "oraclecloud", "linode", "netlify"} {
 		if slices.Contains(names, forbidden) {
 			t.Fatalf("heavy provider %q must stay isolated from dns/libdns", forbidden)
 		}
