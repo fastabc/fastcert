@@ -1,0 +1,134 @@
+# FastCert
+
+[![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](go.mod)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+FastCert is a modular ACME and TLS certificate lifecycle library for Go. Its root module has **zero third-party dependencies**—relying only on the Go standard library and `github.com/fastabc/fastkit`—while protocol issuers, DNS propagation checkers, DNS-01 providers, database drivers, and integration tests are isolated in opt-in submodules.
+
+## Features
+
+- **Crash-safe transactional state machine**: persists `Order.Ordering` checkpoints before calling the CA, prevents blind re-ordering (`order_unconfirmed`), keeps candidate certificates for deploy retries, and requires exact `DeployReceipt` verification before adoption.
+- **First-class multi-SAN & RFC 8738 IP certificates**: supports combined wildcard/apex DNS SANs, public IP SANs, and ACME issuance profiles (`auto`, `shortlived`, `tlsserver`) in a single order.
+- **Pure-stdlib TLS-ALPN-01 & shared-store HTTP-01**: RFC 8737/8738 certificate generation (including IP reverse `.in-addr.arpa` / `.ip6.arpa` SNI) and strict HTTP-01 challenge serving with zero external ACME library dependency.
+- **Lock-free runtime SNI serving (`tlsstore`)**: immutable `exact`/`wildcard`/`ip` snapshots backed by `atomic.Pointer`, `Slot` rollback verification, file-watching reloaders, and TLS session ticket key rotation.
+- **Guarded On-Demand TLS (`ondemand`)**: fail-closed allowlist/ask-URL admission with SSRF-safe outbound requests, singleflight deduplication, negative caching, and token-bucket rate limiting.
+- **Atomic publishers (`publisher`)**: immutable versioned symlink publishing (`versions/<gen>-<sha>/` + `current`) and flat staged publishing (`fullchain.pem`/`privkey.pem`/`revision`) with rollback and fail-closed audit hooks.
+- **Zero-driver SQL ledger (`store/sql`)**: `database/sql` transactional encrypted storage with SHA-256 `ListMeta` watermark sync (zero decryption when unchanged), 256-bucket write fencing, and optional SQL leader leasing.
+- **Embeddable HTTP API (`webapi`)**: pure `net/http` CRUD, lifecycle triggers, preflight checks, step-up/audited private-key export, and SSE run log streaming.
+- **Sanitized diagnostics & SSRF protection**: redacts credentials, tokens, PEM blocks, and query strings from diagnostic details and routes outbound CA/ask requests through SSRF-safe transports.
+
+## Module Layout
+
+### Root Module (`github.com/fastabc/fastcert`, `go 1.25.0`, zero third-party deps)
+
+| Package | Responsibility |
+| --- | --- |
+| `fastcert` | Core `Manager`, transactional state machine, `Issuer`/`Session`/`Store`/`Sealer`/`Leaser`/`DNSProvider` SPIs, `MemoryStore`, `FileStore`, `SecretBoxSealer`, HTTP-01 & TLS-ALPN-01 |
+| `tlsstore` | Lock-free SNI `Store`, atomic `Slot`, `FileWatcher`, `TicketKeySource`, `InstallACMEHandshake` |
+| `ondemand` | Fail-closed On-Demand TLS `Controller` and SSRF-safe `AskClient` |
+| `publisher` | `VersionedPublisher` and `FlatPublisher` with atomic writes and no shell execution |
+| `store/sql` | Driver-agnostic encrypted `database/sql` store, migrations, and SQL `Leaser` |
+| `webapi` | Embeddable `net/http` management API and SSE stream handler |
+
+### Optional Submodules
+
+| Submodule | Purpose |
+| --- | --- |
+| `issuer/xacme` | Default ACME issuer backed by `golang.org/x/crypto/acme` (multi-SAN, IP SAN, Profiles, EAB) |
+| `issuer/lego` | Compatibility ACME issuer backed by `github.com/go-acme/lego/v5/acme/api` |
+| `dns/prop` | Engine-agnostic DNS-01 propagation checker (`miekg/dns`, authoritative/recursive/delay modes) |
+| `dns/libdns` | Lightweight `libdns` DNS-01 adapter and providers (`cloudflare`, `alidns`, `tencentcloud`, `digitalocean`, `duckdns`, `godaddy`, `hetzner`) |
+| `dns/libdns/route53` | Isolated AWS Route 53 `libdns` provider submodule |
+| `dns/libdns/googleclouddns` | Isolated Google Cloud DNS `libdns` provider submodule |
+| `dns/lego` | Compatibility DNS-01 provider layer backed by `lego/v5` |
+| `store/sql/integration` | Real SQLite integration tests for `store/sql` |
+| `test/pebble` | Embedded Pebble v2 + in-memory authoritative DNS end-to-end conformance suite |
+
+## Build Tags
+
+- `dns/libdns`: enable providers selectively with `-tags dns_cloudflare` (or `dns_alidns`, `dns_tencentcloud`, `dns_digitalocean`, `dns_duckdns`, `dns_godaddy`, `dns_hetzner`) or all lightweight providers with `-tags all_dns`.
+- `dns/lego`: enable extended DNS provider registry with `-tags lego_dnslight`.
+
+## Installation
+
+```sh
+go get github.com/fastabc/fastcert
+```
+
+Add optional submodules only where needed:
+
+```sh
+go get github.com/fastabc/fastcert/issuer/xacme
+go get github.com/fastabc/fastcert/dns/prop
+go get github.com/fastabc/fastcert/dns/libdns
+```
+
+## Quick Start
+
+```go
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"log"
+
+	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/issuer/xacme"
+)
+
+func main() {
+	store, err := fastcert.NewFileStore("./cert-state", nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	mgr, err := fastcert.New(
+		fastcert.WithStore(store),
+		fastcert.WithIssuer(xacme.NewIssuer()),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	ctx := context.Background()
+	_, err = mgr.Configure(ctx, fastcert.CertificateRecord{
+		ID:            "edge-main",
+		Name:          "Primary TLS",
+		Domains:       []string{"example.com"},
+		CA:            fastcert.CALetsEncrypt,
+		Email:         "ops@example.com",
+		ChallengeType: fastcert.ChallengeHTTP01,
+		KeyType:       fastcert.KeyTypeEC256,
+		AutoRenew:     true,
+		Enabled:       true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if err := mgr.Start(ctx); err != nil {
+		log.Fatal(err)
+	}
+	defer mgr.Shutdown(context.Background())
+
+	_ = &tls.Config{
+		GetCertificate: mgr.GetCertificate,
+	}
+}
+```
+
+## Development
+
+```sh
+make check-zero-deps   # Verify root module has zero third-party dependencies
+make test-root         # Vet and race-test root module packages
+make test-submodules   # Vet and race-test all submodules (incl. dns/libdns -tags all_dns)
+make test-pebble       # Run embedded Pebble v2 end-to-end suite
+make test-all          # Run root + all submodule checks
+make bench             # Run benchmarks with allocation stats
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
