@@ -122,6 +122,102 @@ func main() {
 }
 ```
 
+## Adding Custom / Unbundled DNS-01 Providers
+
+Providers not built into `dns/libdns` (or `dns/lego`) can be registered at startup without modifying FastCert.
+
+### Option 1: Wrap Any `libdns v1.x` Provider
+
+Install the driver in your application module (for example `github.com/libdns/ovh`), wrap it with `clibdns.NewProvider`, and register its factory and optional UI descriptor on `Manager`:
+
+```go
+package main
+
+import (
+	"github.com/fastabc/fastcert"
+	clibdns "github.com/fastabc/fastcert/dns/libdns"
+	"github.com/libdns/ovh"
+)
+
+func registerOVH(mgr *fastcert.Manager) error {
+	desc := fastcert.DNSProviderDescriptor{
+		Name:        "ovh",
+		DisplayName: "OVH",
+		Fields: []fastcert.DNSCredentialField{
+			{Key: "endpoint", Label: "Endpoint", Required: true},
+			{Key: "application_key", Label: "Application Key", Required: true},
+			{Key: "application_secret", Label: "Application Secret", Secret: true, Required: true},
+			{Key: "consumer_key", Label: "Consumer Key", Secret: true, Required: true},
+		},
+	}
+	factory := func(creds map[string]string) (fastcert.DNSProvider, error) {
+		return clibdns.NewProvider(&ovh.Provider{
+			Endpoint:          creds["endpoint"],
+			ApplicationKey:    creds["application_key"],
+			ApplicationSecret: creds["application_secret"],
+			ConsumerKey:       creds["consumer_key"],
+		})
+	}
+	if err := mgr.RegisterDNSProvider(desc.Name, factory); err != nil {
+		return err
+	}
+	return mgr.RegisterDNSDescriptor(desc)
+}
+```
+
+For FastCert's isolated cloud submodules (such as `dns/libdns/route53` or `dns/libdns/azure`), call their `Register()` helper and attach all registered providers to `Manager` with `clibdns.RegisterAll(mgr)`:
+
+```go
+route53.Register()
+azure.Register()
+clibdns.RegisterAll(mgr)
+```
+
+### Option 2: Wrap Any `lego/v5` Provider
+
+Import any provider under `github.com/go-acme/lego/v5/providers/dns/<name>`, construct it with `NewDNSProviderConfig` (avoiding process-wide environment variables), and adapt it with `dnslego.WrapChallengeProvider`:
+
+```go
+package main
+
+import (
+	"github.com/fastabc/fastcert"
+	dnslego "github.com/fastabc/fastcert/dns/lego"
+	"github.com/go-acme/lego/v5/providers/dns/dnsmadeeasy"
+)
+
+func registerDNSMadeEasy(mgr *fastcert.Manager) error {
+	desc := fastcert.DNSProviderDescriptor{
+		Name:        "dnsmadeeasy",
+		DisplayName: "DNS Made Easy",
+		Fields: []fastcert.DNSCredentialField{
+			{Key: "api_key", Label: "API Key", Required: true},
+			{Key: "api_secret", Label: "API Secret", Secret: true, Required: true},
+		},
+	}
+	factory := func(creds map[string]string) (fastcert.DNSProvider, error) {
+		cfg := dnsmadeeasy.NewDefaultConfig()
+		cfg.APIKey = creds["api_key"]
+		cfg.APISecret = creds["api_secret"]
+		p, err := dnsmadeeasy.NewDNSProviderConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return dnslego.WrapChallengeProvider("dnsmadeeasy", p), nil
+	}
+	if err := mgr.RegisterDNSProvider(desc.Name, factory); err != nil {
+		return err
+	}
+	return mgr.RegisterDNSDescriptor(desc)
+}
+```
+
+> **Note:** If a `lego` provider keeps created TXT record IDs only in process memory (for example `cloudflare`), implement `StatefulOnly() bool { return true }` on your wrapper so crash recovery conservatively marks interrupted cleanups as `cleanup_pending`.
+
+### Option 3: Implement `fastcert.DNSProvider` Directly
+
+For zero external DNS dependencies, implement `Present(ctx context.Context, target fastcert.DNSTarget) error` and `CleanUp(ctx context.Context, target fastcert.DNSTarget) error` directly and register the factory with `mgr.RegisterDNSProvider`.
+
 ## Development
 
 ```sh

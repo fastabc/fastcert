@@ -122,6 +122,102 @@ func main() {
 }
 ```
 
+## 添加自定义 / 未内置的 DNS-01 提供商
+
+对于 `dns/libdns` 或 `dns/lego` 未内置的厂商，可在应用启动时直接注册，无需修改 FastCert 源码。
+
+### 方式一：接入任意 `libdns v1.x` 提供商
+
+在业务模块中引入对应驱动（例如 `github.com/libdns/ovh`），使用 `clibdns.NewProvider` 包装后向 `Manager` 注册工厂与可选的表单描述：
+
+```go
+package main
+
+import (
+	"github.com/fastabc/fastcert"
+	clibdns "github.com/fastabc/fastcert/dns/libdns"
+	"github.com/libdns/ovh"
+)
+
+func registerOVH(mgr *fastcert.Manager) error {
+	desc := fastcert.DNSProviderDescriptor{
+		Name:        "ovh",
+		DisplayName: "OVH",
+		Fields: []fastcert.DNSCredentialField{
+			{Key: "endpoint", Label: "Endpoint", Required: true},
+			{Key: "application_key", Label: "Application Key", Required: true},
+			{Key: "application_secret", Label: "Application Secret", Secret: true, Required: true},
+			{Key: "consumer_key", Label: "Consumer Key", Secret: true, Required: true},
+		},
+	}
+	factory := func(creds map[string]string) (fastcert.DNSProvider, error) {
+		return clibdns.NewProvider(&ovh.Provider{
+			Endpoint:          creds["endpoint"],
+			ApplicationKey:    creds["application_key"],
+			ApplicationSecret: creds["application_secret"],
+			ConsumerKey:       creds["consumer_key"],
+		})
+	}
+	if err := mgr.RegisterDNSProvider(desc.Name, factory); err != nil {
+		return err
+	}
+	return mgr.RegisterDNSDescriptor(desc)
+}
+```
+
+若使用 FastCert 物理隔离的云厂商子模块（如 `dns/libdns/route53`、`dns/libdns/azure`），直接调用其 `Register()` 后再执行 `clibdns.RegisterAll(mgr)` 即可：
+
+```go
+route53.Register()
+azure.Register()
+clibdns.RegisterAll(mgr)
+```
+
+### 方式二：接入任意 `lego/v5` 提供商
+
+引入 `github.com/go-acme/lego/v5/providers/dns/<name>` 下的任意驱动，优先使用 `NewDNSProviderConfig` 显式注入凭据（避免依赖进程级环境变量），再用 `dnslego.WrapChallengeProvider` 适配：
+
+```go
+package main
+
+import (
+	"github.com/fastabc/fastcert"
+	dnslego "github.com/fastabc/fastcert/dns/lego"
+	"github.com/go-acme/lego/v5/providers/dns/dnsmadeeasy"
+)
+
+func registerDNSMadeEasy(mgr *fastcert.Manager) error {
+	desc := fastcert.DNSProviderDescriptor{
+		Name:        "dnsmadeeasy",
+		DisplayName: "DNS Made Easy",
+		Fields: []fastcert.DNSCredentialField{
+			{Key: "api_key", Label: "API Key", Required: true},
+			{Key: "api_secret", Label: "API Secret", Secret: true, Required: true},
+		},
+	}
+	factory := func(creds map[string]string) (fastcert.DNSProvider, error) {
+		cfg := dnsmadeeasy.NewDefaultConfig()
+		cfg.APIKey = creds["api_key"]
+		cfg.APISecret = creds["api_secret"]
+		p, err := dnsmadeeasy.NewDNSProviderConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return dnslego.WrapChallengeProvider("dnsmadeeasy", p), nil
+	}
+	if err := mgr.RegisterDNSProvider(desc.Name, factory); err != nil {
+		return err
+	}
+	return mgr.RegisterDNSDescriptor(desc)
+}
+```
+
+> **提示：** 若某个 `lego` 驱动仅在进程内存中保存已创建的 TXT 记录 ID（例如 `cloudflare`），请在自定义包装层实现 `StatefulOnly() bool { return true }`，以便崩溃恢复阶段将其安全标记为 `cleanup_pending`。
+
+### 方式三：零依赖直接实现 `fastcert.DNSProvider`
+
+若不想引入任何外部 DNS 依赖，直接实现 `Present(ctx context.Context, target fastcert.DNSTarget) error` 与 `CleanUp(ctx context.Context, target fastcert.DNSTarget) error`，并通过 `mgr.RegisterDNSProvider` 注册工厂即可。
+
 ## 开发与测试
 
 ```sh
