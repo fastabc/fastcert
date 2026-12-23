@@ -39,7 +39,4 @@ func TestWrapChallengeProviderAndFactories(t *testing.T) {
 	if inner.presented != want || inner.cleaned != want {
 		t.Fatalf("unexpected calls: presented=%q cleaned=%q", inner.presented, inner.cleaned)
 	}
-	if len(dnslego.StandardDNSFactories()) == 0 {
-		t.Fatal("expected non-empty standard factories")
-	}
 }

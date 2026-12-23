@@ -37,6 +37,17 @@ test-submodules:
 			exit 1; \
 		fi; \
 	fi
+	@if [ -f dns/lego/go.mod ]; then \
+		echo "=== verify dns/lego default build has zero vendor SDKs ==="; \
+		if GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C dns/lego list -deps . | grep -E 'alibabacloud-go|bce-sdk-go|softlayer-go|tencentcloud-sdk-go|govultr'; then \
+			echo "ERROR: vendor SDK leaked into default dns/lego build"; \
+			exit 1; \
+		fi; \
+		echo "=== test dns/lego -tags lego_dns_curated ==="; \
+		(cd dns/lego && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 -tags lego_dns_curated ./...) || exit 1; \
+		echo "=== test dns/lego -tags lego_dnslight,lego_dns_cloudflare ==="; \
+		(cd dns/lego && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 -tags "lego_dnslight lego_dns_cloudflare" ./...) || exit 1; \
+	fi
 
 test-pebble:
 	cd test/pebble && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 -v ./...

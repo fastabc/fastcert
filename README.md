@@ -51,7 +51,7 @@ FastCert is a modular ACME and TLS certificate lifecycle library for Go. Its roo
 ## Build Tags
 
 - `dns/libdns`: enable any of the 31 lightweight providers selectively with `-tags dns_<name>` (e.g. `dns_cloudflare`, `dns_alidns`, `dns_huaweicloud`, `dns_volcengine`, `dns_porkbun`, `dns_rfc2136`) or all 31 lightweight providers with `-tags all_dns` (`go 1.25.5`).
-- `dns/lego`: enable extended DNS provider registry with `-tags lego_dnslight`.
+- `dns/lego`: adapter-only by default (zero vendor SDKs); enable the 8 curated providers with `-tags lego_dns_curated`, or any of the 252 providers on demand with `-tags "lego_dnslight lego_dns_<name>"`.
 
 For the full provider matrix and measured binary size deltas across `fastcert`, `dns/libdns`, and `dns/lego`, see [dns/README.md](dns/README.md).
 

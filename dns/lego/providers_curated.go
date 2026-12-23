@@ -1,4 +1,4 @@
-//go:build !lego_dnslight
+//go:build lego_dns_curated && !lego_dnslight
 
 package lego
 
@@ -14,7 +14,8 @@ import (
 	"github.com/go-acme/lego/v5/providers/dns/vultr"
 )
 
-// StandardDNSFactories returns the 8 curated lego DNS-01 provider factories.
+// StandardDNSFactories returns the 8 curated lego DNS-01 provider factories
+// when compiled with -tags lego_dns_curated.
 func StandardDNSFactories() map[string]fastcert.DNSProviderFactory {
 	return map[string]fastcert.DNSProviderFactory{
 		"alidns":       wrapFactory("alidns", alidns.NewDNSProvider),

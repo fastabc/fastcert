@@ -51,7 +51,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 ## 构建标签
 
 - `dns/libdns`：通过 `-tags dns_<name>` 按需启用 31 家轻量厂商中的任意一家（如 `dns_cloudflare`、`dns_alidns`、`dns_huaweicloud`、`dns_volcengine`、`dns_porkbun`、`dns_rfc2136`），或使用 `-tags all_dns` 启用全部 31 家轻量厂商（`go 1.25.5`）。
-- `dns/lego`：通过 `-tags lego_dnslight` 启用扩展 DNS 提供商注册表。
+- `dns/lego`：默认仅编译适配器（零厂商 SDK）；通过 `-tags lego_dns_curated` 开启 8 家精选提供商，或通过 `-tags "lego_dnslight lego_dns_<name>"` 按需启用 252 家扩展提供商。
 
 完整的 `fastcert`、`dns/libdns` 与 `dns/lego` 支持列表及实测二进制体积对比详见 [dns/README.zh.md](dns/README.zh.md)。
 
