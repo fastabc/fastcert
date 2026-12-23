@@ -37,7 +37,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 | `issuer/xacme` | 默认 ACME 签发器，基于 `golang.org/x/crypto/acme`（多 SAN、IP SAN、Profiles、EAB） |
 | `issuer/lego` | 兼容 ACME 签发器，基于 `github.com/go-acme/lego/v5/acme/api` |
 | `dns/prop` | 引擎无关 DNS-01 传播探测（`miekg/dns`，支持权威/递归/仅延迟模式） |
-| `dns/libdns` | 轻量 `libdns` DNS-01 适配层及内置提供商（`cloudflare`、`alidns`、`tencentcloud`、`digitalocean`、`duckdns`、`godaddy`、`hetzner`） |
+| `dns/libdns` | 轻量 `libdns` DNS-01 适配层及 31 家内置提供商（`cloudflare`、`alidns`、`tencentcloud`、`huaweicloud`、`volcengine`、`edgeone`、`westcn`、`porkbun`、`gandi`、`namecheap`、`namesilo`、`namedotcom`、`spaceship`、`vercel`、`bunny`、`desec`、`netcup`、`ionos`、`cloudns`、`he`、`easydns`、`digitalocean`、`hetzner`、`duckdns`、`dynv6`、`njalla`、`acmedns`、`rfc2136`、`powerdns`、`unifi`、`godaddy`） |
 | `dns/libdns/route53` | 物理隔离的 AWS Route 53 `libdns` 提供商子模块 |
 | `dns/libdns/googleclouddns` | 物理隔离的 Google Cloud DNS `libdns` 提供商子模块 |
 | `dns/lego` | 基于 `lego/v5` 的兼容 DNS-01 提供商适配层 |
@@ -46,7 +46,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 
 ## 构建标签
 
-- `dns/libdns`：通过 `-tags dns_cloudflare`（或 `dns_alidns`、`dns_tencentcloud`、`dns_digitalocean`、`dns_duckdns`、`dns_godaddy`、`dns_hetzner`）按需启用单个厂商，或使用 `-tags all_dns` 启用全部轻量厂商。
+- `dns/libdns`：通过 `-tags dns_<name>` 按需启用 31 家轻量厂商中的任意一家（如 `dns_cloudflare`、`dns_alidns`、`dns_huaweicloud`、`dns_volcengine`、`dns_porkbun`、`dns_rfc2136`），或使用 `-tags all_dns` 启用全部 31 家轻量厂商（`go 1.25.5`）。
 - `dns/lego`：通过 `-tags lego_dnslight` 启用扩展 DNS 提供商注册表。
 
 ## 安装

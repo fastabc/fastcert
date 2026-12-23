@@ -37,7 +37,7 @@ FastCert is a modular ACME and TLS certificate lifecycle library for Go. Its roo
 | `issuer/xacme` | Default ACME issuer backed by `golang.org/x/crypto/acme` (multi-SAN, IP SAN, Profiles, EAB) |
 | `issuer/lego` | Compatibility ACME issuer backed by `github.com/go-acme/lego/v5/acme/api` |
 | `dns/prop` | Engine-agnostic DNS-01 propagation checker (`miekg/dns`, authoritative/recursive/delay modes) |
-| `dns/libdns` | Lightweight `libdns` DNS-01 adapter and providers (`cloudflare`, `alidns`, `tencentcloud`, `digitalocean`, `duckdns`, `godaddy`, `hetzner`) |
+| `dns/libdns` | Lightweight `libdns` DNS-01 adapter and 31 built-in providers (`cloudflare`, `alidns`, `tencentcloud`, `huaweicloud`, `volcengine`, `edgeone`, `westcn`, `porkbun`, `gandi`, `namecheap`, `namesilo`, `namedotcom`, `spaceship`, `vercel`, `bunny`, `desec`, `netcup`, `ionos`, `cloudns`, `he`, `easydns`, `digitalocean`, `hetzner`, `duckdns`, `dynv6`, `njalla`, `acmedns`, `rfc2136`, `powerdns`, `unifi`, `godaddy`) |
 | `dns/libdns/route53` | Isolated AWS Route 53 `libdns` provider submodule |
 | `dns/libdns/googleclouddns` | Isolated Google Cloud DNS `libdns` provider submodule |
 | `dns/lego` | Compatibility DNS-01 provider layer backed by `lego/v5` |
@@ -46,7 +46,7 @@ FastCert is a modular ACME and TLS certificate lifecycle library for Go. Its roo
 
 ## Build Tags
 
-- `dns/libdns`: enable providers selectively with `-tags dns_cloudflare` (or `dns_alidns`, `dns_tencentcloud`, `dns_digitalocean`, `dns_duckdns`, `dns_godaddy`, `dns_hetzner`) or all lightweight providers with `-tags all_dns`.
+- `dns/libdns`: enable any of the 31 lightweight providers selectively with `-tags dns_<name>` (e.g. `dns_cloudflare`, `dns_alidns`, `dns_huaweicloud`, `dns_volcengine`, `dns_porkbun`, `dns_rfc2136`) or all 31 lightweight providers with `-tags all_dns` (`go 1.25.5`).
 - `dns/lego`: enable extended DNS provider registry with `-tags lego_dnslight`.
 
 ## Installation

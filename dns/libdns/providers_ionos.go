@@ -1,0 +1,22 @@
+//go:build all_dns || dns_ionos
+
+package libdns
+
+import (
+	"github.com/fastabc/fastcert"
+	"github.com/libdns/ionos"
+)
+
+func init() {
+	Register(fastcert.DNSProviderDescriptor{
+		Name:        "ionos",
+		DisplayName: "IONOS",
+		Fields: []fastcert.DNSCredentialField{
+			{Key: "auth_api_token", Label: "Auth API Token", Secret: true, Required: true},
+		},
+	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+		return NewProvider(&ionos.Provider{
+			AuthAPIToken: credential(creds, "auth_api_token", "api_token", "token"),
+		})
+	})
+}

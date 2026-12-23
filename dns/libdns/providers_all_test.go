@@ -11,14 +11,27 @@ import (
 
 func TestLightweightProvidersRegistered(t *testing.T) {
 	names := clibdns.ProviderNames()
-	for _, want := range []string{
-		"alidns", "cloudflare", "digitalocean", "duckdns", "godaddy", "hetzner", "tencentcloud",
-	} {
+	wantAll := []string{
+		"acmedns", "alidns", "bunny", "cloudflare", "cloudns", "desec",
+		"digitalocean", "duckdns", "dynv6", "easydns", "edgeone", "gandi",
+		"godaddy", "he", "hetzner", "huaweicloud", "ionos", "namecheap",
+		"namedotcom", "namesilo", "netcup", "njalla", "porkbun", "powerdns",
+		"rfc2136", "spaceship", "tencentcloud", "unifi", "vercel", "volcengine",
+		"westcn",
+	}
+	if len(names) != len(wantAll) {
+		t.Fatalf("expected %d lightweight providers, got %d: %v", len(wantAll), len(names), names)
+	}
+	for _, want := range wantAll {
 		if !slices.Contains(names, want) {
 			t.Fatalf("missing provider %q with -tags all_dns in %v", want, names)
 		}
+		prov, err := clibdns.New(want, map[string]string{})
+		if err != nil || prov == nil {
+			t.Fatalf("New(%q) failed: prov=%v err=%v", want, prov, err)
+		}
 	}
-	for _, forbidden := range []string{"route53", "googleclouddns"} {
+	for _, forbidden := range []string{"route53", "googleclouddns", "azure", "oraclecloud"} {
 		if slices.Contains(names, forbidden) {
 			t.Fatalf("heavy provider %q must stay isolated from dns/libdns", forbidden)
 		}
