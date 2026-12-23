@@ -1,0 +1,134 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/tlsstore"
+)
+
+type challengeListener struct {
+	addr  string
+	close func() error
+}
+
+func startHTTP01Server(addr string, handler http.Handler) (*challengeListener, error) {
+	if strings.TrimSpace(addr) == "" {
+		addr = ":80"
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen HTTP-01 on %s: %w", addr, err)
+	}
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	return &challengeListener{
+		addr: ln.Addr().String(),
+		close: func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			return srv.Shutdown(ctx)
+		},
+	}, nil
+}
+
+func startTLSALPN01Server(addr string, challenge func(*tls.ClientHelloInfo) (*tls.Certificate, error)) (*challengeListener, error) {
+	if strings.TrimSpace(addr) == "" {
+		addr = ":443"
+	}
+	tlsCfg := tlsstore.InstallACMEHandshake(nil, challenge)
+	ln, err := tls.Listen("tcp", addr, tlsCfg)
+	if err != nil {
+		return nil, fmt.Errorf("listen TLS-ALPN-01 on %s: %w", addr, err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(15 * time.Second))
+				if tc, ok := c.(*tls.Conn); ok {
+					_ = tc.Handshake()
+				}
+			}(conn)
+		}
+	}()
+	return &challengeListener{
+		addr: ln.Addr().String(),
+		close: func() error {
+			err := ln.Close()
+			wg.Wait()
+			return err
+		},
+	}, nil
+}
+
+// manualDNSProvider prompts the operator to create and later remove DNS-01 TXT records manually.
+type manualDNSProvider struct {
+	in  io.Reader
+	out io.Writer
+}
+
+func manualDNSDescriptor() fastcert.DNSProviderDescriptor {
+	return fastcert.DNSProviderDescriptor{
+		Name:        "manual",
+		DisplayName: "Manual DNS (interactive TXT prompt)",
+	}
+}
+
+func (p *manualDNSProvider) Present(ctx context.Context, target fastcert.DNSTarget) error {
+	fmt.Fprintf(p.out, "\n[manual dns-01] Please create the following TXT record:\n")
+	fmt.Fprintf(p.out, "  FQDN:  %s\n", target.EffectiveFQDN)
+	fmt.Fprintf(p.out, "  TYPE:  TXT\n")
+	fmt.Fprintf(p.out, "  VALUE: %s\n", target.Value)
+	fmt.Fprintf(p.out, "  TTL:   %d\n", target.TTL)
+	fmt.Fprintf(p.out, "  Check: dig +short TXT %s\n", strings.TrimSuffix(target.EffectiveFQDN, "."))
+	fmt.Fprintf(p.out, "Press Enter once the TXT record is published...")
+	return waitForEnter(ctx, p.in)
+}
+
+func (p *manualDNSProvider) CleanUp(_ context.Context, target fastcert.DNSTarget) error {
+	fmt.Fprintf(p.out, "[manual dns-01] You may now remove TXT record %s = %q\n", target.EffectiveFQDN, target.Value)
+	return nil
+}
+
+func waitForEnter(ctx context.Context, r io.Reader) error {
+	if r == nil {
+		return errors.New("manual DNS provider requires interactive stdin")
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := bufio.NewReader(r).ReadString('\n')
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+		done <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		return err
+	}
+}
