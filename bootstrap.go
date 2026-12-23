@@ -1,0 +1,33 @@
+package fastcert
+
+import "context"
+
+// ensureBootstrapSelfSigned idempotently creates a short-lived self-signed localhost
+// certificate when WithBootstrapSelfSigned(true) is set and the store has no certificates.
+func (m *Manager) ensureBootstrapSelfSigned(ctx context.Context) error {
+	existing, err := m.List(ctx)
+	if err != nil {
+		return err
+	}
+	if len(existing) > 0 {
+		return nil
+	}
+	_, err = m.Configure(ctx, CertificateRecord{
+		ID:        "bootstrap",
+		Name:      "Bootstrap Self-Signed",
+		Domains:   []string{"localhost"},
+		IPs:       []string{"127.0.0.1"},
+		CA:        CASelfSigned,
+		KeyType:   KeyTypeEC256,
+		AutoRenew: false,
+		Enabled:   true,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = m.Issue(ctx, "bootstrap", IssueOptions{
+		Trigger: "bootstrap",
+		Purpose: "bootstrap",
+	})
+	return err
+}

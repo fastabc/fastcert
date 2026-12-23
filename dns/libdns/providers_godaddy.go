@@ -1,0 +1,23 @@
+//go:build all_dns || dns_godaddy
+
+package libdns
+
+import (
+	"github.com/fastabc/fastcert"
+	"github.com/libdns/godaddy"
+)
+
+func init() {
+	Register(fastcert.DNSProviderDescriptor{
+		Name:        "godaddy",
+		DisplayName: "GoDaddy",
+		Aliases:     []string{"go_daddy"},
+		Fields: []fastcert.DNSCredentialField{
+			{Key: "api_token", Label: "API Token", Secret: true, Required: true},
+		},
+	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+		return NewProvider(&godaddy.Provider{
+			APIToken: credential(creds, "api_token", "token"),
+		})
+	})
+}

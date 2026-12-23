@@ -1,0 +1,244 @@
+package fastcert_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/fastabc/fastcert"
+)
+
+func TestCertInfoAndRenewal(t *testing.T) {
+	now := time.Now().UTC()
+	bundle, err := fastcert.GenerateSelfSigned(
+		[]string{"example.com", "*.example.com"},
+		[]netip.Addr{netip.MustParseAddr("192.0.2.10")},
+		fastcert.KeyTypeEC256,
+		90,
+		"Test CA",
+	)
+	if err != nil {
+		t.Fatalf("GenerateSelfSigned: %v", err)
+	}
+	if !bundle.Info.MatchesHost("example.com") || !bundle.Info.MatchesHost("api.example.com") {
+		t.Fatal("expected exact and single-label wildcard match")
+	}
+	if bundle.Info.MatchesHost("a.b.example.com") {
+		t.Fatal("wildcard must not match multi-label subdomain")
+	}
+	if !bundle.Info.MatchesHost("[192.0.2.10]:443") {
+		t.Fatal("expected IP SAN match")
+	}
+	if due, reason := fastcert.NeedsRenewal(bundle.Info, []string{"example.com", "*.example.com"}, []netip.Addr{netip.MustParseAddr("192.0.2.10")}, 30*24*time.Hour, now); due {
+		t.Fatalf("unexpected renewal due: %s", reason)
+	}
+	if due, _ := fastcert.NeedsRenewal(bundle.Info, []string{"example.com", "new.example.com"}, nil, 0, now); !due {
+		t.Fatal("expected renewal due on SAN drift")
+	}
+	if due, _ := fastcert.NeedsRenewal(bundle.Info, []string{"example.com", "*.example.com"}, []netip.Addr{netip.MustParseAddr("192.0.2.10")}, 0, now.Add(65*24*time.Hour)); !due {
+		t.Fatal("expected renewal due inside 1/3 lifetime window")
+	}
+}
+
+func TestTLSALPNDNSAndIPReverseARPA(t *testing.T) {
+	v4 := netip.MustParseAddr("203.0.113.5")
+	rev4 := fastcert.ReverseARPA(v4)
+	if rev4 != "5.113.0.203.in-addr.arpa" {
+		t.Fatalf("unexpected IPv4 reverse ARPA: %s", rev4)
+	}
+	if got, ok := fastcert.ParseReverseARPA(rev4); !ok || got != v4 {
+		t.Fatalf("ParseReverseARPA(%s) = (%v, %v)", rev4, got, ok)
+	}
+
+	v6 := netip.MustParseAddr("2001:db8::1")
+	rev6 := fastcert.ReverseARPA(v6)
+	if got, ok := fastcert.ParseReverseARPA(rev6); !ok || got != v6 {
+		t.Fatalf("ParseReverseARPA(%s) = (%v, %v)", rev6, got, ok)
+	}
+
+	for _, id := range []string{"app.example.test", "203.0.113.5", "2001:db8::1"} {
+		certPEM, keyPEM, err := fastcert.GenerateTLSALPNCertificate(id, "token123456789012345678.thumbprint")
+		if err != nil {
+			t.Fatalf("GenerateTLSALPNCertificate(%s): %v", id, err)
+		}
+		if err := fastcert.ValidateTLSALPNCertificate(certPEM, keyPEM, id, "token123456789012345678.thumbprint"); err != nil {
+			t.Fatalf("ValidateTLSALPNCertificate(%s): %v", id, err)
+		}
+		if err := fastcert.ValidateTLSALPNCertificate(certPEM, keyPEM, id, "wrong.thumbprint"); err == nil {
+			t.Fatalf("expected validation failure for wrong keyAuth on %s", id)
+		}
+	}
+}
+
+func TestSanitizeDiagnosticDetail(t *testing.T) {
+	raw := "request failed token=supersecret api_key: abcdef https://api.dns.test/zone?key=secretval Bearer xyz123 -----BEGIN EC PRIVATE KEY-----\nSECRET\n-----END EC PRIVATE KEY-----"
+	got := fastcert.SanitizeDiagnosticDetail(raw)
+	for _, leak := range []string{"supersecret", "abcdef", "secretval", "xyz123", "BEGIN EC PRIVATE KEY"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("SanitizeDiagnosticDetail leaked %q in %q", leak, got)
+		}
+	}
+}
+
+func TestFileStoreEncryptionAndMetaDigest(t *testing.T) {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	sealer, err := fastcert.NewSecretBoxSealer("k1", map[string][]byte{"k1": key})
+	if err != nil {
+		t.Fatalf("NewSecretBoxSealer: %v", err)
+	}
+	defer sealer.Close()
+
+	dir := t.TempDir()
+	st, err := fastcert.NewFileStore(dir, sealer)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	ctx := context.Background()
+	if err := st.Put(ctx, fastcert.CollCerts, "c1", []byte(`{"id":"c1"}`)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	rec, err := st.Get(ctx, fastcert.CollCerts, "c1")
+	if err != nil || string(rec.Data) != `{"id":"c1"}` {
+		t.Fatalf("Get: rec=%+v err=%v", rec, err)
+	}
+	metas, err := st.ListMeta(ctx, fastcert.CollCerts)
+	if err != nil || len(metas) != 1 || metas[0].ID != "c1" {
+		t.Fatalf("ListMeta: %+v err=%v", metas, err)
+	}
+
+	// Verify rollback on failed transaction.
+	_ = st.WithTx(ctx, func(tx fastcert.Tx) error {
+		_ = tx.Put(ctx, fastcert.CollCerts, "c2", []byte(`{"id":"c2"}`))
+		return errors.New("abort")
+	})
+	if _, err := st.Get(ctx, fastcert.CollCerts, "c2"); !errors.Is(err, fastcert.ErrNotFound) {
+		t.Fatalf("expected rolled back record to be absent, got err=%v", err)
+	}
+}
+
+type mockIssuer struct {
+	openFn func() fastcert.Session
+}
+
+func (m *mockIssuer) Open(_ context.Context, _ fastcert.AccountInput, _ *http.Client) (fastcert.Session, error) {
+	return m.openFn(), nil
+}
+
+type mockSession struct {
+	newOrderErr error
+	newOrders   atomic.Int32
+}
+
+func (s *mockSession) EnsureAccount(context.Context) (string, error) { return "acct-1", nil }
+func (s *mockSession) NewOrder(context.Context, fastcert.OrderRequest) (fastcert.Order, error) {
+	s.newOrders.Add(1)
+	if s.newOrderErr != nil {
+		return fastcert.Order{}, s.newOrderErr
+	}
+	return fastcert.Order{Location: "https://ca/order/1", Status: "ready", FinalizeURL: "https://ca/fin/1"}, nil
+}
+func (s *mockSession) GetOrder(context.Context, string) (fastcert.Order, error) {
+	return fastcert.Order{Location: "https://ca/order/1", Status: "ready"}, nil
+}
+func (s *mockSession) GetAuthorization(context.Context, string) (fastcert.Authorization, error) {
+	return fastcert.Authorization{Status: "valid"}, nil
+}
+func (s *mockSession) AcceptChallenge(context.Context, string) error { return nil }
+func (s *mockSession) FinalizeOrder(context.Context, string, []byte) (fastcert.Order, error) {
+	return fastcert.Order{Status: "valid", CertificateURL: "https://ca/cert/1"}, nil
+}
+func (s *mockSession) DownloadCertificate(context.Context, string) ([]byte, error) {
+	return nil, errors.New("unused")
+}
+
+func TestManagerStateMachineSafety(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. NTP clock guard rejects time before 2024.
+	oldMgr, _ := fastcert.New(fastcert.WithClock(func() time.Time {
+		return time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	}))
+	_, _ = oldMgr.Configure(ctx, fastcert.CertificateRecord{
+		ID: "c-clock", Domains: []string{"clock.example.test"}, CA: fastcert.CASelfSigned, Enabled: true,
+	})
+	if _, err := oldMgr.Issue(ctx, "c-clock", fastcert.IssueOptions{}); !errors.Is(err, fastcert.ErrSystemClockInvalid) {
+		t.Fatalf("expected ErrSystemClockInvalid, got %v", err)
+	}
+
+	// 2. Ambiguous NewOrder error marks StateUnknown (order_unconfirmed) and blocks blind re-order.
+	sess := &mockSession{newOrderErr: errors.New("connection reset")}
+	mgr, _ := fastcert.New(fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return sess }}))
+	_, _ = mgr.Configure(ctx, fastcert.CertificateRecord{
+		ID: "c-ambig", Domains: []string{"ambig.example.test"}, CA: fastcert.CACustom,
+		CustomDirectoryURL: "https://ca.example.test/dir", Enabled: true,
+	})
+	op, err := mgr.Issue(ctx, "c-ambig", fastcert.IssueOptions{})
+	if !errors.Is(err, fastcert.ErrOrderUnconfirmed) || op.State != fastcert.StateUnknown {
+		t.Fatalf("expected StateUnknown + ErrOrderUnconfirmed, got state=%s err=%v", op.State, err)
+	}
+	if _, err := mgr.Issue(ctx, "c-ambig", fastcert.IssueOptions{}); !errors.Is(err, fastcert.ErrOrderUnconfirmed) {
+		t.Fatalf("expected second issue blocked with ErrOrderUnconfirmed, got %v", err)
+	}
+	if sess.newOrders.Load() != 1 {
+		t.Fatalf("expected blind re-order blocked (orders=%d)", sess.newOrders.Load())
+	}
+
+	// 3. DeployHook receipt mismatch preserves Candidate and next Issue retries deploy without re-issuing.
+	var deployAttempts int
+	mgr2, _ := fastcert.New(fastcert.WithDeployHook(func(_ context.Context, req fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
+		deployAttempts++
+		if deployAttempts == 1 {
+			return fastcert.DeployReceipt{OperationID: req.OperationID, Generation: req.Generation, SHA256Fingerprint: "WRONG"}, nil
+		}
+		return fastcert.DeployReceipt{
+			OperationID:       req.OperationID,
+			Generation:        req.Generation,
+			SHA256Fingerprint: req.Bundle.Info.SHA256Fingerprint,
+		}, nil
+	}))
+	_, _ = mgr2.Configure(ctx, fastcert.CertificateRecord{
+		ID: "c-deploy", Domains: []string{"deploy.example.test"}, CA: fastcert.CASelfSigned, Enabled: true,
+	})
+	op1, err := mgr2.Issue(ctx, "c-deploy", fastcert.IssueOptions{})
+	if err == nil || op1.State != fastcert.StateDeployFailed {
+		t.Fatalf("expected StateDeployFailed on receipt mismatch, got state=%s err=%v", op1.State, err)
+	}
+	op2, err := mgr2.Issue(ctx, "c-deploy", fastcert.IssueOptions{})
+	if err != nil || op2.State != fastcert.StateAdopted {
+		t.Fatalf("expected deploy retry adoption, got state=%s err=%v", op2.State, err)
+	}
+	cert, err := mgr2.GetCertificate(&tls.ClientHelloInfo{ServerName: "deploy.example.test"})
+	if err != nil || cert == nil {
+		t.Fatalf("expected GetCertificate hit after adoption: err=%v", err)
+	}
+	if err := mgr2.SyncIfChanged(ctx); err != nil {
+		t.Fatalf("SyncIfChanged: %v", err)
+	}
+
+	// 4. ReloadCmd rejected.
+	if _, err := mgr2.Configure(ctx, fastcert.CertificateRecord{
+		ID: "c-shell", Domains: []string{"shell.example.test"}, CA: fastcert.CASelfSigned,
+		Deploy: fastcert.DeployConfig{ReloadCmd: "nginx -s reload"},
+	}); !errors.Is(err, fastcert.ErrValidation) {
+		t.Fatalf("expected reload_cmd rejection, got %v", err)
+	}
+
+	// 5. HTTP-01 handler rejects query string and serves exact active token.
+	validTok := "abcdefghijklmnopqrstuv1234"
+	req := httptest.NewRequest(http.MethodGet, fastcert.HTTP01Prefix+validTok+"?x=1", nil)
+	req.Host = "example.test"
+	rec := httptest.NewRecorder()
+	mgr2.HTTP01Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for query string, got %d", rec.Code)
+	}
+}
