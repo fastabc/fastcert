@@ -12,7 +12,7 @@ func init() {
 		Name:        "dynv6",
 		DisplayName: "dynv6",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "token", Label: "API Token", Secret: true, Required: true},
+			{Key: "token", Label: "API Token", Secret: true, Required: true, EnvFallback: "DYNV6_HTTP_TOKEN"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&dynv6.Provider{

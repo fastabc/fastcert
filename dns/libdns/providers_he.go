@@ -13,7 +13,7 @@ func init() {
 		DisplayName: "Hurricane Electric",
 		Aliases:     []string{"hurricane", "hurricane_electric"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_key", Label: "DDNS API Key", Secret: true, Required: true},
+			{Key: "api_key", Label: "DDNS API Key", Secret: true, Required: true, EnvFallback: "HURRICANE_API_KEY"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&he.Provider{

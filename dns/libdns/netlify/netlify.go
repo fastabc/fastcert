@@ -16,7 +16,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		Name:        "netlify",
 		DisplayName: "Netlify DNS",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "personal_access_token", Label: "Personal Access Token", Secret: true, Required: true},
+			{Key: "personal_access_token", Label: "Personal Access Token", Secret: true, Required: true, EnvFallback: "NETLIFY_TOKEN"},
 		},
 	}
 }

@@ -12,9 +12,9 @@ func init() {
 		Name:        "easydns",
 		DisplayName: "easyDNS",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_token", Label: "API Token", Secret: true, Required: true},
-			{Key: "api_key", Label: "API Key", Secret: true, Required: true},
-			{Key: "api_url", Label: "API URL"},
+			{Key: "api_token", Label: "API Token", Secret: true, Required: true, EnvFallback: "EASYDNS_TOKEN"},
+			{Key: "api_key", Label: "API Key", Secret: true, Required: true, EnvFallback: "EASYDNS_KEY"},
+			{Key: "api_url", Label: "API URL", EnvFallback: "EASYDNS_ENDPOINT"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&easydns.Provider{

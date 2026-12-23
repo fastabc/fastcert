@@ -17,11 +17,11 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		DisplayName: "Azure DNS",
 		Aliases:     []string{"azure_dns", "azuredns"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "subscription_id", Label: "Subscription ID", Required: true},
-			{Key: "resource_group_name", Label: "Resource Group Name", Required: true},
-			{Key: "tenant_id", Label: "Tenant ID"},
-			{Key: "client_id", Label: "Client ID"},
-			{Key: "client_secret", Label: "Client Secret", Secret: true},
+			{Key: "subscription_id", Label: "Subscription ID", Required: true, EnvFallback: "AZURE_SUBSCRIPTION_ID"},
+			{Key: "resource_group_name", Label: "Resource Group Name", Required: true, EnvFallback: "AZURE_RESOURCE_GROUP"},
+			{Key: "tenant_id", Label: "Tenant ID", EnvFallback: "AZURE_TENANT_ID"},
+			{Key: "client_id", Label: "Client ID", EnvFallback: "AZURE_CLIENT_ID"},
+			{Key: "client_secret", Label: "Client Secret", Secret: true, EnvFallback: "AZURE_CLIENT_SECRET"},
 		},
 	}
 }

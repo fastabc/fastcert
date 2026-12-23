@@ -17,8 +17,8 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		DisplayName: "Google Cloud DNS",
 		Aliases:     []string{"google_cloud_dns", "gcloud"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "gcp_project", Label: "GCP Project ID", Required: true},
-			{Key: "service_account_json", Label: "Service Account JSON", Secret: true},
+			{Key: "gcp_project", Label: "GCP Project ID", Required: true, EnvFallback: "GCE_PROJECT"},
+			{Key: "service_account_json", Label: "Service Account JSON", Secret: true, EnvFallback: "GCE_SERVICE_ACCOUNT"},
 		},
 	}
 }

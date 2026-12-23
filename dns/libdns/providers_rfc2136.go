@@ -13,10 +13,10 @@ func init() {
 		DisplayName: "RFC 2136 (TSIG)",
 		Aliases:     []string{"bind", "tsig"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "key_name", Label: "TSIG Key Name", Required: true},
-			{Key: "key_alg", Label: "TSIG Algorithm"},
-			{Key: "key", Label: "TSIG Secret", Secret: true, Required: true},
-			{Key: "server", Label: "Nameserver", Required: true},
+			{Key: "key_name", Label: "TSIG Key Name", Required: true, EnvFallback: "RFC2136_TSIG_KEY"},
+			{Key: "key_alg", Label: "TSIG Algorithm", EnvFallback: "RFC2136_TSIG_ALGORITHM"},
+			{Key: "key", Label: "TSIG Secret", Secret: true, Required: true, EnvFallback: "RFC2136_TSIG_SECRET"},
+			{Key: "server", Label: "Nameserver", Required: true, EnvFallback: "RFC2136_NAMESERVER"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&rfc2136.Provider{

@@ -12,9 +12,9 @@ func init() {
 		Name:        "spaceship",
 		DisplayName: "Spaceship",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_key", Label: "API Key", Required: true},
-			{Key: "api_secret", Label: "API Secret", Secret: true, Required: true},
-			{Key: "base_url", Label: "Base URL"},
+			{Key: "api_key", Label: "API Key", Required: true, EnvFallback: "SPACESHIP_API_KEY"},
+			{Key: "api_secret", Label: "API Secret", Secret: true, Required: true, EnvFallback: "SPACESHIP_API_SECRET"},
+			{Key: "base_url", Label: "Base URL", EnvFallback: "SPACESHIP_BASE_URL"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&spaceship.Provider{

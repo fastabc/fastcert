@@ -15,11 +15,11 @@ func init() {
 		DisplayName: "Volcengine DNS",
 		Aliases:     []string{"volc", "volc_engine", "bytedance"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "access_key_id", Label: "Access Key ID", Required: true},
-			{Key: "access_key_secret", Label: "Access Key Secret", Secret: true, Required: true},
-			{Key: "region_id", Label: "Region ID"},
-			{Key: "zid", Label: "Zone ID (ZID)"},
-			{Key: "zone", Label: "Zone"},
+			{Key: "access_key_id", Label: "Access Key ID", Required: true, EnvFallback: "VOLC_ACCESSKEY"},
+			{Key: "access_key_secret", Label: "Access Key Secret", Secret: true, Required: true, EnvFallback: "VOLC_SECRETKEY"},
+			{Key: "region_id", Label: "Region ID", EnvFallback: "VOLC_REGION"},
+			{Key: "zid", Label: "Zone ID (ZID)", EnvFallback: "VOLC_ZID"},
+			{Key: "zone", Label: "Zone", EnvFallback: "VOLC_ZONE"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		zid, _ := strconv.ParseInt(credential(creds, "zid"), 10, 64)

@@ -19,12 +19,12 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		DisplayName: "AWS Route 53",
 		Aliases:     []string{"aws_route53"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "access_key_id", Label: "Access Key ID"},
-			{Key: "secret_access_key", Label: "Secret Access Key", Secret: true},
-			{Key: "session_token", Label: "Session Token", Secret: true},
-			{Key: "region", Label: "Region"},
-			{Key: "profile", Label: "AWS Profile"},
-			{Key: "hosted_zone_id", Label: "Hosted Zone ID"},
+			{Key: "access_key_id", Label: "Access Key ID", EnvFallback: "AWS_ACCESS_KEY_ID"},
+			{Key: "secret_access_key", Label: "Secret Access Key", Secret: true, EnvFallback: "AWS_SECRET_ACCESS_KEY"},
+			{Key: "session_token", Label: "Session Token", Secret: true, EnvFallback: "AWS_SESSION_TOKEN"},
+			{Key: "region", Label: "Region", EnvFallback: "AWS_REGION"},
+			{Key: "profile", Label: "AWS Profile", EnvFallback: "AWS_PROFILE"},
+			{Key: "hosted_zone_id", Label: "Hosted Zone ID", EnvFallback: "AWS_HOSTED_ZONE_ID"},
 		},
 	}
 }

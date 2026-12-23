@@ -12,10 +12,10 @@ func init() {
 		Name:        "cloudns",
 		DisplayName: "ClouDNS",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "auth_id", Label: "Auth ID"},
-			{Key: "sub_auth_id", Label: "Sub Auth ID"},
-			{Key: "sub_auth_user", Label: "Sub Auth User"},
-			{Key: "auth_password", Label: "Auth Password", Secret: true, Required: true},
+			{Key: "auth_id", Label: "Auth ID", EnvFallback: "CLOUDNS_AUTH_ID"},
+			{Key: "sub_auth_id", Label: "Sub Auth ID", EnvFallback: "CLOUDNS_SUB_AUTH_ID"},
+			{Key: "sub_auth_user", Label: "Sub Auth User", EnvFallback: "CLOUDNS_SUB_AUTH_USER"},
+			{Key: "auth_password", Label: "Auth Password", Secret: true, Required: true, EnvFallback: "CLOUDNS_AUTH_PASSWORD"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&cloudns.Provider{

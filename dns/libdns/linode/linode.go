@@ -17,9 +17,9 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		DisplayName: "Linode (Akamai Cloud)",
 		Aliases:     []string{"akamai_linode"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_token", Label: "API Token", Secret: true, Required: true},
-			{Key: "api_url", Label: "API URL"},
-			{Key: "api_version", Label: "API Version"},
+			{Key: "api_token", Label: "API Token", Secret: true, Required: true, EnvFallback: "LINODE_TOKEN"},
+			{Key: "api_url", Label: "API URL", EnvFallback: "LINODE_API_URL"},
+			{Key: "api_version", Label: "API Version", EnvFallback: "LINODE_API_VERSION"},
 		},
 	}
 }

@@ -13,8 +13,8 @@ func init() {
 		DisplayName: "West.cn",
 		Aliases:     []string{"west_cn", "west"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "username", Label: "Username", Required: true},
-			{Key: "api_password", Label: "API Password", Secret: true, Required: true},
+			{Key: "username", Label: "Username", Required: true, EnvFallback: "WESTCN_USERNAME"},
+			{Key: "api_password", Label: "API Password", Secret: true, Required: true, EnvFallback: "WESTCN_API_PASSWORD"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&westcn.Provider{

@@ -12,7 +12,7 @@ func init() {
 		Name:        "namesilo",
 		DisplayName: "NameSilo",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_token", Label: "API Token", Secret: true, Required: true},
+			{Key: "api_token", Label: "API Token", Secret: true, Required: true, EnvFallback: "NAMESILO_API_KEY"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&namesilo.Provider{

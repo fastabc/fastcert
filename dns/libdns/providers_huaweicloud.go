@@ -13,9 +13,9 @@ func init() {
 		DisplayName: "Huawei Cloud DNS",
 		Aliases:     []string{"huawei", "huawei_cloud"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "access_key_id", Label: "Access Key ID", Required: true},
-			{Key: "secret_access_key", Label: "Secret Access Key", Secret: true, Required: true},
-			{Key: "region_id", Label: "Region ID"},
+			{Key: "access_key_id", Label: "Access Key ID", Required: true, EnvFallback: "HUAWEICLOUD_ACCESS_KEY_ID"},
+			{Key: "secret_access_key", Label: "Secret Access Key", Secret: true, Required: true, EnvFallback: "HUAWEICLOUD_SECRET_ACCESS_KEY"},
+			{Key: "region_id", Label: "Region ID", EnvFallback: "HUAWEICLOUD_REGION"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&huaweicloud.Provider{

@@ -13,7 +13,7 @@ func init() {
 		DisplayName: "GoDaddy",
 		Aliases:     []string{"go_daddy"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_token", Label: "API Token", Secret: true, Required: true},
+			{Key: "api_token", Label: "API Token", Secret: true, Required: true, EnvFallback: "GODADDY_API_TOKEN"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&godaddy.Provider{

@@ -14,22 +14,57 @@ type runStreamKey struct {
 }
 
 // RunBroker fans out real-time issuance progress events per (certID, runID)
-// with a bounded replay ring and cancellation registry.
+// and per certID, with a bounded replay ring and cancellation registry.
 type RunBroker struct {
-	mu      sync.Mutex
-	closed  bool
-	nextSub uint64
-	subs    map[runStreamKey]map[uint64]chan RunEvent
-	rings   map[runStreamKey][]RunEvent
-	cancels map[runStreamKey]context.CancelFunc
+	mu       sync.Mutex
+	closed   bool
+	nextSub  uint64
+	subs     map[runStreamKey]map[uint64]chan RunEvent
+	certSubs map[string]map[uint64]chan RunEvent
+	rings    map[runStreamKey][]RunEvent
+	cancels  map[runStreamKey]context.CancelFunc
 }
 
 // NewRunBroker creates an in-process RunBroker.
 func NewRunBroker() *RunBroker {
 	return &RunBroker{
-		subs:    make(map[runStreamKey]map[uint64]chan RunEvent),
-		rings:   make(map[runStreamKey][]RunEvent),
-		cancels: make(map[runStreamKey]context.CancelFunc),
+		subs:     make(map[runStreamKey]map[uint64]chan RunEvent),
+		certSubs: make(map[string]map[uint64]chan RunEvent),
+		rings:    make(map[runStreamKey][]RunEvent),
+		cancels:  make(map[runStreamKey]context.CancelFunc),
+	}
+}
+
+// SubscribeCert attaches to live events for any run belonging to certID.
+func (b *RunBroker) SubscribeCert(certID string) (<-chan RunEvent, func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ch := make(chan RunEvent, 32)
+	if b.closed {
+		close(ch)
+		return ch, func() {}
+	}
+	b.nextSub++
+	id := b.nextSub
+	if b.certSubs[certID] == nil {
+		b.certSubs[certID] = make(map[uint64]chan RunEvent)
+	}
+	b.certSubs[certID][id] = ch
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if m, ok := b.certSubs[certID]; ok {
+				if sub, exists := m[id]; exists {
+					delete(m, id)
+					close(sub)
+				}
+				if len(m) == 0 {
+					delete(b.certSubs, certID)
+				}
+			}
+		})
 	}
 }
 
@@ -95,6 +130,12 @@ func (b *RunBroker) Publish(ev RunEvent) {
 		default:
 		}
 	}
+	for _, ch := range b.certSubs[ev.CertID] {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
 }
 
 func (b *RunBroker) registerCancel(certID, runID string, cancel context.CancelFunc) {
@@ -141,5 +182,12 @@ func (b *RunBroker) Close() {
 			delete(m, id)
 		}
 		delete(b.subs, k)
+	}
+	for k, m := range b.certSubs {
+		for id, ch := range m {
+			close(ch)
+			delete(m, id)
+		}
+		delete(b.certSubs, k)
 	}
 }

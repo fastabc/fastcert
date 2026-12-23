@@ -13,9 +13,9 @@ func init() {
 		DisplayName: "DuckDNS",
 		Aliases:     []string{"duck_dns"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_token", Label: "API Token", Secret: true, Required: true},
-			{Key: "override_domain", Label: "Override Domain"},
-			{Key: "resolver", Label: "Resolver"},
+			{Key: "api_token", Label: "API Token", Secret: true, Required: true, EnvFallback: "DUCKDNS_TOKEN"},
+			{Key: "override_domain", Label: "Override Domain", EnvFallback: "DUCKDNS_OVERRIDE_DOMAIN"},
+			{Key: "resolver", Label: "Resolver", EnvFallback: "DUCKDNS_RESOLVER"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&duckdns.Provider{
