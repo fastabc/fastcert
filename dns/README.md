@@ -10,7 +10,7 @@ This document lists the DNS-01 providers and propagation helpers supported acros
 | --- | :--- | :--- | :--- | :--- |
 | `fastcert` (root SPI) | `go 1.25.0` | `DNSProvider`, `DNSPropagator`, `DNSProviderDescriptor`, `BuildDNSTarget`, `DNS01Value` | **`+0 KB`** | Zero third-party DNS deps |
 | `dns/prop` | `go 1.25.0` | Engine-agnostic TXT propagation checker (`authoritative_only`, `authoritative_and_recursive`, `delay_only`) | **`+845.5 KB`** (`+0.83 MiB`) | 13 modules ([`miekg/dns`](https://github.com/miekg/dns)) |
-| `dns/libdns` | `go 1.25.5` | **31 lightweight providers** (`-tags all_dns` or `-tags dns_<name>`) | Single: **`+0.5 KB ~ +814.8 KB`**<br>All 31: **`+2.76 MiB`** | 22/31 have **0** third-party runtime pkgs (68 mods total, [`libdns`](https://github.com/libdns)) |
+| `dns/libdns` | `go 1.25.5` | **26 lightweight providers** (`-tags all_dns` or `-tags dns_<name>`) | Single: **`+0.5 KB ~ +711.2 KB`**<br>All 26: **`+1.82 MiB`** | 20/26 have **0** third-party runtime pkgs (51 mods total, [`libdns`](https://github.com/libdns)) |
 | `dns/libdns/<cloud>` | `go 1.25.5` / `1.26.0` | **6 isolated heavy submodules** (`oraclecloud`, `linode`, `netlify`, `azure`, `route53`, `googleclouddns`) | **`+1.46 MiB ~ +8.46 MiB`** each | Physically isolated per `go.mod` |
 | `dns/lego` | `go 1.26.0` | Adapter-only by default (zero vendor SDKs); **8 curated** (`-tags lego_dns_curated`) + **252 extended** (`-tags "lego_dnslight lego_dns_<name>"`) | Single isolated: **`+0.84 MiB ~ +2.70 MiB`**<br>All 8 curated: **`+5.04 MiB`** | 539 modules in [`lego/v5`](https://github.com/go-acme/lego) graph |
 
@@ -23,7 +23,7 @@ This document lists the DNS-01 providers and propagation helpers supported acros
 | `alidns` | **`+82.1 KB`** | `+2.70 MiB` (`+2,762.5 KB`) | **~34× smaller** |
 | `cloudflare` | **`+83.2 KB`** (stateless) | `+1.05 MiB` (`+1,077.7 KB`, `StatefulOnly`) | **~13× smaller** |
 | `namecheap` | **`+168.6 KB`** | `+1.40 MiB` (`+1,437.4 KB`) | **~8.5× smaller** |
-| All built-in bundle | 31 providers: **`+2.76 MiB`** | 8 curated: **`+5.04 MiB`** | Nearly 4× providers at ~55% the size |
+| All built-in bundle | 26 providers: **`+1.82 MiB`** | 8 curated: **`+5.04 MiB`** | Over 3× providers at ~36% the size |
 
 ---
 
@@ -39,10 +39,10 @@ Use this directly when you already maintain a custom DNS HTTP client and want ze
 
 ---
 
-## 2. `dns/libdns` — 31 Built-in Lightweight Providers
+## 2. `dns/libdns` — 26 Built-in Lightweight Providers
 
 Import module: `github.com/fastabc/fastcert/dns/libdns` (`go 1.25.5`).  
-Build tags: `-tags dns_<name>` for a single provider, or `-tags all_dns` for all 31 (`+2.76 MiB` combined).  
+Build tags: `-tags dns_<name>` for a single provider, or `-tags all_dns` for all 26 (`+1.82 MiB` combined).  
 All adapters are **stateless** (`RecordAppender` / `RecordDeleter`), preserving sibling TXT records under the same `_acme-challenge` owner name.
 
 | # | Provider | Build Tag | Version | Size Delta | 3p Pkgs | Aliases |
@@ -66,20 +66,17 @@ All adapters are **stateless** (`RecordAppender` / `RecordDeleter`), preserving 
 | 17 | [`cloudflare`](https://github.com/libdns/cloudflare) | `dns_cloudflare` | `v0.2.2` | `+83.2 KB` | 0 | `cf` |
 | 18 | [`he`](https://github.com/libdns/he) | `dns_he` | `v1.2.2` | `+98.3 KB` | 1 | `hurricane`, `hurricane_electric` |
 | 19 | [`huaweicloud`](https://github.com/libdns/huaweicloud) | `dns_huaweicloud` | `v1.0.1` | `+98.4 KB` | 0 | `huawei`, `huawei_cloud` |
-| 20 | [`desec`](https://github.com/libdns/desec) | `dns_desec` | `v1.1.1` | `+98.5 KB` | 0 | — |
-| 21 | [`cloudns`](https://github.com/libdns/cloudns) | `dns_cloudns` | `v1.2.0` | `+98.6 KB` | 0 | — |
-| 22 | [`njalla`](https://github.com/libdns/njalla) | `dns_njalla` | `v1.0.0` | `+115.8 KB` | 0 | — |
-| 23 | [`edgeone`](https://github.com/libdns/edgeone) | `dns_edgeone` | `v1.0.3` | `+130.8 KB` | 6 | `tencent_edgeone`, `edge_one` |
-| 24 | [`powerdns`](https://github.com/libdns/powerdns) | `dns_powerdns` | `v0.1.4` | `+149.9 KB` | 7 | `pdns` |
-| 25 | [`bunny`](https://github.com/libdns/bunny) | `dns_bunny` | `v1.6.1` | `+162.9 KB` | 1 | `bunnynet`, `bunny_net` |
-| 26 | [`namecheap`](https://github.com/libdns/namecheap) | `dns_namecheap` | `v1.0.0` | `+168.6 KB` | 0 | — |
-| 27 | [`westcn`](https://github.com/libdns/westcn) | `dns_westcn` | `v1.0.2` | `+212.5 KB` | 5 | `west_cn`, `west` |
-| 28 | [`duckdns`](https://github.com/libdns/duckdns) | `dns_duckdns` | `v0.3.0` | `+236.7 KB` | 8 | `duck_dns` |
-| 29 | [`namedotcom`](https://github.com/libdns/namedotcom) | `dns_namedotcom` | `v0.9.0` | `+314.2 KB` | 0 | `namecom`, `name_com` |
-| 30 | [`rfc2136`](https://github.com/libdns/rfc2136) | `dns_rfc2136` | `v1.0.1` | `+711.2 KB`* | 7 | `bind`, `tsig` |
-| 31 | [`digitalocean`](https://github.com/libdns/digitalocean) | `dns_digitalocean` | `v0.0.0-20250606071607-dfa7af5c2e31` | `+814.8 KB` | 8 | `digital_ocean`, `do` |
+| 20 | [`cloudns`](https://github.com/libdns/cloudns) | `dns_cloudns` | `v1.2.0` | `+98.6 KB` | 0 | — |
+| 21 | [`edgeone`](https://github.com/libdns/edgeone) | `dns_edgeone` | `v1.0.3` | `+130.8 KB` | 6 | `tencent_edgeone`, `edge_one` |
+| 22 | [`powerdns`](https://github.com/libdns/powerdns) | `dns_powerdns` | `v0.1.4` | `+149.9 KB` | 7 | `pdns` |
+| 23 | [`namecheap`](https://github.com/libdns/namecheap) | `dns_namecheap` | `v1.0.0` | `+168.6 KB` | 0 | — |
+| 24 | [`westcn`](https://github.com/libdns/westcn) | `dns_westcn` | `v1.0.2` | `+212.5 KB` | 5 | `west_cn`, `west` |
+| 25 | [`duckdns`](https://github.com/libdns/duckdns) | `dns_duckdns` | `v0.3.0` | `+236.7 KB` | 8 | `duck_dns` |
+| 26 | [`rfc2136`](https://github.com/libdns/rfc2136) | `dns_rfc2136` | `v1.0.1` | `+711.2 KB`* | 7 | `bind`, `tsig` |
 
 *\* `rfc2136` adds only `~40 KB` when `miekg/dns` is already linked via `dns/prop` or `duckdns`.*
+
+> **Not bundled by default (can be wrapped manually via `clibdns.NewProvider`):** [`desec`](https://github.com/libdns/desec) (`+98.5 KB`), [`njalla`](https://github.com/libdns/njalla) (`+115.8 KB`), [`bunny`](https://github.com/libdns/bunny) (`+162.9 KB`), [`namedotcom`](https://github.com/libdns/namedotcom) (`+314.2 KB`), and [`digitalocean`](https://github.com/libdns/digitalocean) (`+814.8 KB`).
 
 ---
 
@@ -126,7 +123,7 @@ FastCert exposes three build modes:
 
 ## Selection Guide
 
-- **Default choice (smallest binary, stateless multi-SAN safety):** use **`dns/libdns`** with `-tags dns_<name>` (or `-tags all_dns` for all 31 providers at `+2.76 MiB`).
+- **Default choice (smallest binary, stateless multi-SAN safety):** use **`dns/libdns`** with `-tags dns_<name>` (or `-tags all_dns` for all 26 providers at `+1.82 MiB`).
 - **AWS / GCP / Azure / OCI / Linode / Netlify:** import only the specific isolated **`dns/libdns/<cloud>`** submodule you need.
 - **Long-tail providers not yet in `libdns v1.x` (e.g. `baiducloud`, `ibmcloud`, `vultr`, or any of the 252 `lego/v5` drivers):** use **`dns/lego`** (`WrapChallengeProvider` or `-tags "lego_dnslight lego_dns_<name>"`).
 - **Ultra-constrained or proprietary environments:** implement **`fastcert.DNSProvider`** directly on the root module (`+0 KB`).

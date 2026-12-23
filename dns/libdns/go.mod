@@ -6,11 +6,8 @@ require (
 	github.com/fastabc/fastcert v0.0.0
 	github.com/libdns/acmedns v0.5.0
 	github.com/libdns/alidns v1.0.7
-	github.com/libdns/bunny v1.6.1
 	github.com/libdns/cloudflare v0.2.2
 	github.com/libdns/cloudns v1.2.0
-	github.com/libdns/desec v1.1.1
-	github.com/libdns/digitalocean v0.0.0-20250606071607-dfa7af5c2e31
 	github.com/libdns/duckdns v0.3.0
 	github.com/libdns/dynv6 v1.1.1
 	github.com/libdns/easydns v1.1.1
@@ -23,10 +20,8 @@ require (
 	github.com/libdns/ionos v1.3.0
 	github.com/libdns/libdns v1.1.1
 	github.com/libdns/namecheap v1.0.0
-	github.com/libdns/namedotcom v0.9.0
 	github.com/libdns/namesilo v1.1.1
 	github.com/libdns/netcup v1.0.0
-	github.com/libdns/njalla v1.0.0
 	github.com/libdns/porkbun v1.1.0
 	github.com/libdns/powerdns v0.1.4
 	github.com/libdns/rfc2136 v1.0.1
@@ -39,16 +34,11 @@ require (
 )
 
 require (
-	github.com/digitalocean/godo v1.148.0 // indirect
 	github.com/fastabc/fastkit v0.1.0-alpha.1 // indirect
-	github.com/google/go-querystring v1.1.0 // indirect
-	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
-	github.com/hashicorp/go-retryablehttp v0.7.7 // indirect
 	github.com/miekg/dns v1.1.64 // indirect
 	github.com/mittwald/go-powerdns v0.6.6 // indirect
 	golang.org/x/mod v0.38.0 // indirect
 	golang.org/x/net v0.58.0 // indirect
-	golang.org/x/oauth2 v0.23.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/sys v0.47.0 // indirect
 	golang.org/x/text v0.41.0 // indirect

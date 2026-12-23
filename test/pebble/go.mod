@@ -14,19 +14,13 @@ require (
 )
 
 require (
-	github.com/digitalocean/godo v1.148.0 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
-	github.com/google/go-querystring v1.1.0 // indirect
-	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
-	github.com/hashicorp/go-retryablehttp v0.7.7 // indirect
+	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/letsencrypt/challtestsrv v1.4.2 // indirect
 	github.com/libdns/acmedns v0.5.0 // indirect
 	github.com/libdns/alidns v1.0.7 // indirect
-	github.com/libdns/bunny v1.6.1 // indirect
 	github.com/libdns/cloudflare v0.2.2 // indirect
 	github.com/libdns/cloudns v1.2.0 // indirect
-	github.com/libdns/desec v1.1.1 // indirect
-	github.com/libdns/digitalocean v0.0.0-20250606071607-dfa7af5c2e31 // indirect
 	github.com/libdns/duckdns v0.3.0 // indirect
 	github.com/libdns/dynv6 v1.1.1 // indirect
 	github.com/libdns/easydns v1.1.1 // indirect
@@ -38,10 +32,8 @@ require (
 	github.com/libdns/huaweicloud v1.0.1 // indirect
 	github.com/libdns/ionos v1.3.0 // indirect
 	github.com/libdns/namecheap v1.0.0 // indirect
-	github.com/libdns/namedotcom v0.9.0 // indirect
 	github.com/libdns/namesilo v1.1.1 // indirect
 	github.com/libdns/netcup v1.0.0 // indirect
-	github.com/libdns/njalla v1.0.0 // indirect
 	github.com/libdns/porkbun v1.1.0 // indirect
 	github.com/libdns/powerdns v0.1.4 // indirect
 	github.com/libdns/rfc2136 v1.0.1 // indirect
@@ -52,9 +44,9 @@ require (
 	github.com/libdns/volcengine v0.0.1 // indirect
 	github.com/libdns/westcn v1.0.2 // indirect
 	github.com/mittwald/go-powerdns v0.6.6 // indirect
+	github.com/stretchr/testify v1.8.4 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
-	golang.org/x/oauth2 v0.23.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect

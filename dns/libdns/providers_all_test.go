@@ -12,12 +12,11 @@ import (
 func TestLightweightProvidersRegistered(t *testing.T) {
 	names := clibdns.ProviderNames()
 	wantAll := []string{
-		"acmedns", "alidns", "bunny", "cloudflare", "cloudns", "desec",
-		"digitalocean", "duckdns", "dynv6", "easydns", "edgeone", "gandi",
-		"godaddy", "he", "hetzner", "huaweicloud", "ionos", "namecheap",
-		"namedotcom", "namesilo", "netcup", "njalla", "porkbun", "powerdns",
-		"rfc2136", "spaceship", "tencentcloud", "unifi", "vercel", "volcengine",
-		"westcn",
+		"acmedns", "alidns", "cloudflare", "cloudns", "duckdns", "dynv6",
+		"easydns", "edgeone", "gandi", "godaddy", "he", "hetzner",
+		"huaweicloud", "ionos", "namecheap", "namesilo", "netcup", "porkbun",
+		"powerdns", "rfc2136", "spaceship", "tencentcloud", "unifi", "vercel",
+		"volcengine", "westcn",
 	}
 	if len(names) != len(wantAll) {
 		t.Fatalf("expected %d lightweight providers, got %d: %v", len(wantAll), len(names), names)
@@ -31,9 +30,12 @@ func TestLightweightProvidersRegistered(t *testing.T) {
 			t.Fatalf("New(%q) failed: prov=%v err=%v", want, prov, err)
 		}
 	}
-	for _, forbidden := range []string{"route53", "googleclouddns", "azure", "oraclecloud", "linode", "netlify"} {
+	for _, forbidden := range []string{
+		"digitalocean", "namedotcom", "bunny", "njalla", "desec",
+		"route53", "googleclouddns", "azure", "oraclecloud", "linode", "netlify",
+	} {
 		if slices.Contains(names, forbidden) {
-			t.Fatalf("heavy provider %q must stay isolated from dns/libdns", forbidden)
+			t.Fatalf("provider %q must not be bundled in default dns/libdns", forbidden)
 		}
 	}
 }

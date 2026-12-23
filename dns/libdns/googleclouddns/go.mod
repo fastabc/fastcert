@@ -12,25 +12,18 @@ require (
 	cloud.google.com/go/auth v0.16.1 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.2.8 // indirect
 	cloud.google.com/go/compute/metadata v0.6.0 // indirect
-	github.com/digitalocean/godo v1.148.0 // indirect
 	github.com/fastabc/fastkit v0.1.0-alpha.1 // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect
 	github.com/go-logr/logr v1.4.2 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
-	github.com/google/go-querystring v1.1.0 // indirect
 	github.com/google/s2a-go v0.1.9 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.6 // indirect
 	github.com/googleapis/gax-go/v2 v2.14.1 // indirect
-	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
-	github.com/hashicorp/go-retryablehttp v0.7.7 // indirect
 	github.com/libdns/acmedns v0.5.0 // indirect
 	github.com/libdns/alidns v1.0.7 // indirect
-	github.com/libdns/bunny v1.6.1 // indirect
 	github.com/libdns/cloudflare v0.2.2 // indirect
 	github.com/libdns/cloudns v1.2.0 // indirect
-	github.com/libdns/desec v1.1.1 // indirect
-	github.com/libdns/digitalocean v0.0.0-20250606071607-dfa7af5c2e31 // indirect
 	github.com/libdns/duckdns v0.3.0 // indirect
 	github.com/libdns/dynv6 v1.1.1 // indirect
 	github.com/libdns/easydns v1.1.1 // indirect
@@ -43,10 +36,8 @@ require (
 	github.com/libdns/ionos v1.3.0 // indirect
 	github.com/libdns/libdns v1.1.1 // indirect
 	github.com/libdns/namecheap v1.0.0 // indirect
-	github.com/libdns/namedotcom v0.9.0 // indirect
 	github.com/libdns/namesilo v1.1.1 // indirect
 	github.com/libdns/netcup v1.0.0 // indirect
-	github.com/libdns/njalla v1.0.0 // indirect
 	github.com/libdns/porkbun v1.1.0 // indirect
 	github.com/libdns/powerdns v0.1.4 // indirect
 	github.com/libdns/rfc2136 v1.0.1 // indirect

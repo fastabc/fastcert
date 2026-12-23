@@ -37,7 +37,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 | `issuer/xacme` | 默认 ACME 签发器，基于 `golang.org/x/crypto/acme`（多 SAN、IP SAN、Profiles、EAB） |
 | `issuer/lego` | 兼容 ACME 签发器，基于 `github.com/go-acme/lego/v5/acme/api` |
 | `dns/prop` | 引擎无关 DNS-01 传播探测（`miekg/dns`，支持权威/递归/仅延迟模式） |
-| `dns/libdns` | 轻量 `libdns` DNS-01 适配层及 31 家内置提供商（`cloudflare`、`alidns`、`tencentcloud`、`huaweicloud`、`volcengine`、`edgeone`、`westcn`、`porkbun`、`gandi`、`namecheap`、`namesilo`、`namedotcom`、`spaceship`、`vercel`、`bunny`、`desec`、`netcup`、`ionos`、`cloudns`、`he`、`easydns`、`digitalocean`、`hetzner`、`duckdns`、`dynv6`、`njalla`、`acmedns`、`rfc2136`、`powerdns`、`unifi`、`godaddy`） |
+| `dns/libdns` | 轻量 `libdns` DNS-01 适配层及 26 家内置提供商（`cloudflare`、`alidns`、`tencentcloud`、`huaweicloud`、`volcengine`、`edgeone`、`westcn`、`porkbun`、`gandi`、`namecheap`、`namesilo`、`spaceship`、`vercel`、`netcup`、`ionos`、`cloudns`、`he`、`easydns`、`hetzner`、`duckdns`、`dynv6`、`acmedns`、`rfc2136`、`powerdns`、`unifi`、`godaddy`） |
 | `dns/libdns/route53` | 物理隔离的 AWS Route 53 `libdns` 提供商子模块 |
 | `dns/libdns/googleclouddns` | 物理隔离的 Google Cloud DNS `libdns` 提供商子模块 |
 | `dns/libdns/azure` | 物理隔离的 Azure DNS `libdns` 提供商子模块（`go 1.26.0`） |
@@ -50,7 +50,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 
 ## 构建标签
 
-- `dns/libdns`：通过 `-tags dns_<name>` 按需启用 31 家轻量厂商中的任意一家（如 `dns_cloudflare`、`dns_alidns`、`dns_huaweicloud`、`dns_volcengine`、`dns_porkbun`、`dns_rfc2136`），或使用 `-tags all_dns` 启用全部 31 家轻量厂商（`go 1.25.5`）。
+- `dns/libdns`：通过 `-tags dns_<name>` 按需启用 26 家轻量厂商中的任意一家（如 `dns_cloudflare`、`dns_alidns`、`dns_huaweicloud`、`dns_volcengine`、`dns_porkbun`、`dns_rfc2136`），或使用 `-tags all_dns` 启用全部 26 家轻量厂商（`go 1.25.5`）。
 - `dns/lego`：默认仅编译适配器（零厂商 SDK）；通过 `-tags lego_dns_curated` 开启 8 家精选提供商，或通过 `-tags "lego_dnslight lego_dns_<name>"` 按需启用 252 家扩展提供商。
 
 完整的 `fastcert`、`dns/libdns` 与 `dns/lego` 支持列表及实测二进制体积对比详见 [dns/README.zh.md](dns/README.zh.md)。
