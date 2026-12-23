@@ -93,8 +93,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 }
 
 func isProtectedOperation(op Operation) bool {
-	switch op.State {
-	case StatePending, StateAccepted, StateIssuing, StateCandidate, StateDeploying, StateDeployFailed, StateUnknown:
+	if isActiveOperationState(op.State) || op.State == StatePending || op.State == StateDeployFailed || op.State == StateUnknown {
 		return true
 	}
 	for _, r := range op.DNSRecords {

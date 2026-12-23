@@ -110,16 +110,23 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		return CertificateBundle{}, err
 	}
 
-	if err := run.fulfillAuthorizations(ctx, sess, order, stack); err != nil {
-		return CertificateBundle{}, err
-	}
+	if order.Status != "valid" {
+		if err := run.fulfillAuthorizations(ctx, sess, order, stack); err != nil {
+			return CertificateBundle{}, err
+		}
 
-	// Poll order until ready or valid before finalizing.
-	order, err = run.waitOrder(ctx, sess, order.Location, "ready", "valid")
-	if err != nil {
-		return CertificateBundle{}, err
+		// Poll order until ready or valid before finalizing.
+		order, err = run.waitOrder(ctx, sess, order.Location, "ready", "valid")
+		if err != nil {
+			return CertificateBundle{}, err
+		}
 	}
-
+	if order.Status == "valid" && len(run.op.Order.KeyPEM) == 0 {
+		return CertificateBundle{}, &DiagnosticError{
+			Detail: "CA returned an already-valid order whose private key is unknown; reset and retry",
+			Err:    ErrInvalidOrder,
+		}
+	}
 	if order.Status != "valid" {
 		if err := run.step(ctx, "finalize", ""); err != nil {
 			return CertificateBundle{}, err

@@ -11,21 +11,21 @@ import (
 )
 
 type runResult struct {
-	CertID      string                    `json:"cert_id"`
-	Status      string                    `json:"status"`
-	Renewed     bool                      `json:"renewed"`
-	Skipped     bool                      `json:"skipped,omitempty"`
-	SkipReason  string                    `json:"skip_reason,omitempty"`
-	OperationID string                    `json:"operation_id,omitempty"`
-	Generation  uint64                    `json:"generation,omitempty"`
-	CA          string                    `json:"ca,omitempty"`
-	Challenge   string                    `json:"challenge,omitempty"`
-	Domains     []string                  `json:"domains,omitempty"`
-	IPs         []string                  `json:"ips,omitempty"`
-	NotAfter    time.Time                 `json:"not_after,omitempty"`
-	Fingerprint string                    `json:"sha256_fingerprint,omitempty"`
-	Files       PublishedFiles            `json:"files,omitempty"`
-	Error       string                    `json:"error,omitempty"`
+	CertID      string                     `json:"cert_id"`
+	Status      string                     `json:"status"`
+	Renewed     bool                       `json:"renewed"`
+	Skipped     bool                       `json:"skipped,omitempty"`
+	SkipReason  string                     `json:"skip_reason,omitempty"`
+	OperationID string                     `json:"operation_id,omitempty"`
+	Generation  uint64                     `json:"generation,omitempty"`
+	CA          string                     `json:"ca,omitempty"`
+	Challenge   string                     `json:"challenge,omitempty"`
+	Domains     []string                   `json:"domains,omitempty"`
+	IPs         []string                   `json:"ips,omitempty"`
+	NotAfter    time.Time                  `json:"not_after,omitempty"`
+	Fingerprint string                     `json:"sha256_fingerprint,omitempty"`
+	Files       PublishedFiles             `json:"files,omitempty"`
+	Error       string                     `json:"error,omitempty"`
 	Record      fastcert.CertificateRecord `json:"-"`
 }
 

@@ -165,6 +165,14 @@ func main() {
 }
 ```
 
+### Renewal and recovery
+
+- The scheduler, `Manager.RenewDue`, and `POST /certificates/renew-due` only process due records with both `enabled` and `auto_renew` set to true. Omitting `auto_renew` on HTTP create or replacement defaults to false. Check existing records when upgrading. Manual `Issue` remains available.
+- `IssueAsync` returns a new run ID after acceptance is persisted and reports admission errors directly. Concurrent issuance for the same certificate and requests after `Shutdown` return `ErrConflict` (HTTP 409). Shutdown cancels active runs before waiting for them.
+- `Recover` skips active local runs and remote operations before their deadline (15 minutes from acceptance). It marks unconfirmed orders `unknown` and other interrupted operations with the error code `interrupted`. Candidates remain available for deployment retries. An already-valid order without a matching local key returns `order_invalid`.
+- `RunBroker` replays up to 64 events per run. Above 256 runs it evicts the oldest inactive runs first. Use `ListRuns` for persisted history.
+- `Issue` results and run history omit private keys. `POST /certificates/{id}/export-key` requires approval by the host's `webapi.Config.StepUpHook` and returns HTTP 403 when the hook is absent. Configure audit hooks separately.
+
 ## Adding Custom / Unbundled DNS-01 Providers
 
 Providers not built into `dns/libdns` (or `dns/lego`) can be registered at startup without modifying FastCert.

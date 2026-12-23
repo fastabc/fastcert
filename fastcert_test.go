@@ -1,6 +1,7 @@
 package fastcert_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -134,8 +135,10 @@ func (m *mockIssuer) Open(_ context.Context, _ fastcert.AccountInput, _ *http.Cl
 }
 
 type mockSession struct {
-	newOrderErr error
-	newOrders   atomic.Int32
+	newOrderErr           error
+	newOrders             atomic.Int32
+	alreadyValid          bool
+	finalized, downloaded bool
 }
 
 func (s *mockSession) EnsureAccount(context.Context) (string, error) { return "acct-1", nil }
@@ -144,9 +147,15 @@ func (s *mockSession) NewOrder(context.Context, fastcert.OrderRequest) (fastcert
 	if s.newOrderErr != nil {
 		return fastcert.Order{}, s.newOrderErr
 	}
+	if s.alreadyValid {
+		return fastcert.Order{Location: "https://ca/order/1", Status: "valid"}, nil
+	}
 	return fastcert.Order{Location: "https://ca/order/1", Status: "ready", FinalizeURL: "https://ca/fin/1"}, nil
 }
 func (s *mockSession) GetOrder(context.Context, string) (fastcert.Order, error) {
+	if s.alreadyValid {
+		return fastcert.Order{Location: "https://ca/order/1", Status: "valid"}, nil
+	}
 	return fastcert.Order{Location: "https://ca/order/1", Status: "ready"}, nil
 }
 func (s *mockSession) GetAuthorization(context.Context, string) (fastcert.Authorization, error) {
@@ -154,10 +163,12 @@ func (s *mockSession) GetAuthorization(context.Context, string) (fastcert.Author
 }
 func (s *mockSession) AcceptChallenge(context.Context, string) error { return nil }
 func (s *mockSession) FinalizeOrder(context.Context, string, []byte) (fastcert.Order, error) {
+	s.finalized = true
 	return fastcert.Order{Status: "valid", CertificateURL: "https://ca/cert/1"}, nil
 }
 func (s *mockSession) DownloadCertificate(context.Context, string) ([]byte, error) {
-	return nil, errors.New("unused")
+	s.downloaded = true
+	return nil, errors.New("download failed")
 }
 
 func TestManagerStateMachineSafety(t *testing.T) {
@@ -240,5 +251,34 @@ func TestManagerStateMachineSafety(t *testing.T) {
 	mgr2.HTTP01Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for query string, got %d", rec.Code)
+	}
+}
+
+func TestFailedOrderCheckpoints(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		sess := &mockSession{alreadyValid: valid}
+		store := fastcert.NewMemoryStore()
+		m, _ := fastcert.New(fastcert.WithStore(store), fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return sess }}))
+		if _, err := m.Configure(t.Context(), fastcert.CertificateRecord{
+			ID: "order", Domains: []string{"order.example.test"}, Enabled: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		op, err := m.Issue(t.Context(), "order", fastcert.IssueOptions{})
+		if err == nil || op.State != fastcert.StateIssueFailed {
+			t.Fatalf("expected failed issuance, got %q", op.State)
+		}
+		if valid {
+			if !errors.Is(err, fastcert.ErrInvalidOrder) || op.ErrorCode != "order_invalid" ||
+				!strings.Contains(op.ErrorDetail, "already-valid order") || sess.finalized || sess.downloaded || op.Order.Location != "" {
+				t.Errorf("unexpected handling of valid order: code=%q finalized=%t downloaded=%t", op.ErrorCode, sess.finalized, sess.downloaded)
+			}
+		} else if op.ErrorCode != "download_failed" || !sess.finalized || !sess.downloaded {
+			t.Fatalf("did not reach download: %q", op.ErrorCode)
+		}
+		row, err := store.Get(t.Context(), fastcert.CollOperations, op.OperationID)
+		if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) {
+			t.Errorf("failed operation missing or contains private key: %v", err)
+		}
 	}
 }

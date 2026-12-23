@@ -7,7 +7,7 @@ import (
 
 // PreflightItem describes a single pre-issuance readiness check result.
 type PreflightItem struct {
-	Check  string `json:"check"` // domain_proof | challenge | dns_credentials | dns_zone | eab | clock
+	Check  string `json:"check"`  // domain_proof | challenge | dns_credentials | dns_zone | eab | clock
 	Status string `json:"status"` // ok | warning | error
 	Detail string `json:"detail,omitempty"`
 }

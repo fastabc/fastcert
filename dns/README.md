@@ -37,6 +37,8 @@ The root module (`github.com/fastabc/fastcert`) ships **no** built-in DNS vendor
 
 Use this directly when you already maintain a custom DNS HTTP client and want zero external DNS dependencies.
 
+`Manager.Recover` skips active local runs and unexpired remote operations to protect TXT records during propagation. After an interruption, the first eligible recovery attempts to clean up `pending` records. Stateful-only providers and unsuccessful cleanups leave records marked `cleanup_pending`.
+
 ---
 
 ## 2. `dns/libdns` — 26 Built-in Lightweight Providers

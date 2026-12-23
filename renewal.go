@@ -2,11 +2,12 @@ package fastcert
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"time"
 )
 
-// RenewDue inspects all enabled certificates and issues renewals for any certificate
+// RenewDue inspects enabled certificates with AutoRenew and issues renewals for any certificate
 // whose validity is missing, expired, drifted in SANs, or inside its renewal lead window.
 func (m *Manager) RenewDue(ctx context.Context) (int, error) {
 	certs, err := m.List(ctx)
@@ -17,7 +18,10 @@ func (m *Manager) RenewDue(ctx context.Context) (int, error) {
 	renewed := 0
 	var firstErr error
 	for _, rec := range certs {
-		if !rec.Enabled {
+		if err := ctx.Err(); err != nil {
+			return renewed, err
+		}
+		if !rec.Enabled || !rec.AutoRenew {
 			continue
 		}
 		if rec.Status == StateUnknown {
@@ -34,7 +38,7 @@ func (m *Manager) RenewDue(ctx context.Context) (int, error) {
 		}
 		if rec.LastRunID != "" {
 			if op, err := m.GetRun(ctx, rec.LastRunID); err == nil {
-				if !op.RetryAt.IsZero() && now.Before(op.RetryAt) {
+				if (isActiveOperationState(op.State) && now.Before(op.Deadline)) || now.Before(op.RetryAt) {
 					continue
 				}
 			}
@@ -57,9 +61,17 @@ func (m *Manager) RenewDue(ctx context.Context) (int, error) {
 	return renewed, firstErr
 }
 
-// Recover reconciles interrupted operations left by crashes or restarts:
-//   - Operations with Order.Ordering=true and empty Location move to StateUnknown (order_unconfirmed).
-//   - Pending DNS-01 TXT records are cleaned up (or marked cleanup_pending when StatefulOnly).
+func isActiveOperationState(state string) bool {
+	switch state {
+	case StateAccepted, StateIssuing, StateCandidate, StateDeploying:
+		return true
+	}
+	return false
+}
+
+// Recover skips local runs and unexpired operations on other replicas.
+// It marks unconfirmed orders unknown, fails interrupted runs while retaining
+// deployable candidates, and cleans up pending DNS records of inactive runs.
 func (m *Manager) Recover(ctx context.Context) error {
 	rows, err := m.store.List(ctx, CollOperations)
 	if err != nil {
@@ -67,40 +79,50 @@ func (m *Manager) Recover(ctx context.Context) error {
 	}
 	now := m.now()
 	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var op Operation
 		if err := unmarshalJSON(row.Data, &op); err != nil {
 			continue
 		}
-		dirty := false
-		if op.Order.Ordering && op.Order.Location == "" && op.State != StateUnknown && op.State != StateSuperseded {
+		active := isActiveOperationState(op.State)
+		if m.broker.hasActiveRun(op.CertID, op.OperationID) || (active && now.Before(op.Deadline)) {
+			continue
+		}
+		previousState := op.State
+		switch {
+		case op.Order.Ordering && op.Order.Location == "" && op.State != StateUnknown && op.State != StateSuperseded:
 			op.State = StateUnknown
 			op.ErrorCode = "order_unconfirmed"
 			op.ErrorDetail = FailureDetail(ErrOrderUnconfirmed)
-			op.FinishedAt = now
-			op.UpdatedAt = now
-			dirty = true
-			var rec CertificateRecord
-			if gerr := getJSON(ctx, m.store, CollCerts, op.CertID, &rec); gerr == nil {
-				rec.Status = StateUnknown
-				rec.LastError = op.ErrorDetail
-				rec.UpdatedAt = now
-				_ = putJSON(ctx, m.store, CollCerts, rec.ID, rec)
+		case active:
+			op.State = StateIssueFailed
+			op.Order.KeyPEM = nil
+			if op.Candidate != nil {
+				op.State = StateDeployFailed
 			}
+			op.ErrorCode = "interrupted"
+			op.ErrorDetail = "operation was interrupted before completion"
 		}
+		interrupted := op.State != previousState
+		if interrupted {
+			op.FinishedAt = now
+		}
+		dirty := interrupted
 		for i := range op.DNSRecords {
 			r := &op.DNSRecords[i]
 			if r.CleanupStatus != "pending" {
 				continue
 			}
+			dirty = true
 			if r.StatefulOnly {
 				r.CleanupStatus = "cleanup_pending"
-				dirty = true
 				continue
 			}
 			prov, stateful, perr := m.resolveDNSProvider(ctx, r.Provider, r.CredentialID)
 			if perr != nil || stateful {
 				r.CleanupStatus = "cleanup_pending"
-				dirty = true
 				continue
 			}
 			cleanCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -117,16 +139,42 @@ func (m *Manager) Recover(ctx context.Context) error {
 			} else {
 				r.CleanupStatus = "cleaned"
 			}
-			dirty = true
 		}
-		if dirty {
-			op.UpdatedAt = now
-			_ = m.store.WithTx(ctx, func(tx Tx) error {
-				if err := tx.Fence(ctx, "cert:"+op.CertID); err != nil {
-					return err
-				}
-				return putJSON(ctx, tx, CollOperations, op.OperationID, op)
-			})
+		if !dirty {
+			continue
+		}
+		op.UpdatedAt = now
+		if err := m.store.WithTx(ctx, func(tx Tx) error {
+			if err := tx.Fence(ctx, "cert:"+op.CertID); err != nil {
+				return err
+			}
+			// DNS cleanup runs outside the transaction. Do not overwrite a
+			// newer checkpoint or resurrect an operation pruned in the meantime.
+			current, err := tx.Get(ctx, CollOperations, op.OperationID)
+			if errors.Is(err, ErrNotFound) || (err == nil && current.Revision != row.Revision) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err := putJSON(ctx, tx, CollOperations, op.OperationID, op); err != nil || !interrupted {
+				return err
+			}
+			var rec CertificateRecord
+			err = getJSON(ctx, tx, CollCerts, op.CertID, &rec)
+			if errors.Is(err, ErrNotFound) || (err == nil && rec.LastRunID != op.OperationID) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if op.State == StateUnknown || rec.CurrentGeneration == 0 {
+				rec.Status = op.State
+			}
+			rec.LastError, rec.UpdatedAt = op.ErrorDetail, now
+			return putJSON(ctx, tx, CollCerts, rec.ID, rec)
+		}); err != nil {
+			return err
 		}
 	}
 	return nil

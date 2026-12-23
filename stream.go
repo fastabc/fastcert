@@ -2,27 +2,38 @@ package fastcert
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 )
 
-const runRingLimit = 64
+const (
+	runRingLimit   = 64
+	runRingMaxRuns = 256
+)
 
 type runStreamKey struct {
 	certID string
 	runID  string
 }
 
+type activeRun struct {
+	runID  string
+	cancel context.CancelFunc
+}
+
 // RunBroker fans out real-time issuance progress events per (certID, runID)
 // and per certID, with a bounded replay ring and cancellation registry.
 type RunBroker struct {
-	mu       sync.Mutex
-	closed   bool
-	nextSub  uint64
-	subs     map[runStreamKey]map[uint64]chan RunEvent
-	certSubs map[string]map[uint64]chan RunEvent
-	rings    map[runStreamKey][]RunEvent
-	cancels  map[runStreamKey]context.CancelFunc
+	mu        sync.Mutex
+	closed    bool
+	nextSub   uint64
+	subs      map[runStreamKey]map[uint64]chan RunEvent
+	certSubs  map[string]map[uint64]chan RunEvent
+	rings     map[runStreamKey][]RunEvent
+	ringOrder []runStreamKey
+	active    map[string]activeRun
+	runs      sync.WaitGroup
 }
 
 // NewRunBroker creates an in-process RunBroker.
@@ -31,7 +42,7 @@ func NewRunBroker() *RunBroker {
 		subs:     make(map[runStreamKey]map[uint64]chan RunEvent),
 		certSubs: make(map[string]map[uint64]chan RunEvent),
 		rings:    make(map[runStreamKey][]RunEvent),
-		cancels:  make(map[runStreamKey]context.CancelFunc),
+		active:   make(map[string]activeRun),
 	}
 }
 
@@ -72,7 +83,7 @@ func (b *RunBroker) SubscribeCert(certID string) (<-chan RunEvent, func()) {
 func (b *RunBroker) Subscribe(certID, runID string) (<-chan RunEvent, func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	ch := make(chan RunEvent, 32)
+	ch := make(chan RunEvent, runRingLimit)
 	if b.closed {
 		close(ch)
 		return ch, func() {}
@@ -119,11 +130,16 @@ func (b *RunBroker) Publish(ev RunEvent) {
 		return
 	}
 	k := runStreamKey{certID: ev.CertID, runID: ev.RunID}
-	ring := append(b.rings[k], ev)
+	ring, exists := b.rings[k]
+	ring = append(ring, ev)
 	if len(ring) > runRingLimit {
 		ring = append([]RunEvent(nil), ring[len(ring)-runRingLimit:]...)
 	}
 	b.rings[k] = ring
+	if !exists {
+		b.ringOrder = append(b.ringOrder, k)
+		b.evictRingsLocked()
+	}
 	for _, ch := range b.subs[k] {
 		select {
 		case ch <- ev:
@@ -138,25 +154,56 @@ func (b *RunBroker) Publish(ev RunEvent) {
 	}
 }
 
-func (b *RunBroker) registerCancel(certID, runID string, cancel context.CancelFunc) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.cancels[runStreamKey{certID: certID, runID: runID}] = cancel
+func (b *RunBroker) evictRingsLocked() {
+	for len(b.ringOrder) > runRingMaxRuns {
+		i := slices.IndexFunc(b.ringOrder, func(k runStreamKey) bool {
+			run, ok := b.active[k.certID]
+			return !ok || run.runID != k.runID
+		})
+		if i < 0 {
+			return // All retained runs are still active.
+		}
+		delete(b.rings, b.ringOrder[i])
+		b.ringOrder = slices.Delete(b.ringOrder, i, i+1)
+	}
 }
 
-func (b *RunBroker) unregisterCancel(certID, runID string) {
+func (b *RunBroker) registerRun(certID, runID string, cancel context.CancelFunc) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	delete(b.cancels, runStreamKey{certID: certID, runID: runID})
+	if _, busy := b.active[certID]; b.closed || busy {
+		return ErrConflict
+	}
+	// Close takes the same lock before Shutdown waits for registered runs.
+	b.runs.Add(1)
+	b.active[certID] = activeRun{runID: runID, cancel: cancel}
+	return nil
+}
+
+func (b *RunBroker) unregisterRun(certID, runID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if run, ok := b.active[certID]; ok && run.runID == runID {
+		delete(b.active, certID)
+		b.evictRingsLocked()
+		b.runs.Done()
+	}
+}
+
+func (b *RunBroker) hasActiveRun(certID, runID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	run, ok := b.active[certID]
+	return ok && run.runID == runID
 }
 
 // Cancel cancels an active run matching (certID, runID).
 func (b *RunBroker) Cancel(certID, runID string) bool {
 	b.mu.Lock()
-	cancel, ok := b.cancels[runStreamKey{certID: certID, runID: runID}]
+	run, ok := b.active[certID]
 	b.mu.Unlock()
-	if ok && cancel != nil {
-		cancel()
+	if ok && run.runID == runID && run.cancel != nil {
+		run.cancel()
 		return true
 	}
 	return false
@@ -170,12 +217,13 @@ func (b *RunBroker) Close() {
 		return
 	}
 	b.closed = true
-	for _, cancel := range b.cancels {
-		if cancel != nil {
-			cancel()
+	for _, run := range b.active {
+		if run.cancel != nil {
+			run.cancel()
 		}
 	}
-	b.cancels = nil
+	b.rings = nil
+	b.ringOrder = nil
 	for k, m := range b.subs {
 		for id, ch := range m {
 			close(ch)

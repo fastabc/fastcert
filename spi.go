@@ -70,10 +70,10 @@ func (NoopLeaser) Acquire(_ context.Context, _ string, ttl time.Duration) (Lease
 
 type noopLease struct{ exp time.Time }
 
-func (l noopLease) Owner() string                             { return "local" }
-func (l noopLease) ExpiresAt() time.Time                      { return l.exp }
+func (l noopLease) Owner() string                                  { return "local" }
+func (l noopLease) ExpiresAt() time.Time                           { return l.exp }
 func (l noopLease) Renew(_ context.Context, _ time.Duration) error { return nil }
-func (l noopLease) Release(_ context.Context) error           { return nil }
+func (l noopLease) Release(_ context.Context) error                { return nil }
 
 // Issuer opens protocol-specific ACME sessions using the guarded HTTP client supplied by Manager.
 type Issuer interface {

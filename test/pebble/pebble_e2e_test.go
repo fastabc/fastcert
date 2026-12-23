@@ -530,6 +530,7 @@ func TestPebbleOnDemandSingleflightE2E(t *testing.T) {
 				CustomDirectoryURL: dirURL,
 				Email:              "ops@example.test",
 				ChallengeType:      fastcert.ChallengeHTTP01,
+				AutoRenew:          true,
 				Enabled:            true,
 			}); err != nil {
 				return nil, err

@@ -126,6 +126,8 @@ eval "$(fastcert env example.com)"
 echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
 ```
 
+`fastcert run` 保存的记录默认启用自动续期。嵌入式调度器和 Web API 的 `renew-due` 只处理 `enabled` 与 `auto_renew` 均为真的记录。CLI 的 `fastcert renew` 是显式操作，未指定目标时仍检查全部已启用证书。同一证书已有未过期的签发运行时，请等待该运行结束再重试。
+
 ---
 
 ## 分层配置、`.env` / `export` 与密钥脱敏（`fastconf`）

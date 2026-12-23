@@ -15,10 +15,10 @@ import (
 // and FASTCERT_<PROVIDER>_<FIELD_KEY>.
 var extraDNSEnvAliases = map[string][2]string{
 	// Cloudflare
-	"CF_DNS_API_TOKEN":    {"cloudflare", "api_token"},
-	"CF_API_TOKEN":        {"cloudflare", "api_token"},
+	"CF_DNS_API_TOKEN":     {"cloudflare", "api_token"},
+	"CF_API_TOKEN":         {"cloudflare", "api_token"},
 	"CLOUDFLARE_API_TOKEN": {"cloudflare", "api_token"},
-	"CF_ZONE_API_TOKEN":   {"cloudflare", "zone_token"},
+	"CF_ZONE_API_TOKEN":    {"cloudflare", "zone_token"},
 
 	// Aliyun DNS
 	"ALICLOUD_ACCESS_KEY_ID":     {"alidns", "access_key_id"},

@@ -126,6 +126,8 @@ eval "$(fastcert env example.com)"
 echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
 ```
 
+`fastcert run` saves records with automatic renewal enabled. The embedded scheduler and the HTTP `renew-due` endpoint require both `enabled` and `auto_renew`. The explicit CLI command `fastcert renew` still checks all enabled certificates when no targets are specified. If another issuance is active for the same certificate, wait for it to finish before retrying.
+
 ---
 
 ## Configuration Layering, `.env` & Secret Redaction (`fastconf`)

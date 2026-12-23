@@ -106,3 +106,34 @@ func TestWebAPILifecycleAndStepUp(t *testing.T) {
 	}
 	cancel()
 }
+
+func TestPrivateKeyRequiresStepUp(t *testing.T) {
+	m, _ := fastcert.New(fastcert.WithDeployHook(func(_ context.Context, req fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
+		if req.CertID == "failed" {
+			return fastcert.DeployReceipt{}, fastcert.ErrConflict
+		}
+		return fastcert.DeployReceipt{OperationID: req.OperationID, Generation: req.Generation, SHA256Fingerprint: req.Bundle.Info.SHA256Fingerprint}, nil
+	}))
+	h := webapi.NewHandler(webapi.Config{Manager: m})
+	for _, id := range []string{"issued", "failed"} {
+		if _, err := m.Configure(t.Context(), fastcert.CertificateRecord{
+			ID: id, CA: fastcert.CASelfSigned, Domains: []string{id + ".example.test"}, Enabled: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/certificates/issued/issue", http.StatusOK},
+		{"/certificates/issued/export-key", http.StatusForbidden},
+		{"/certificates/failed/issue", http.StatusConflict},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, nil))
+		if rec.Code != tc.status || strings.Contains(rec.Body.String(), "PRIVATE KEY") || strings.Contains(rec.Body.String(), `"key_pem"`) {
+			t.Errorf("%s: expected %d without private keys, got %d", tc.path, tc.status, rec.Code)
+		}
+	}
+}

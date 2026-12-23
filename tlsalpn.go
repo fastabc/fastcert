@@ -143,12 +143,12 @@ func GenerateTLSALPNCertificate(identifier, keyAuth string) (certPEM, keyPEM []b
 	}
 	now := time.Now().UTC()
 	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "ACME TLS-ALPN-01 Challenge"},
-		NotBefore:    now.Add(-5 * time.Minute),
-		NotAfter:     now.Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "ACME TLS-ALPN-01 Challenge"},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		ExtraExtensions: []pkix.Extension{
 			{
@@ -304,7 +304,11 @@ func (m *Manager) ACMEChallenge(h *tls.ClientHelloInfo) (*tls.Certificate, error
 	if ip, ok := ParseReverseARPA(h.ServerName); ok {
 		host = ip.String()
 	}
-	ctx, cancel := context.WithTimeout(h.Context(), 2*time.Second)
+	parent := h.Context()
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	var ch tlsChallengeEntry
 	if err := getJSON(ctx, m.store, CollTLSALPN01, tlsChallengeID(host), &ch); err != nil {

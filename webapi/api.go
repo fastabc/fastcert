@@ -14,8 +14,9 @@ const maxRequestBytes int64 = 128 << 10
 
 // Config wires Manager and optional security hooks into the HTTP handler.
 type Config struct {
-	Manager    *fastcert.Manager
-	AuthHook   func(r *http.Request, action string) error
+	Manager  *fastcert.Manager
+	AuthHook func(r *http.Request, action string) error
+	// StepUpHook must approve private-key export. A nil hook denies export with HTTP 403.
 	StepUpHook func(r *http.Request, action string) error
 	ActorFunc  func(r *http.Request) string
 	AuditHook  fastcert.AuditHook
@@ -63,7 +64,11 @@ func (a *api) authorize(w http.ResponseWriter, r *http.Request, action string, r
 			return false
 		}
 	}
-	if requireStepUp && a.cfg.StepUpHook != nil {
+	if requireStepUp {
+		if a.cfg.StepUpHook == nil {
+			writeError(w, fastcert.ErrForbidden)
+			return false
+		}
 		if err := a.cfg.StepUpHook(r, action); err != nil {
 			writeError(w, err)
 			return false

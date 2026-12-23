@@ -18,6 +18,7 @@ import (
 const (
 	defaultSyncInterval  = 15 * time.Second
 	defaultRenewInterval = time.Hour
+	maintenanceLeaseTTL  = 2 * time.Minute
 	defaultPollInterval  = 500 * time.Millisecond
 	maxTLSLookups        = 16
 )
@@ -285,18 +286,18 @@ func (m *Manager) Start(ctx context.Context) error {
 // Shutdown stops background loops and closes the run broker cleanly.
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.stopCancel()
+	m.broker.Close()
 	done := make(chan struct{})
 	go func() {
 		m.wg.Wait()
+		m.broker.runs.Wait()
 		close(done)
 	}()
 	select {
 	case <-done:
 	case <-ctx.Done():
-		m.broker.Close()
 		return ctx.Err()
 	}
-	m.broker.Close()
 	return nil
 }
 
@@ -344,11 +345,37 @@ func (m *Manager) renewLoop(ctx context.Context) {
 }
 
 func (m *Manager) runMaintenanceLeader(ctx context.Context) error {
-	lease, ok, err := m.leaser.Acquire(ctx, "fastcert:maintenance", 2*time.Minute)
+	lease, ok, err := m.leaser.Acquire(ctx, "fastcert:maintenance", maintenanceLeaseTTL)
 	if err != nil || !ok {
 		return err
 	}
+	ctx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(maintenanceLeaseTTL / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				renewCtx, cancel := context.WithTimeout(ctx, maintenanceLeaseTTL/3)
+				err := lease.Renew(renewCtx, maintenanceLeaseTTL)
+				cancel()
+				if err != nil {
+					if ctx.Err() == nil {
+						stop()
+						m.logger.Warn("fastcert: maintenance lease lost", "err", FailureDetail(err))
+					}
+					return
+				}
+			}
+		}
+	}()
 	defer func() {
+		stop()
+		<-done
 		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = lease.Release(relCtx)

@@ -1,6 +1,69 @@
 package fastcert
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"strconv"
+	"testing"
+)
+
+func TestRunBrokerRegistration(t *testing.T) {
+	b := NewRunBroker()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := b.registerRun("cert", "first", cancel); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.registerRun("cert", "second", cancel); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate registration: %v", err)
+	}
+	b.unregisterRun("cert", "second")
+	if !b.hasActiveRun("cert", "first") || b.Cancel("cert", "second") || !b.Cancel("cert", "first") || ctx.Err() == nil {
+		t.Fatal("cancellation did not match the active run")
+	}
+	b.unregisterRun("cert", "first")
+	if err := b.registerRun("cert", "second", cancel); err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+	b.unregisterRun("cert", "second")
+	if err := b.registerRun("cert", "third", cancel); !errors.Is(err, ErrConflict) {
+		t.Fatalf("registration on closed broker: %v", err)
+	}
+}
+
+func TestRunBrokerBoundedReplay(t *testing.T) {
+	b := NewRunBroker()
+	if err := b.registerRun("busy", "first", nil); err != nil {
+		t.Fatal(err)
+	}
+	b.Publish(RunEvent{CertID: "busy", RunID: "first"})
+	for i := range runRingMaxRuns + 10 {
+		b.Publish(RunEvent{CertID: "cert", RunID: strconv.Itoa(i)})
+	}
+	if len(b.rings) != runRingMaxRuns {
+		t.Fatalf("retained %d rings", len(b.rings))
+	}
+	for _, tc := range []struct {
+		cert, run string
+		want      int
+	}{
+		{"busy", "first", 1},
+		{"cert", "0", 0},
+		{"cert", strconv.Itoa(runRingMaxRuns + 9), 1},
+	} {
+		ch, unsub := b.Subscribe(tc.cert, tc.run)
+		if len(ch) != tc.want {
+			t.Errorf("run %s replayed %d events, want %d", tc.run, len(ch), tc.want)
+		}
+		unsub()
+	}
+	b.unregisterRun("busy", "first")
+	b.Close()
+	if len(b.rings) != 0 || len(b.ringOrder) != 0 {
+		t.Fatal("closed broker retained replay data")
+	}
+}
 
 func TestRunBrokerSubscribeCert(t *testing.T) {
 	b := NewRunBroker()

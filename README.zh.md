@@ -165,6 +165,14 @@ func main() {
 }
 ```
 
+### 续期与签发恢复
+
+- 后台调度器、`Manager.RenewDue` 和 `POST /certificates/renew-due` 仅处理同时启用 `enabled` 和 `auto_renew` 的到期记录。Web API 创建或替换配置时，省略 `auto_renew` 默认为 `false`。升级时请核对已有记录。仍可用 `Issue` 手动签发。
+- `IssueAsync` 在新运行落盘后返回 ID，受理失败直接返回错误。同一证书的并发签发以及 `Shutdown` 后的新请求返回 `ErrConflict`（HTTP 409）。`Shutdown` 先取消活动运行，再等待退出。
+- `Recover` 跳过本机活动运行和未到截止时间的远端运行。默认截止时间为启动后 15 分钟。恢复时，未确认的订单进入 `unknown`，其他中断记录标记为 `interrupted`。已生成的候选证书保留用于重试部署。无法取得对应私钥的已生效订单返回 `order_invalid`。
+- `RunBroker` 对每次运行最多回放 64 条事件，超过 256 个运行时优先淘汰最早的非活动运行。持久化历史通过 `ListRuns` 查询。
+- `Issue` 返回值和运行历史均隐藏私钥。私钥导出接口 `POST /certificates/{id}/export-key` 必须通过宿主配置的 `webapi.Config.StepUpHook`，未配置时返回 HTTP 403。宿主可另行配置审计钩子。
+
 ## 添加自定义 / 未内置的 DNS-01 提供商
 
 对于 `dns/libdns` 或 `dns/lego` 未内置的厂商，可在应用启动时直接注册，无需修改 FastCert 源码。

@@ -1,0 +1,154 @@
+package fastcert
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+type cleanupCounter struct{ calls int }
+
+func (*cleanupCounter) Present(context.Context, DNSTarget) error { return nil }
+func (p *cleanupCounter) CleanUp(context.Context, DNSTarget) error {
+	p.calls++
+	return nil
+}
+
+func TestRecoverProtectsLiveRunsAndCleansInterruptedDNS(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	m, _ := New(WithClock(func() time.Time { return now }))
+	dns := &cleanupCounter{}
+	if err := m.RegisterDNSProvider("test", func(map[string]string) (DNSProvider, error) { return dns, nil }); err != nil {
+		t.Fatal(err)
+	}
+	op := Operation{
+		CertID: "dns", OperationID: "run", State: StateIssuing, Deadline: now.Add(time.Minute),
+		Order:      OrderCheckpoint{KeyPEM: []byte("unused")},
+		DNSRecords: []PendingDNSRecord{{Provider: "test", CleanupStatus: "pending"}},
+	}
+	rec := CertificateRecord{ID: op.CertID, LastRunID: op.OperationID, Status: StatePending}
+	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+		t.Fatal(err)
+	}
+	recoverRun := func() Operation {
+		t.Helper()
+		if err := m.Recover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var got Operation
+		if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := recoverRun(); got.State != StateIssuing || dns.calls != 0 || got.DNSRecords[0].CleanupStatus != "pending" {
+		t.Fatal("recovery modified an unexpired remote run")
+	}
+	now = op.Deadline
+	if err := m.broker.registerRun(op.CertID, op.OperationID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := recoverRun(); got.State != StateIssuing || dns.calls != 0 {
+		t.Fatal("recovery modified an active local run after its deadline")
+	}
+	m.broker.unregisterRun(op.CertID, op.OperationID)
+	got := recoverRun()
+	if got.State != StateIssueFailed || got.ErrorCode != "interrupted" || !got.FinishedAt.Equal(now) || len(got.Order.KeyPEM) != 0 {
+		t.Fatalf("interrupted run not finalized: state=%q code=%q", got.State, got.ErrorCode)
+	}
+	if got.DNSRecords[0].CleanupStatus != "cleaned" || dns.calls != 1 {
+		t.Fatal("pending DNS record not cleaned")
+	}
+	saved, err := m.Get(ctx, rec.ID)
+	if err != nil || saved.Status != got.State || saved.LastError == "" || saved.LastError != got.ErrorDetail {
+		t.Fatalf("certificate did not reflect interruption: %v", err)
+	}
+	recoverRun()
+	if dns.calls != 1 {
+		t.Fatal("recovery repeated DNS cleanup")
+	}
+}
+
+func TestRecoverUnconfirmedOrderDoesNotOverwriteNewRun(t *testing.T) {
+	ctx := t.Context()
+	m, _ := New()
+	configureTestCert(t, m, "newer", true)
+	op, err := m.Issue(ctx, "newer", IssueOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := Operation{OperationID: "old", CertID: "newer", State: StateIssuing, Order: OrderCheckpoint{Ordering: true}}
+	if err := putJSON(ctx, m.store, CollOperations, old.OperationID, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := m.GetRun(ctx, "old")
+	if err != nil || prev.State != StateUnknown || prev.ErrorCode != "order_unconfirmed" {
+		t.Fatalf("unconfirmed order not protected: %v", err)
+	}
+	rec, err := m.Get(ctx, "newer")
+	if err != nil || rec.LastRunID != op.OperationID || rec.Status != StateAdopted || rec.LastError != "" {
+		t.Fatalf("stale recovery changed newer certificate: state=%s err=%v", rec.Status, err)
+	}
+}
+
+func TestRecoverInterruptedDeploymentReusesCandidate(t *testing.T) {
+	ctx := t.Context()
+	m, _ := New()
+	domains := []string{"retry.example.test"}
+	bundle, err := GenerateSelfSigned(domains, nil, KeyTypeEC256, 30, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle.Generation = 1
+	op := Operation{OperationID: "deploy", CertID: "retry", State: StateDeploying, Candidate: &bundle}
+	rec := CertificateRecord{ID: op.CertID, Domains: domains, CA: CALetsEncrypt, Enabled: true, LastRunID: op.OperationID}
+	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := m.GetRun(ctx, op.OperationID)
+	if err != nil || prev.State != StateDeployFailed || prev.ErrorCode != "interrupted" {
+		t.Fatalf("lost interrupted deployment: state=%q err=%v", prev.State, err)
+	}
+	// No issuer is configured, so adoption can only succeed by reusing the candidate.
+	retry, err := m.Issue(ctx, rec.ID, IssueOptions{})
+	if err != nil || retry.State != StateAdopted {
+		t.Fatalf("retry failed: %v", err)
+	}
+	got, err := m.GetBundle(ctx, rec.ID, true)
+	if err != nil || len(got.KeyPEM) == 0 || got.Info.SHA256Fingerprint != bundle.Info.SHA256Fingerprint {
+		t.Fatalf("candidate was not reused: %v", err)
+	}
+}
+
+func TestIssueAsyncRejectsUnconfirmedOrder(t *testing.T) {
+	ctx := t.Context()
+	m, _ := New()
+	rec := CertificateRecord{ID: "unknown", Domains: []string{"unknown.example.test"}, LastRunID: "old"}
+	op := Operation{OperationID: "old", CertID: rec.ID, State: StateIssuing, Order: OrderCheckpoint{Ordering: true}}
+	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := m.IssueAsync(ctx, rec.ID, IssueOptions{}); !errors.Is(err, ErrOrderUnconfirmed) || id != "" {
+		t.Fatalf("unconfirmed order returned id=%q err=%v", id, err)
+	}
+}

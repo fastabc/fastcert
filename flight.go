@@ -55,44 +55,98 @@ type flight struct {
 }
 
 // Issue executes one crash-safe issuance, renewal, or candidate deploy retry.
+// The returned operation omits private keys, including on deployment failure.
 func (m *Manager) Issue(ctx context.Context, certID string, opts IssueOptions) (Operation, error) {
+	run := &flight{manager: m}
+	runCtx, done, err := run.beginIssue(ctx, certID, opts)
+	if err != nil {
+		return sanitizeOperationForRead(run.op), err
+	}
+	defer done()
+	err = run.execute(runCtx)
+	return sanitizeOperationForRead(run.op), err
+}
+
+// IssueAsync persists acceptance before returning the ID of the new background run.
+func (m *Manager) IssueAsync(ctx context.Context, certID string, opts IssueOptions) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	run := &flight{manager: m}
+	runCtx, done, err := run.beginIssue(context.WithoutCancel(ctx), certID, opts)
+	if err != nil {
+		return "", err
+	}
+	id := run.op.OperationID
+	go func() {
+		defer done()
+		_ = run.execute(runCtx)
+	}()
+	return id, nil
+}
+
+func (run *flight) beginIssue(ctx context.Context, certID string, opts IssueOptions) (context.Context, func(), error) {
+	m := run.manager
 	if m.now().Year() < 2024 {
-		return Operation{}, ErrSystemClockInvalid
-	}
-	rec, err := m.Get(ctx, certID)
-	if err != nil {
-		return Operation{}, err
-	}
-	domains, ips, err := NormalizeTargets(rec.Domains, rec.IPs)
-	if err != nil {
-		return Operation{}, err
-	}
-	ipStrs := make([]string, len(ips))
-	for i, ip := range ips {
-		ipStrs[i] = ip.String()
-	}
-	settings, err := m.GetSettings(ctx)
-	if err != nil {
-		return Operation{}, err
+		return nil, nil, ErrSystemClockInvalid
 	}
 	runID, err := cryptox.RandomID("run_")
 	if err != nil {
-		return Operation{}, err
+		return nil, nil, err
 	}
-	now := m.now()
-	var prevCandidate *CertificateBundle
-	var prevDispatch uint64
+	runCtx, cancel := context.WithCancel(ctx)
+	if err := m.broker.registerRun(certID, runID, cancel); err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	done := func() {
+		cancel()
+		m.broker.unregisterRun(certID, runID)
+	}
+
+	run.settings, err = m.GetSettings(runCtx)
+	if err == nil {
+		err = m.store.WithTx(runCtx, func(tx Tx) error {
+			return run.accept(runCtx, tx, certID, runID, opts)
+		})
+	}
+	if err != nil {
+		done()
+		if run.op.OperationID == runID {
+			run.op = Operation{} // The store failed to commit acceptance.
+		}
+		return nil, nil, err
+	}
+	run.publish("accepted", "Issuance accepted")
+	return runCtx, done, nil
+}
+
+func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts IssueOptions) error {
+	// Read the previous run under the same fence that installs its successor.
+	if err := tx.Fence(ctx, "cert:"+certID); err != nil {
+		return err
+	}
+	var rec CertificateRecord
+	if err := getJSON(ctx, tx, CollCerts, certID, &rec); err != nil {
+		return err
+	}
+	domains, ips, err := NormalizeTargets(rec.Domains, rec.IPs)
+	if err != nil {
+		return err
+	}
+	now := run.manager.now()
+	var prev Operation
 	if rec.LastRunID != "" {
-		var prevOp Operation
-		if err := getJSON(ctx, m.store, CollOperations, rec.LastRunID, &prevOp); err == nil {
-			prevDispatch = prevOp.Dispatch
-			if prevOp.State == StateUnknown && prevOp.Order.Ordering && prevOp.Order.Location == "" && !opts.Force {
-				return prevOp, ErrOrderUnconfirmed
-			}
-			if prevOp.State == StateDeployFailed && prevOp.Candidate != nil && candidateCoversTargets(prevOp.Candidate.Info, domains, ips) {
-				cp := *prevOp.Candidate
-				prevCandidate = &cp
-			}
+		err := getJSON(ctx, tx, CollOperations, rec.LastRunID, &prev)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if isActiveOperationState(prev.State) && now.Before(prev.Deadline) {
+			return ErrConflict
+		}
+		if prev.Order.Ordering && prev.Order.Location == "" && !opts.Force {
+			run.op = prev
+			return ErrOrderUnconfirmed
 		}
 	}
 
@@ -113,86 +167,40 @@ func (m *Manager) Issue(ctx context.Context, certID string, opts IssueOptions) (
 		challenge = ChallengeHTTP01
 	}
 
-	run := &flight{
-		manager:  m,
-		cert:     rec,
-		domains:  domains,
-		ips:      ips,
-		ipStrs:   ipStrs,
-		settings: settings,
-		op: Operation{
-			OperationID:   runID,
-			CertID:        rec.ID,
-			Owner:         "manager",
-			Dispatch:      prevDispatch + 1,
-			Deadline:      now.Add(15 * time.Minute),
-			Trigger:       trigger,
-			Purpose:       purpose,
-			CA:            rec.CA,
-			ChallengeType: challenge,
-			State:         StateAccepted,
-			Stage:         "accepted",
-			StartedAt:     now,
-			UpdatedAt:     now,
-			Generation:    rec.CurrentGeneration + 1,
-			Candidate:     prevCandidate,
-		},
+	run.cert, run.domains, run.ips = rec, domains, ips
+	for _, ip := range ips {
+		run.ipStrs = append(run.ipStrs, ip.String())
 	}
-
-	runCtx, cancel := context.WithCancel(ctx)
-	m.broker.registerCancel(rec.ID, runID, cancel)
-	defer func() {
-		cancel()
-		m.broker.unregisterCancel(rec.ID, runID)
-	}()
-
-	if err := m.store.WithTx(runCtx, func(tx Tx) error {
-		if err := tx.Fence(runCtx, "cert:"+rec.ID); err != nil {
-			return err
-		}
-		if err := putJSON(runCtx, tx, CollOperations, run.op.OperationID, run.op); err != nil {
-			return err
-		}
-		rec.LastRunID = run.op.OperationID
-		rec.UpdatedAt = now
-		return putJSON(runCtx, tx, CollCerts, rec.ID, rec)
-	}); err != nil {
-		return Operation{}, err
+	op := Operation{
+		OperationID:   runID,
+		CertID:        rec.ID,
+		Owner:         "manager",
+		Dispatch:      prev.Dispatch + 1,
+		Deadline:      now.Add(15 * time.Minute),
+		Trigger:       trigger,
+		Purpose:       purpose,
+		CA:            rec.CA,
+		ChallengeType: challenge,
+		State:         StateAccepted,
+		Stage:         "accepted",
+		StartedAt:     now,
+		UpdatedAt:     now,
+		Generation:    rec.CurrentGeneration + 1,
 	}
-	run.publish("accepted", "Issuance accepted")
-
-	if err := run.execute(runCtx); err != nil {
-		return run.op, err
+	if (prev.State == StateDeployFailed || isActiveOperationState(prev.State)) &&
+		prev.Candidate != nil && candidateCoversTargets(prev.Candidate.Info, domains, ips) {
+		op.Candidate = prev.Candidate
 	}
-	return run.op, nil
-}
-
-// IssueAsync launches Issue on a background goroutine and returns the runID immediately.
-func (m *Manager) IssueAsync(ctx context.Context, certID string, opts IssueOptions) (string, error) {
-	if _, err := m.Get(ctx, certID); err != nil {
-		return "", err
+	if err := putJSON(ctx, tx, CollOperations, runID, op); err != nil {
+		return err
 	}
-	ch := make(chan string, 1)
-	bgCtx := context.WithoutCancel(ctx)
-	m.wg.Add(1)
-	go func() {
-		defer m.wg.Done()
-		op, _ := m.Issue(bgCtx, certID, opts)
-		select {
-		case ch <- op.OperationID:
-		default:
-		}
-	}()
-	select {
-	case id := <-ch:
-		return id, nil
-	case <-time.After(100 * time.Millisecond):
-		rec, err := m.Get(ctx, certID)
-		if err != nil {
-			return "", err
-		}
-		return rec.LastRunID, nil
+	rec.LastRunID = runID
+	rec.UpdatedAt = now
+	if err := putJSON(ctx, tx, CollCerts, certID, rec); err != nil {
+		return err
 	}
+	run.op = op
+	return nil
 }
 
 func (run *flight) execute(ctx context.Context) error {
@@ -272,14 +280,15 @@ func (run *flight) execute(ctx context.Context) error {
 	}
 
 	now := m.now()
-	run.op.State = StateAdopted
-	run.op.Stage = "adopted"
-	run.op.ErrorCode = ""
-	run.op.ErrorDetail = ""
-	run.op.FinishedAt = now
-	run.op.UpdatedAt = now
-	run.op.Candidate = nil
-	run.op.Order.KeyPEM = nil
+	adopted := run.op
+	adopted.State = StateAdopted
+	adopted.Stage = "adopted"
+	adopted.ErrorCode = ""
+	adopted.ErrorDetail = ""
+	adopted.FinishedAt = now
+	adopted.UpdatedAt = now
+	adopted.Candidate = nil
+	adopted.Order.KeyPEM = nil
 
 	if err := m.store.WithTx(ctx, func(tx Tx) error {
 		if err := tx.Fence(ctx, "cert:"+run.cert.ID); err != nil {
@@ -289,11 +298,13 @@ func (run *flight) execute(ctx context.Context) error {
 		if err := getJSON(ctx, tx, CollCerts, run.cert.ID, &latest); err != nil {
 			return err
 		}
+		if latest.LastRunID != run.op.OperationID {
+			return ErrConflict
+		}
 		latest.CurrentGeneration = bundle.Generation
 		latest.CurrentInfo = bundle.Info
 		latest.Status = StateAdopted
 		latest.LastError = ""
-		latest.LastRunID = run.op.OperationID
 		latest.UpdatedAt = now
 		if err := putJSON(ctx, tx, CollBundles, run.cert.ID, bundle); err != nil {
 			return err
@@ -301,11 +312,12 @@ func (run *flight) execute(ctx context.Context) error {
 		if err := putJSON(ctx, tx, CollCerts, run.cert.ID, latest); err != nil {
 			return err
 		}
-		return putJSON(ctx, tx, CollOperations, run.op.OperationID, run.op)
+		return putJSON(ctx, tx, CollOperations, adopted.OperationID, adopted)
 	}); err != nil {
 		return err
 	}
 
+	run.op = adopted
 	_ = m.Refresh(ctx)
 	run.publish("adopted", "Certificate adopted")
 	_ = m.emitAudit(ctx, AuditEvent{
@@ -354,6 +366,9 @@ func (run *flight) finishFailure(ctx context.Context, state, code string, err er
 	run.op.State = state
 	run.op.ErrorCode = code
 	run.op.ErrorDetail = detail
+	if state == StateIssueFailed {
+		run.op.Order.KeyPEM = nil
+	}
 	run.op.FinishedAt = now
 	run.op.UpdatedAt = now
 
@@ -369,6 +384,9 @@ func (run *flight) finishFailure(ctx context.Context, state, code string, err er
 		if gerr := getJSON(persistCtx, tx, CollCerts, run.cert.ID, &latest); gerr != nil {
 			return gerr
 		}
+		if latest.LastRunID != run.op.OperationID {
+			return nil
+		}
 		if latest.CurrentGeneration == 0 || state == StateUnknown {
 			latest.Status = state
 		}
@@ -377,7 +395,6 @@ func (run *flight) finishFailure(ctx context.Context, state, code string, err er
 		} else {
 			latest.LastError = code
 		}
-		latest.LastRunID = run.op.OperationID
 		latest.UpdatedAt = now
 		return putJSON(persistCtx, tx, CollCerts, run.cert.ID, latest)
 	})

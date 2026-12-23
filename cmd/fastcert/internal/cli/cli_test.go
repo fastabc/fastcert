@@ -7,11 +7,13 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/cmd/fastcert/internal/cli"
 	libdnsall "github.com/fastabc/fastcert/dns/libdns/all"
 	"github.com/fastabc/fastcert/dns/libdns/azure"
@@ -304,6 +306,23 @@ func TestEncryptedFileStoreSealerKeyEnv(t *testing.T) {
 	}
 }
 
+func TestRegistrarFailureClosesSealer(t *testing.T) {
+	t.Setenv("TEST_FASTCERT_SEALER_KEY", strings.Repeat("ab", 32))
+	var captured *fastcert.Manager
+	code, _, stderr := runCLI(t, []string{
+		"list", "--no-dotenv", "--path", t.TempDir(), "--sealer-key-env", "TEST_FASTCERT_SEALER_KEY",
+	}, cli.Runtime{ExtraRegistrar: func(m *fastcert.Manager, _ cli.CLIConfig, _ map[string]string) error {
+		captured = m
+		return errors.New("registration failed")
+	}})
+	if code == 0 || captured == nil || !strings.Contains(stderr, "registration failed") {
+		t.Fatal("expected registrar failure")
+	}
+	if _, err := captured.UpdateSettings(t.Context(), fastcert.DefaultSettings()); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("expected closed sealer, got %v", err)
+	}
+}
+
 func TestDNSCommandsCredentialsAndPreflight(t *testing.T) {
 	initAllTestProviders()
 	dir := t.TempDir()
@@ -428,4 +447,3 @@ func TestManualDNSProviderPreflightAndConfigTemplate(t *testing.T) {
 		t.Fatalf("config template yaml failed (%d): out=%s err=%s", code, yamlTpl, errOut)
 	}
 }
-

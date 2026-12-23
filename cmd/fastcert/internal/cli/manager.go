@@ -46,23 +46,23 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 	if err != nil {
 		return nil, err
 	}
+	opened := false
+	defer func() {
+		if !opened {
+			sealer.Close()
+		}
+	}()
 	var sealerSPI fastcert.Sealer
 	if sealer != nil {
 		sealerSPI = sealer
 	}
 	store, err := fastcert.NewFileStore(stateDir, sealerSPI)
 	if err != nil {
-		if sealer != nil {
-			sealer.Close()
-		}
 		return nil, fmt.Errorf("open state store %q: %w", stateDir, err)
 	}
 
 	exporter, err := newCertExporter(cfg.Layout, cfg.Out)
 	if err != nil {
-		if sealer != nil {
-			sealer.Close()
-		}
 		return nil, err
 	}
 
@@ -86,9 +86,6 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 	if strings.TrimSpace(cfg.CARoot) != "" {
 		pool, err := loadCertPool(cfg.CARoot)
 		if err != nil {
-			if sealer != nil {
-				sealer.Close()
-			}
 			return nil, err
 		}
 		opts = append(opts, fastcert.WithTrustedRoots(pool))
@@ -99,9 +96,6 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 
 	mgr, err := fastcert.New(opts...)
 	if err != nil {
-		if sealer != nil {
-			sealer.Close()
-		}
 		return nil, fmt.Errorf("initialize fastcert manager: %w", err)
 	}
 
@@ -141,6 +135,7 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 		return nil, err
 	}
 
+	opened = true
 	return &managerBundle{
 		mgr:      mgr,
 		exporter: exporter,
