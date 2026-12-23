@@ -1,7 +1,8 @@
-.PHONY: check-zero-deps vet-all test-root test-submodules test-pebble test-all bench tidy
+.PHONY: check-zero-deps vet-all test-root test-submodules test-pebble test-all build-cli dist dist-verify bench tidy
 
 GOPROXY ?= direct
 GOPRIVATE ?= github.com/fastabc/*
+VERSION ?= dev
 SUBMODULES := $(patsubst %/go.mod,%,$(wildcard */go.mod */*/go.mod */*/*/go.mod))
 
 check-zero-deps:
@@ -48,6 +49,20 @@ test-submodules:
 		echo "=== test dns/lego -tags lego_dnslight,lego_dns_cloudflare ==="; \
 		(cd dns/lego && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 -tags "lego_dnslight lego_dns_cloudflare" ./...) || exit 1; \
 	fi
+
+	@if [ -f cmd/fastcert/go.mod ]; then \
+		echo "=== test cmd/fastcert -tags fastcert_lite ==="; \
+		(cd cmd/fastcert && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 -tags fastcert_lite ./...) || exit 1; \
+	fi
+
+build-cli:
+	cd cmd/fastcert && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o ../../bin/fastcert .
+
+dist:
+	VERSION=$(VERSION) GOPROXY=$(GOPROXY) GOPRIVATE=$(GOPRIVATE) bash scripts/build-release.sh
+
+dist-verify:
+	@cd dist && if command -v sha256sum >/dev/null 2>&1; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi
 
 test-pebble:
 	cd test/pebble && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 -v ./...

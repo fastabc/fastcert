@@ -1,5 +1,7 @@
 # FastCert
 
+[English](README.md) · 中文
+
 [![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -45,12 +47,14 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 | `dns/libdns/linode` | 物理隔离的 Linode（Akamai Cloud）DNS `libdns` 提供商子模块 |
 | `dns/libdns/netlify` | 物理隔离的 Netlify DNS `libdns` 提供商子模块 |
 | `dns/lego` | 基于 `lego/v5` 的兼容 DNS-01 提供商适配层 |
+| `cmd/fastcert` | 类 `lego` 独立命令行工具，基于 `fastconf v1.9.0`（支持配置文件 / `.env` `export` / 进程 env / 参数分层、密钥脱敏、内置全部 32 家 `libdns` 提供商 + `manual`，默认 `lego` 落盘布局并支持 `flat`/`versioned`） |
 | `store/sql/integration` | `store/sql` 的真实 SQLite 集成测试 |
 | `test/pebble` | 嵌入式 Pebble v2 + 内存权威 DNS 端到端一致性测试套件 |
 
 ## 构建标签
 
-- `dns/libdns`：通过 `-tags dns_<name>` 按需启用 26 家轻量厂商中的任意一家（如 `dns_cloudflare`、`dns_alidns`、`dns_huaweicloud`、`dns_volcengine`、`dns_porkbun`、`dns_rfc2136`），或使用 `-tags all_dns` 启用全部 26 家轻量厂商（`go 1.25.5`）。
+- `dns/libdns`：通过 `-tags dns_<name>` 按需启用 26 家轻量厂商中的任意一家（如 `dns_cloudflare`、`dns_alidns`、`dns_huaweicloud`、`dns_volcengine`、`dns_porkbun`、`dns_rfc2136`），使用 `-tags all_dns` 启用全部 26 家，或导入 `dns/libdns/all` 无标签直接注册全部 26 家（`go 1.25.5`）。
+- `cmd/fastcert`：默认内置全部 32 家 `libdns` 厂商（26 轻量 + 6 云子模块）；传入 `-tags fastcert_lite` 可构建仅含 26 家轻量厂商的极简二进制。
 - `dns/lego`：默认仅编译适配器（零厂商 SDK）；通过 `-tags lego_dns_curated` 开启 8 家精选提供商，或通过 `-tags "lego_dnslight lego_dns_<name>"` 按需启用 252 家扩展提供商。
 
 完整的 `fastcert`、`dns/libdns` 与 `dns/lego` 支持列表及实测二进制体积对比详见 [dns/README.zh.md](dns/README.zh.md)。
@@ -68,6 +72,43 @@ go get github.com/fastabc/fastcert/issuer/xacme
 go get github.com/fastabc/fastcert/dns/prop
 go get github.com/fastabc/fastcert/dns/libdns
 ```
+
+## 命令行工具（`cmd/fastcert`）
+
+FastCert 提供独立的类 `lego` 命令行子模块（[`cmd/fastcert`](cmd/fastcert/README.zh.md)），基于 [`fastconf`](https://github.com/fastabc/fastconf)（`v1.9.0`）构建。一期内置全部 **32 家无状态 `libdns` 提供商**（26 家轻量 + 6 家云子模块）与交互式 `manual` 模式，**默认采用 `lego` 输出布局**（`<path>/certificates/<domain>.{crt,key,issuer.crt,json}`），并支持 `--layout flat` 与 `--layout versioned`。
+
+**核心亮点：**
+- **基于 `fastconf` 的四层配置合并**：`fastcert.yaml/.toml/.json` → `.env`（原生支持 `export KEY=VALUE` 语法）→ 进程环境变量（不调用 `os.Setenv`）→ 显式 CLI 参数；支持 `${VAR}` 插值，并在 `config dump` / `config explain` 中自动脱敏密钥。
+- **贴近 `lego` 的命令体验**：兼容前置/后置参数顺序（`fastcert --dns cf -d example.com run` 与 `fastcert run --dns cf -d example.com` 均可），内置 `--http`、`--tls`、`--ip`、`--ca selfsigned`，以及 `.env` 模板与 shell 变量导出（`fastcert dns env <provider>`、`eval "$(fastcert env <id>)"`）。
+- **崩溃安全生命周期**：内置 `preflight` 签发前预检、原子落盘与 `DeployReceipt` 校验、`reset` 状态恢复及可选静态加密账本（`--sealer-key-env` / `--sealer-key-file`）。
+
+```sh
+# 免编译一键安装（从 GitHub Releases 下载并校验 SHA-256；加 `-- --lite` 安装 26 家轻量版）
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
+
+# 或从源码构建（默认内置全部 32 家 libdns；加 -tags fastcert_lite 仅编入 26 家轻量厂商）
+make build-cli
+
+# 1. 为任意 libdns 厂商导出可直接编辑的 .env 模板
+fastcert dns env cloudflare >> .env
+
+# 2. 通过 DNS-01 申请泛域名证书（自动加载 .env 与环境变量）
+fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare
+
+# 3. 兼容 lego 参数顺序、独立 HTTP-01 / TLS-ALPN-01、公网 IP 证书与离线自签名
+fastcert -m ops@example.com -d example.com --http run
+fastcert run -m ops@example.com -d example.com --tls
+fastcert run -m ops@example.com --ip 203.0.113.10 --http --profile shortlived
+fastcert run --ca selfsigned -d localhost --ip 127.0.0.1
+
+# 4. 签发前预检、自动续期、查看脱敏配置溯源、导出路径变量供脚本 eval
+fastcert preflight -d example.com -d '*.example.com' --dns cloudflare
+fastcert renew --days 30
+fastcert config explain dns_creds.cloudflare.api_token
+eval "$(fastcert env example.com)"
+```
+
+完整命令、环境变量与 32 家提供商说明详见 [cmd/fastcert/README.zh.md](cmd/fastcert/README.zh.md)（[English](cmd/fastcert/README.md)）。
 
 ## 快速开始
 

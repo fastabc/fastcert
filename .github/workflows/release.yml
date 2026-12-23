@@ -1,0 +1,138 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "cmd/fastcert/v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Dry-run version string (does not publish a GitHub Release)"
+        required: false
+        default: "v0.0.0-dryrun"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOWORK: "off"
+  GOFLAGS: "-mod=readonly"
+  GOPROXY: "https://proxy.golang.org,direct"
+  GOTOOLCHAIN: local
+
+jobs:
+  validate:
+    name: Test, build and verify release archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      version: ${{ steps.meta.outputs.version }}
+      artifact-name: ${{ steps.bundle.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache-dependency-path: "**/go.sum"
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          commit="$(git rev-parse HEAD)"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            ver="${GITHUB_REF_NAME}"
+          else
+            ver="${{ inputs.version }}"
+            ver="${ver:-v0.0.0-dryrun}"
+          fi
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+
+      - name: Test root module (zero-deps + race)
+        run: make test-root
+
+      - name: Test all submodules (including CLI full & lite)
+        run: make test-submodules
+
+      - name: Run Pebble end-to-end conformance suite
+        run: make test-pebble
+
+      - name: Build cross-platform CLI release archives (full & lite)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: make dist VERSION="$VERSION"
+
+      - name: Verify release checksums and host binary
+        run: |
+          make dist-verify
+          tmp_check="$(mktemp -d)"
+          tar -xzf dist/fastcert_*_linux_amd64.tar.gz -C "$tmp_check"
+          "$tmp_check"/fastcert_*_linux_amd64/fastcert version
+          "$tmp_check"/fastcert_*_linux_amd64/fastcert dns list | head -n 5
+          rm -rf "$tmp_check"
+
+      - name: Stage validated release bundle
+        id: bundle
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-bundle"
+          cp dist/*.tar.gz dist/*.zip dist/SHA256SUMS "$RUNNER_TEMP/release-bundle/"
+          git rev-parse HEAD > "$RUNNER_TEMP/release-bundle/COMMIT"
+          echo "name=fastcert-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: ${{ runner.temp }}/release-bundle/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish GitHub Release
+    needs: validate
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.validate.outputs.artifact-name }}
+          path: ${{ runner.temp }}/release-bundle
+
+      - name: Verify bundle commit and checksums
+        working-directory: ${{ runner.temp }}/release-bundle
+        env:
+          CANDIDATE_COMMIT: ${{ needs.validate.outputs.commit }}
+        run: |
+          test -n "$CANDIDATE_COMMIT"
+          test "$(cat COMMIT)" = "$CANDIDATE_COMMIT"
+          sha256sum -c SHA256SUMS
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ runner.temp }}/release-bundle/*.tar.gz
+            ${{ runner.temp }}/release-bundle/*.zip
+            ${{ runner.temp }}/release-bundle/SHA256SUMS
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}

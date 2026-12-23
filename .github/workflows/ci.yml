@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: ["master"]
+  pull_request: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOWORK: "off"
+  GOFLAGS: "-mod=readonly"
+  GOPROXY: "https://proxy.golang.org,direct"
+  GOTOOLCHAIN: local
+
+jobs:
+  test:
+    name: test / go ${{ matrix.go }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.26.x"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+          cache-dependency-path: "**/go.sum"
+
+      - name: Root module (zero-deps + vet + race)
+        run: make test-root
+
+      - name: All submodules (including CLI full & lite)
+        run: make test-submodules
+
+      - name: Pebble E2E suite (core + CLI)
+        run: make test-pebble
+
+      - name: Build CLI binary
+        run: make build-cli && ./bin/fastcert version

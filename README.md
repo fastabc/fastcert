@@ -1,5 +1,7 @@
 # FastCert
 
+English · [中文](README.zh.md)
+
 [![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -45,12 +47,14 @@ FastCert is a modular ACME and TLS certificate lifecycle library for Go. Its roo
 | `dns/libdns/linode` | Isolated Linode (Akamai Cloud) DNS `libdns` provider submodule |
 | `dns/libdns/netlify` | Isolated Netlify DNS `libdns` provider submodule |
 | `dns/lego` | Compatibility DNS-01 provider layer backed by `lego/v5` |
+| `cmd/fastcert` | Standalone `lego`-style CLI powered by `fastconf v1.9.0` (`.env` / `export` / YAML / flags layering, secret redaction, 32 built-in `libdns` providers + `manual`, default `lego` layout + `flat`/`versioned`) |
 | `store/sql/integration` | Real SQLite integration tests for `store/sql` |
 | `test/pebble` | Embedded Pebble v2 + in-memory authoritative DNS end-to-end conformance suite |
 
 ## Build Tags
 
-- `dns/libdns`: enable any of the 26 lightweight providers selectively with `-tags dns_<name>` (e.g. `dns_cloudflare`, `dns_alidns`, `dns_huaweicloud`, `dns_volcengine`, `dns_porkbun`, `dns_rfc2136`) or all 26 lightweight providers with `-tags all_dns` (`go 1.25.5`).
+- `dns/libdns`: enable any of the 26 lightweight providers selectively with `-tags dns_<name>` (e.g. `dns_cloudflare`, `dns_alidns`, `dns_huaweicloud`, `dns_volcengine`, `dns_porkbun`, `dns_rfc2136`), all 26 with `-tags all_dns`, or import `dns/libdns/all` to register all 26 unconditionally (`go 1.25.5`).
+- `cmd/fastcert`: bundles all 32 `libdns` providers (26 lightweight + 6 cloud submodules) by default; pass `-tags fastcert_lite` to build the 26-provider lightweight binary without heavy cloud SDKs.
 - `dns/lego`: adapter-only by default (zero vendor SDKs); enable the 8 curated providers with `-tags lego_dns_curated`, or any of the 252 providers on demand with `-tags "lego_dnslight lego_dns_<name>"`.
 
 For the full provider matrix and measured binary size deltas across `fastcert`, `dns/libdns`, and `dns/lego`, see [dns/README.md](dns/README.md).
@@ -68,6 +72,43 @@ go get github.com/fastabc/fastcert/issuer/xacme
 go get github.com/fastabc/fastcert/dns/prop
 go get github.com/fastabc/fastcert/dns/libdns
 ```
+
+## CLI (`cmd/fastcert`)
+
+FastCert ships an optional `lego`-like CLI submodule ([`cmd/fastcert`](cmd/fastcert/README.md)) powered by [`fastconf`](https://github.com/fastabc/fastconf) (`v1.9.0`). It bundles all **32 stateless `libdns` providers** (26 lightweight + 6 cloud submodules) plus interactive `manual` DNS, uses the **`lego` output layout by default** (`<path>/certificates/<domain>.{crt,key,issuer.crt,json}`), and supports `--layout flat` and `--layout versioned`.
+
+**Highlights:**
+- **4-layer config via `fastconf`**: `fastcert.yaml/.toml/.json` → `.env` (native `export KEY=VALUE` syntax) → process env (never calls `os.Setenv`) → explicit CLI flags, with `${VAR}` interpolation and automatic secret redaction in `config dump` / `config explain`.
+- **`lego`-friendly ergonomics**: supports flags both before and after the subcommand (`fastcert --dns cf -d example.com run` or `fastcert run --dns cf -d example.com`), `--http`, `--tls`, `--ip`, `--ca selfsigned`, and shell export helpers (`fastcert dns env <provider>`, `eval "$(fastcert env <id>)"`).
+- **Crash-safe lifecycle**: `preflight` readiness checks, candidate-cert deployment receipts, `reset` recovery, and optional encrypted `FileStore` (`--sealer-key-env` / `--sealer-key-file`).
+
+```sh
+# Zero-compile install from GitHub Releases (all 32 libdns providers; add `-- --lite` for 26 lightweight providers)
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
+
+# Or build from source (all 32 libdns providers; pass -tags fastcert_lite for 26 lightweight providers)
+make build-cli
+
+# 1. Generate an export-ready .env template for any libdns provider
+fastcert dns env cloudflare >> .env
+
+# 2. Issue a wildcard certificate via DNS-01 (reads .env `export KEY=VALUE` & process env)
+fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare
+
+# 3. Standalone HTTP-01 / TLS-ALPN-01 (lego-style or subcommand-first flag order), IP certs, or self-signed
+fastcert -m ops@example.com -d example.com --http run
+fastcert run -m ops@example.com -d example.com --tls
+fastcert run -m ops@example.com --ip 203.0.113.10 --http --profile shortlived
+fastcert run --ca selfsigned -d localhost --ip 127.0.0.1
+
+# 4. Pre-flight check, renew due certificates, inspect redacted config provenance, and export shell vars
+fastcert preflight -d example.com -d '*.example.com' --dns cloudflare
+fastcert renew --days 30
+fastcert config explain dns_creds.cloudflare.api_token
+eval "$(fastcert env example.com)"
+```
+
+See the full CLI reference in [cmd/fastcert/README.md](cmd/fastcert/README.md) ([中文文档](cmd/fastcert/README.zh.md)).
 
 ## Quick Start
 
