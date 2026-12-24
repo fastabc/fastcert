@@ -124,20 +124,34 @@ type CertificateSource interface {
 // start may still be unready until durable certificate adoption. The caller
 // must Close the returned non-nil source on shutdown, after draining HTTP.
 func Open(ctx context.Context, c Config, origins Origins) (CertificateSource, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := validateConfig(c, origins); err != nil {
 		return nil, err
 	}
+	var src CertificateSource
+	var err error
 	switch c.EffectiveMode() {
 	case ModeProxy:
 		return nil, nil
 	case ModeFiles:
-		return openFiles(ctx, c, origins)
+		src, err = openFiles(ctx, c, origins)
 	case ModeACME:
 		settings := *c.ACME
 		c.ACME = &settings
-		return openACME(ctx, c, origins)
+		src, err = openACME(ctx, c, origins)
+	default:
+		return nil, errors.New("https: invalid TLS mode")
 	}
-	return nil, errors.New("https: invalid TLS mode")
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		src.Close()
+		return nil, err
+	}
+	return src, nil
 }
 
 // Doctor checks local inputs and, for ACME, persisted adopted state, without

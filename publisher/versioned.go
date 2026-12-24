@@ -36,6 +36,7 @@ type VersionedPublisher struct {
 	roots       fsx.Roots
 	auditHook   fastcert.AuditHook
 	includeKey  bool
+	now         func() time.Time
 	promoteLink func(*os.Root, string, string, string) (fsx.PromoteResult, error)
 }
 
@@ -44,7 +45,7 @@ func NewVersionedPublisher(allowedRoots []string, includeKey bool, auditHook fas
 	if err != nil {
 		return nil, err
 	}
-	return &VersionedPublisher{roots: roots, auditHook: auditHook, includeKey: includeKey, promoteLink: fsx.PromoteLink}, nil
+	return &VersionedPublisher{roots: roots, auditHook: auditHook, includeKey: includeKey, now: time.Now, promoteLink: fsx.PromoteLink}, nil
 }
 
 // StagedVersion is a certificate generation prepared by this publisher but
@@ -191,7 +192,7 @@ func (p *VersionedPublisher) Prune(ctx context.Context, result PromoteResult) er
 	if current != staged.target {
 		return fastcert.ErrConflict
 	}
-	if err := verifyStaged(root, staged); err != nil {
+	if err := verifyStaged(root, staged, nil); err != nil {
 		return err
 	}
 	return pruneOlder(root, staged.target, previous, staged.generation)
@@ -336,7 +337,7 @@ func lockRoot(ctx context.Context, root *os.Root) (*fsx.Lock, error) {
 }
 
 func (p *VersionedPublisher) filesFor(b fastcert.CertificateBundle) (string, []fsx.StagedFileSpec, error) {
-	certs, err := tlsstore.VerifyPresentedCertificates(b.FullchainPEM, time.Now())
+	certs, err := tlsstore.VerifyPresentedCertificates(b.FullchainPEM, p.now())
 	if err != nil {
 		return "", nil, err
 	}
@@ -416,7 +417,14 @@ func (p *VersionedPublisher) promoteAt(root *os.Root, staged StagedVersion, expe
 	if err := checkGeneration(old, staged.target, staged.generation); err != nil {
 		return PromoteResult{}, err
 	}
-	if err := verifyStaged(root, staged); err != nil {
+	clock := p.now
+	// Idempotent reconciliation of an already-visible version does not
+	// activate any certificate. It must still be able to finish directory
+	// synchronization after the certificate expires.
+	if old == staged.target {
+		clock = nil
+	}
+	if err := verifyStaged(root, staged, clock); err != nil {
 		return PromoteResult{}, err
 	}
 	result, err := p.promoteLink(root, "current", staged.target, old)
@@ -456,7 +464,7 @@ func checkGeneration(old, target string, generation uint64) error {
 	}
 	return nil
 }
-func verifyStaged(root *os.Root, v StagedVersion) error {
+func verifyStaged(root *os.Root, v StagedVersion, validityClock func() time.Time) error {
 	infoRoot, e := root.Stat(".")
 	if e != nil || v.rootInfo == nil || !os.SameFile(infoRoot, v.rootInfo) {
 		return fastcert.ErrConflict
@@ -488,9 +496,19 @@ func verifyStaged(root *os.Root, v StagedVersion) error {
 			return err
 		}
 		hash := sha256.Sum256(raw)
-		clear(raw)
 		if hash != f.hash {
+			clear(raw)
 			return fastcert.ErrConflict
+		}
+		// Staged content is immutable by digest, but certificate validity is
+		// not immutable in time. Validate it again just before promotion.
+		// Prune verifies ownership/content only, even if current has expired.
+		if validityClock != nil && f.name == "fullchain.pem" {
+			_, err = tlsstore.VerifyPresentedCertificates(raw, validityClock())
+		}
+		clear(raw)
+		if err != nil {
+			return err
 		}
 	}
 	return nil

@@ -124,8 +124,8 @@ Implemented in [`publisher/flat.go`](../../publisher/flat.go).
     └── revision                        # 0644, SHA-256(certPEM || 0x00 || keyPEM)
 ```
 
-- Verifies that the certificate/key pair is valid and matches the target domain; skips writes when existing files already match (including `0600` private-key mode on Unix).
-- Stages and `fsync`s all files before renaming into place; rolls back previously renamed files from staged backups on mid-commit failure.
+- Strictly parses the bounded PEM certificate/key pair and verifies the presented chain validity and target domain. Requires actual operator-managed non-symlink destination directories. Under its per-domain lock, skips writes only when existing content and permissions already match.
+- Stages and `fsync`s all files before renaming into place; rolls back previously renamed files from staged backups on a detected mid-commit failure. The separate renames are not a crash-atomic group; use the versioned publisher for atomic selection of a complete generation. Fresh versioned promotion rechecks certificate validity at promotion time.
 
 ### 2.3 CLI Export and Default Paths
 

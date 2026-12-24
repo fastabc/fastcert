@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/fsx"
 )
 
@@ -45,6 +45,9 @@ func NewFlatPublisher(root string, auditHook fastcert.AuditHook) (*FlatPublisher
 
 // ExportCertificate stages fullchain.pem, privkey.pem (0600), and revision atomically.
 func (p *FlatPublisher) ExportCertificate(ctx context.Context, domain string, certPEM, keyPEM []byte) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	safeName := sanitizeFlatDomain(domain)
 	if safeName == "" {
 		return "", fmt.Errorf("publisher: invalid domain %q", domain)
@@ -59,10 +62,15 @@ func (p *FlatPublisher) ExportCertificate(ctx context.Context, domain string, ce
 			return "", err
 		}
 	}
-	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
-		return "", fmt.Errorf("publisher: invalid keypair for %q: %w", domain, err)
+	pair, err := tlsstore.ParseKeyPairStrict(certPEM, keyPEM)
+	if err != nil {
+		return "", fmt.Errorf("publisher: invalid keypair: %w", err)
 	}
-	info, err := fastcert.InspectPEMBytes(certPEM, time.Now().UTC())
+	now := time.Now().UTC()
+	if _, _, err := tlsstore.PresentedValidity(&pair, now); err != nil {
+		return "", err
+	}
+	info, err := fastcert.InspectPEMBytes(certPEM, now)
 	if err != nil {
 		return "", err
 	}
@@ -78,17 +86,30 @@ func (p *FlatPublisher) ExportCertificate(ctx context.Context, domain string, ce
 		{name: flatKeyFile, data: keyPEM, mode: 0o600},
 		{name: flatRevisionFile, data: marker, mode: 0o644},
 	}
-	if flatMatches(dir, files) {
-		return digest, nil
-	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if err := os.MkdirAll(p.root, 0o750); err != nil {
+		return "", err
+	}
+	if err := requireFlatDirectory(p.root); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(dir, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	if err := requireFlatDirectory(dir); err != nil {
+		return "", err
+	}
+
 	lock, err := fsx.AcquireLockContext(ctx, filepath.Join(p.root, ".export-"+safeName+".lock"), 10*time.Millisecond)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = lock.Release() }()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if flatMatches(dir, files) {
 		return digest, nil
 	}
@@ -127,6 +148,7 @@ func commitFlatWithRollback(dir string, files []flatFile, rename func(string, st
 				bMode = 0o600
 			}
 			b, berr := fsx.StageFileAtomic(target, prev, fsx.WriteOptions{Perm: bMode, SyncFile: true})
+			clear(prev)
 			if berr != nil {
 				return berr
 			}
@@ -168,6 +190,20 @@ func flatDigest(cert, key []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// A flat export is operator-managed, even though it does not expose the
+// versioned publisher's multi-root configuration. Do not create or update
+// a mirror through a symbolic-link destination or writable shared directory.
+func requireFlatDirectory(path string) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || !ownedDirectory(st) || !fsx.PermissionsAllow(st.Mode(), fsx.OperatorManaged) {
+		return os.ErrPermission
+	}
+	return nil
+}
+
 func readFlatFile(path string) ([]byte, os.FileMode, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -176,7 +212,18 @@ func readFlatFile(path string) ([]byte, os.FileMode, error) {
 	if !info.Mode().IsRegular() {
 		return nil, 0, fmt.Errorf("publisher: %s is not a regular file", filepath.Base(path))
 	}
-	data, err := os.ReadFile(path)
+	var limit int64
+	switch filepath.Base(path) {
+	case flatCertFile:
+		limit = tlsstore.MaxCertificatePEMBytes
+	case flatKeyFile:
+		limit = tlsstore.MaxPrivateKeyPEMBytes
+	case flatRevisionFile:
+		limit = 2*sha256.Size + 1
+	default:
+		return nil, 0, os.ErrInvalid
+	}
+	data, err := fsx.ReadFileWithin(filepath.Dir(path), filepath.Base(path), limit)
 	return data, info.Mode().Perm(), err
 }
 
@@ -184,8 +231,10 @@ func flatMatches(dir string, files []flatFile) bool {
 	for i := len(files) - 1; i >= 0; i-- {
 		f := files[i]
 		have, mode, err := readFlatFile(filepath.Join(dir, f.name))
-		if err != nil || !bytes.Equal(have, f.data) ||
-			(f.name == flatKeyFile && runtime.GOOS != "windows" && mode&0o077 != 0) {
+		match := err == nil && bytes.Equal(have, f.data) && fsx.PermissionsAllow(mode, fsx.OperatorManaged) &&
+			(f.name != flatKeyFile || runtime.GOOS == "windows" || mode&0o077 == 0)
+		clear(have)
+		if !match {
 			return false
 		}
 	}

@@ -3,7 +3,9 @@
 package https
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"testing"
 	"time"
 )
@@ -55,5 +57,31 @@ func TestFilesAutomaticWatcherConfig(t *testing.T) {
 	static.Close()
 	if static.Ready() {
 		t.Fatal("closed static certificate ready")
+	}
+}
+
+func TestOpenCanceledDoesNotReturnReadySource(t *testing.T) {
+	dir := t.TempDir()
+	ca := newTestTLSCA(t, dir)
+	cert, key := ca.pairForHost(t, dir, 91, testDNS, time.Now().Add(time.Hour))
+	origins := testOrigins(t, "https://"+testDNS)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"proxy", Config{Mode: ModeProxy}},
+		{"files", Config{Mode: ModeFiles, CertFile: cert, KeyFile: key, CAFile: ca.path}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, err := Open(ctx, tc.cfg, origins)
+			if src != nil {
+				src.Close()
+			}
+			if src != nil || !errors.Is(err, context.Canceled) {
+				t.Fatal("Open accepted canceled context", err)
+			}
+		})
 	}
 }
