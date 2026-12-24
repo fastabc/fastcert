@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/fastabc/fastkit/cryptox"
 	"math"
 	"reflect"
+	"strings"
 	"time"
+
+	"github.com/fastabc/fastkit/cryptox"
 )
 
-const settingsRecordID = "default"
+const (
+	settingsRecordID       = "default"
+	initialSettingsVersion = "settings-initial"
+)
 
 // Settings stores platform-wide ACME and DNS-01 defaults.
 type Settings struct {
@@ -50,7 +55,7 @@ func (m *Manager) GetSettings(ctx context.Context) (Settings, error) {
 
 func readSettings(ctx context.Context, store Store) (Settings, error) {
 	def := DefaultSettings()
-	def.ConfigVersion = "settings-initial"
+	def.ConfigVersion = initialSettingsVersion
 	var saved Settings
 	err := getJSON(ctx, store, CollSettings, settingsRecordID, &saved)
 	if errors.Is(err, ErrNotFound) {
@@ -59,13 +64,19 @@ func readSettings(ctx context.Context, store Store) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
+	// The initial sentinel represents absence only. A persisted row without its
+	// own revision cannot participate in conditional writes; never invent one.
+	if strings.TrimSpace(saved.ConfigVersion) == "" || saved.ConfigVersion == initialSettingsVersion {
+		return Settings{}, &DiagnosticError{Detail: "stored settings have no valid config_version"}
+	}
+	saved, err = normalizeSettingsSpec(saved)
+	if err != nil || !validEAB(saved.DefaultEAB) {
+		return Settings{}, &DiagnosticError{Detail: "stored settings are invalid"}
+	}
 	return mergeSettings(saved, def), nil
 }
 
 func mergeSettings(saved, def Settings) Settings {
-	if saved.ConfigVersion == "" {
-		saved.ConfigVersion = "settings-legacy"
-	}
 	if saved.DefaultCA == "" {
 		saved.DefaultCA = def.DefaultCA
 	}
@@ -75,19 +86,19 @@ func mergeSettings(saved, def Settings) Settings {
 	if saved.PropagationMode == "" {
 		saved.PropagationMode = def.PropagationMode
 	}
-	if saved.PropagationTimeoutSeconds <= 0 {
+	if saved.PropagationTimeoutSeconds == 0 {
 		saved.PropagationTimeoutSeconds = def.PropagationTimeoutSeconds
 	}
-	if saved.PollingIntervalSeconds <= 0 {
+	if saved.PollingIntervalSeconds == 0 {
 		saved.PollingIntervalSeconds = def.PollingIntervalSeconds
 	}
-	if saved.PropagationDelaySeconds <= 0 {
+	if saved.PropagationDelaySeconds == 0 {
 		saved.PropagationDelaySeconds = def.PropagationDelaySeconds
 	}
-	if saved.History.RetainDays <= 0 {
+	if saved.History.RetainDays == 0 {
 		saved.History.RetainDays = def.History.RetainDays
 	}
-	if saved.History.MaxRuns <= 0 {
+	if saved.History.MaxRuns == 0 {
 		saved.History.MaxRuns = def.History.MaxRuns
 	}
 	return saved
@@ -109,23 +120,52 @@ func (m *Manager) UpdateSettingsConditional(ctx context.Context, s Settings, eab
 	return m.updateSettings(ctx, s, eab, &expectedVersion)
 }
 
-func (m *Manager) updateSettings(ctx context.Context, s Settings, eab *EABConfig, expected *string) (Settings, error) {
+// normalizeSettingsSpec validates what a caller supplied before zero-value defaults
+// are applied. Custom is a selector, not a default URL: every certificate using
+// it (including one inheriting it) still has to supply its own directory.
+func normalizeSettingsSpec(s Settings) (Settings, error) {
+	if s.DefaultCA != "" && !supportedCA(s.DefaultCA) {
+		return Settings{}, &DiagnosticError{Detail: "unsupported default_ca", Err: ErrValidation}
+	}
+	for _, field := range []struct {
+		name    string
+		seconds int
+	}{
+		{"propagation_timeout_seconds", s.PropagationTimeoutSeconds},
+		{"polling_interval_seconds", s.PollingIntervalSeconds},
+		{"propagation_delay_seconds", s.PropagationDelaySeconds},
+	} {
+		if field.seconds < 0 || int64(field.seconds) > math.MaxInt64/int64(time.Second) {
+			return Settings{}, &DiagnosticError{Detail: field.name + " must be a non-negative duration in whole seconds", Err: ErrValidation}
+		}
+	}
 	if s.NetworkStack != "" {
 		norm, ok := NormalizeNetworkStack(string(s.NetworkStack))
 		if !ok {
-			return Settings{}, fmt.Errorf("%w: invalid network_stack %q", ErrValidation, s.NetworkStack)
+			return Settings{}, &DiagnosticError{Detail: "invalid network_stack", Err: ErrValidation}
 		}
 		s.NetworkStack = norm
 	}
 	if s.PropagationMode != "" {
 		norm, ok := NormalizeDNSPropagationMode(string(s.PropagationMode))
 		if !ok {
-			return Settings{}, fmt.Errorf("%w: invalid propagation_mode %q", ErrValidation, s.PropagationMode)
+			return Settings{}, &DiagnosticError{Detail: "invalid propagation_mode", Err: ErrValidation}
 		}
 		s.PropagationMode = norm
 	}
-	if s.History.RetainDays < 0 || int64(s.History.RetainDays) > math.MaxInt64/int64(24*time.Hour) || s.History.MaxRuns < 0 {
-		return Settings{}, fmt.Errorf("%w: invalid history retention", ErrValidation)
+	if s.History.RetainDays < 0 || int64(s.History.RetainDays) > math.MaxInt64/int64(24*time.Hour) {
+		return Settings{}, &DiagnosticError{Detail: "invalid history.retain_days", Err: ErrValidation}
+	}
+	if s.History.MaxRuns < 0 {
+		return Settings{}, &DiagnosticError{Detail: "invalid history.max_runs_per_cert", Err: ErrValidation}
+	}
+	return s, nil
+}
+
+func (m *Manager) updateSettings(ctx context.Context, s Settings, eab *EABConfig, expected *string) (Settings, error) {
+	s, err := normalizeSettingsSpec(s)
+	if err != nil {
+		return Settings{}, err
 	}
 	version, err := cryptox.RandomID("cfg_")
 	if err != nil {

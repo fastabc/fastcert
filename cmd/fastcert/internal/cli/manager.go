@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
@@ -182,24 +183,18 @@ func applySettings(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfig) er
 			changed = true
 		}
 	}
-	if cfg.DNS.Timeout > 0 {
-		sec := int(cfg.DNS.Timeout.Seconds())
-		if sec > 0 && settings.PropagationTimeoutSeconds != sec {
-			settings.PropagationTimeoutSeconds = sec
-			changed = true
-		}
-	}
-	if cfg.DNS.Interval > 0 {
-		sec := int(cfg.DNS.Interval.Seconds())
-		if sec > 0 && settings.PollingIntervalSeconds != sec {
-			settings.PollingIntervalSeconds = sec
-			changed = true
-		}
-	}
-	if cfg.DNS.Delay > 0 {
-		sec := int(cfg.DNS.Delay.Seconds())
-		if sec > 0 && settings.PropagationDelaySeconds != sec {
-			settings.PropagationDelaySeconds = sec
+	// loadCLIConfig checked exact, representable whole seconds. Zero explicitly
+	// requests the built-in default; never convert through floating point.
+	for _, f := range []struct {
+		target *int
+		value  time.Duration
+	}{
+		{&settings.PropagationTimeoutSeconds, cfg.DNS.Timeout},
+		{&settings.PollingIntervalSeconds, cfg.DNS.Interval},
+		{&settings.PropagationDelaySeconds, cfg.DNS.Delay},
+	} {
+		if sec := int(f.value / time.Second); *f.target != sec {
+			*f.target = sec
 			changed = true
 		}
 	}

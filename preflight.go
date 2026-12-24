@@ -17,6 +17,16 @@ type PreflightItem struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// supportedCA defines the selectors shared by global defaults and certificate specs.
+func supportedCA(ca string) bool {
+	switch ca {
+	case CALetsEncrypt, CALetsEncryptStaging, CACustom, CASelfSigned:
+		return true
+	default:
+		return false
+	}
+}
+
 // normalizeCertificateSpec is the common pure configuration grammar used by
 // Configure, Preflight and Issue. Host/network readiness is checked separately.
 func normalizeCertificateSpec(rec CertificateRecord, defaultCA string) (CertificateRecord, []string, []netip.Addr, error) {
@@ -47,15 +57,14 @@ func normalizeCertificateSpec(rec CertificateRecord, defaultCA string) (Certific
 	if rec.CA == "" {
 		rec.CA = CALetsEncrypt
 	}
-	switch rec.CA {
-	case CALetsEncrypt, CALetsEncryptStaging, CASelfSigned:
-	case CACustom:
+	if !supportedCA(rec.CA) {
+		return fail("unsupported CA")
+	}
+	if rec.CA == CACustom {
 		rec.CustomDirectoryURL = strings.TrimSpace(rec.CustomDirectoryURL)
 		if rec.CustomDirectoryURL == "" {
 			return fail("custom_directory_url is required")
 		}
-	default:
-		return fail("unsupported CA")
 	}
 	rec.KeyType = strings.ToLower(strings.TrimSpace(rec.KeyType))
 	if rec.KeyType == "" {

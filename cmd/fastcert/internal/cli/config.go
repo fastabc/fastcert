@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -409,6 +410,20 @@ func loadCLIConfig(ctx context.Context, spec *flagSpec, descs []fastcert.DNSProv
 		return nil, errors.New("invalid configuration: check file syntax, value types and interpolation references")
 	}
 	cfg := *state.Value()
+	// Persisted DNS settings are whole seconds stored in an int. Do not
+	// silently truncate fractional flags or overflow int on 32-bit hosts.
+	for _, field := range []struct {
+		name string
+		d    time.Duration
+	}{
+		{"dns.timeout", cfg.DNS.Timeout},
+		{"dns.interval", cfg.DNS.Interval},
+		{"dns.delay", cfg.DNS.Delay},
+	} {
+		if field.d < 0 || field.d%time.Second != 0 || int64(field.d/time.Second) > int64(math.MaxInt) {
+			return nil, fmt.Errorf("%s must be a non-negative, representable whole number of seconds", field.name)
+		}
+	}
 	if strings.TrimSpace(cfg.Out) == "" {
 		cfg.Out = cfg.Path
 	}
