@@ -156,6 +156,10 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		}
 		run.op.Order.KeyPEM = leafKeyPEM
 		run.op.Order.CSRDER = csrDER
+		// Persist the uncertainty boundary with the private draft before any
+		// finalize request can have reached the CA. Recovery must not infer
+		// rejection merely from a timeout, cancellation or missing response.
+		run.op.Order.Finalizing = true
 		if err := run.checkpoint(ctx); err != nil {
 			return CertificateBundle{}, err
 		}
@@ -177,6 +181,11 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		// order Location. Always poll the known order, never the finalize URL.
 		order, err = run.waitOrder(pollCtx, sess, finOrder, run.op.Order.Location, time.Now(), "valid")
 		if err != nil {
+			if order.Status == "invalid" {
+				// A received terminal rejection, unlike a failed poll, proves
+				// the CA will not issue this certificate.
+				run.op.Order.Finalizing = false
+			}
 			return CertificateBundle{}, err
 		}
 		if order.CertificateURL == "" {
@@ -187,6 +196,9 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		}
 	}
 
+	if order.CertificateURL != "" {
+		run.op.Order.CertificateURL = order.CertificateURL
+	}
 	if err := run.step(ctx, "download", ""); err != nil {
 		return CertificateBundle{}, err
 	}
@@ -260,7 +272,7 @@ func (run *flight) waitOrder(ctx context.Context, sess Session, order Order, url
 			return order, nil
 		}
 		if order.Status == "invalid" {
-			return Order{}, invalidOrderError(order)
+			return order, invalidOrderError(order)
 		}
 		if url == "" {
 			return Order{}, ErrInvalidOrder

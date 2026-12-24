@@ -252,8 +252,11 @@ type DeployReceipt struct {
 
 // OrderCheckpoint captures crash-safe ACME order state.
 // Ordering=true with an empty Location indicates an unconfirmed NewOrder outcome.
+// Finalizing remains true once a CSR may have been submitted, until the CA
+// explicitly invalidates the order or a validated candidate owns the material.
 type OrderCheckpoint struct {
 	Ordering       bool     `json:"ordering,omitempty"`
+	Finalizing     bool     `json:"finalizing,omitempty"`
 	Location       string   `json:"location,omitempty"`
 	FinalizeURL    string   `json:"finalize_url,omitempty"`
 	CertificateURL string   `json:"certificate_url,omitempty"`
@@ -261,6 +264,10 @@ type OrderCheckpoint struct {
 	KeyPEM         []byte   `json:"key_pem,omitempty"`
 	CSRDER         []byte   `json:"csr_der,omitempty"`
 	Profile        string   `json:"profile,omitempty"`
+}
+
+func (o OrderCheckpoint) unconfirmed() bool {
+	return (o.Ordering && o.Location == "") || o.Finalizing
 }
 
 // releaseMaterial relinquishes the transient order draft but preserves the
@@ -333,7 +340,7 @@ func (op *Operation) releaseMaterial(releasedBy string) {
 
 func (op Operation) hasUnresolvedOrder() bool {
 	return op.State == StateUnknown ||
-		(op.State != StateSuperseded && op.Order.Ordering && op.Order.Location == "")
+		(op.State != StateSuperseded && op.Order.unconfirmed())
 }
 
 // AccountInput carries ACME account identity parameters passed to Issuer.Open.

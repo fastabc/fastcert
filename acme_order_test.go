@@ -1,6 +1,7 @@
 package fastcert_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -81,11 +82,13 @@ func TestPreflightReportsIssuerReadinessWithoutOpeningSession(t *testing.T) {
 
 type pollSession struct {
 	mockSession
-	final   fastcert.Order
-	polls   []fastcert.Order
-	calls   []time.Time
-	finalAt time.Time
-	cancel  func()
+	final      fastcert.Order
+	finalError error
+	pollError  error
+	polls      []fastcert.Order
+	calls      []time.Time
+	finalAt    time.Time
+	cancel     func()
 }
 
 func (s *pollSession) FinalizeOrder(context.Context, string, []byte) (fastcert.Order, error) {
@@ -93,7 +96,7 @@ func (s *pollSession) FinalizeOrder(context.Context, string, []byte) (fastcert.O
 	if s.cancel != nil {
 		s.cancel()
 	}
-	return s.final, nil
+	return s.final, s.finalError
 }
 func (s *pollSession) GetOrder(ctx context.Context, url string) (fastcert.Order, error) {
 	// The known order URL need not be repeated by GetOrder or FinalizeOrder (e.g. lego).
@@ -104,6 +107,9 @@ func (s *pollSession) GetOrder(ctx context.Context, url string) (fastcert.Order,
 		return fastcert.Order{Status: "ready", FinalizeURL: "https://ca/fin/1"}, nil
 	}
 	s.calls = append(s.calls, time.Now())
+	if s.pollError != nil {
+		return fastcert.Order{}, s.pollError
+	}
 	if len(s.polls) == 0 {
 		return fastcert.Order{}, errors.New("unexpected query")
 	}
@@ -162,11 +168,127 @@ func TestIssuePollScheduling(t *testing.T) {
 					}
 				}
 				if tc.want == context.DeadlineExceeded {
-					if op.Order.Location != "https://ca/order/1" || op.ErrorCode != "order_poll_timeout" {
+					if op.State != fastcert.StateUnknown || !op.Order.Finalizing || op.Order.Location != "https://ca/order/1" || op.ErrorCode != "order_poll_timeout" {
 						t.Fatalf("lost known order: state=%s code=%s", op.State, op.ErrorCode)
 					}
 					if _, err := m.Issue(ctx, "poll", fastcert.IssueOptions{Force: true}); err == nil || s.newOrders.Load() != 1 {
 						t.Fatalf("force repeated known order: %v, count=%d", err, s.newOrders.Load())
+					}
+				}
+			})
+		})
+	}
+}
+
+// These cases simulate only this Manager's session; no CA or DNS service is involved.
+func TestFinalizeUnconfirmedRequiresReset(t *testing.T) {
+	const orderURL = "https://ca/order/1"
+	transportErr := errors.New("simulated connection lost")
+	for _, tc := range []struct {
+		name              string
+		first             fastcert.Order
+		finalErr, pollErr error
+		cancel, expire    bool
+	}{
+		{name: "lost finalize response", finalErr: transportErr},
+		{name: "cancel during finalize", first: fastcert.Order{Status: "processing"}, cancel: true},
+		{name: "lost poll response", first: fastcert.Order{Status: "processing"}, pollErr: transportErr},
+		{name: "invalid certificate locator", first: fastcert.Order{Status: "valid"}},
+		{name: "lost download response", first: fastcert.Order{Status: "valid", CertificateURL: "https://ca/cert/1"}},
+		{name: "lease expired during finalize", first: fastcert.Order{Status: "valid", CertificateURL: "https://ca/cert/1"}, expire: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				s := &pollSession{final: tc.first, finalError: tc.finalErr, pollError: tc.pollErr}
+				var clockShift time.Duration
+				if tc.cancel {
+					s.cancel = cancel
+				} else if tc.expire {
+					s.cancel = func() { clockShift += time.Hour }
+				}
+				store := fastcert.NewMemoryStore()
+				m, err := fastcert.New(fastcert.WithStore(store), fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return s }}), fastcert.WithPollInterval(time.Second), fastcert.WithClock(func() time.Time { return time.Now().AddDate(30, 0, 0).Add(clockShift) }))
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "final", CA: fastcert.CACustom, CustomDirectoryURL: "https://ca.example.test/dir", Domains: []string{"final.example.test"}, Enabled: true, AutoRenew: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				op, err := m.Issue(ctx, rec.ID, fastcert.IssueOptions{})
+				if !errors.Is(err, fastcert.ErrOrderUnconfirmed) || op.State != fastcert.StateUnknown || op.ErrorCode != "order_unconfirmed" || op.Order.Location != orderURL || !op.Order.Finalizing {
+					t.Fatalf("finalization uncertainty lost: state=%s code=%s cause=%v", op.State, op.ErrorCode, err)
+				}
+				if tc.cancel && !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancellation cause lost: %v", err)
+				}
+				if (tc.finalErr != nil || tc.pollErr != nil) && !errors.Is(err, transportErr) {
+					t.Fatalf("transport cause lost: %v", err)
+				}
+				if op.Order.KeyPEM != nil || op.Order.CSRDER != nil {
+					t.Fatal("private draft exposed to caller")
+				}
+				row, err := store.Get(t.Context(), fastcert.CollOperations, op.OperationID)
+				if err != nil || !bytes.Contains(row.Data, []byte(`"key_pem"`)) || !bytes.Contains(row.Data, []byte(`"csr_der"`)) {
+					t.Fatal("private reconciliation draft lost", err)
+				}
+				latest, err := m.Get(t.Context(), rec.ID)
+				if err != nil || latest.Status != fastcert.StateUnknown {
+					t.Fatal("certificate does not reflect unknown run", err)
+				}
+				decision, err := m.Renewal(t.Context(), latest, fastcert.RenewalOptions{Automatic: true, Force: true})
+				if err != nil || decision.Due {
+					t.Fatal("automatic renewal allowed despite unknown order", err)
+				}
+				if _, err := m.Issue(t.Context(), rec.ID, fastcert.IssueOptions{Force: true}); !errors.Is(err, fastcert.ErrOrderUnconfirmed) || s.newOrders.Load() != 1 {
+					t.Fatalf("unexpected reorder: calls=%d cause=%v", s.newOrders.Load(), err)
+				}
+				if err := m.ResetRun(t.Context(), rec.ID, op.OperationID); err != nil {
+					t.Fatal(err)
+				}
+				row, err = store.Get(t.Context(), fastcert.CollOperations, op.OperationID)
+				if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) || bytes.Contains(row.Data, []byte(`"csr_der"`)) {
+					t.Fatal("explicit reset did not relinquish private draft", err)
+				}
+				old, err := m.GetRun(t.Context(), op.OperationID)
+				if err != nil || old.State != fastcert.StateSuperseded || old.Order.Location != orderURL {
+					t.Fatal("reset erased reconciliation history", err)
+				}
+			})
+		})
+	}
+}
+
+func TestFinalizeConfirmedInvalidMayRetry(t *testing.T) {
+	for _, poll := range []bool{false, true} {
+		t.Run(map[bool]string{false: "finalize", true: "poll"}[poll], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				s := &pollSession{final: fastcert.Order{Status: "invalid"}}
+				if poll {
+					s.final = fastcert.Order{Status: "processing"}
+					s.polls = []fastcert.Order{{Status: "invalid"}, {Status: "invalid"}}
+				}
+				store := fastcert.NewMemoryStore()
+				m, err := fastcert.New(fastcert.WithStore(store), fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return s }}), fastcert.WithPollInterval(time.Second), fastcert.WithClock(func() time.Time { return time.Now().AddDate(30, 0, 0) }))
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "invalid", Domains: []string{"invalid.example.test"}, Enabled: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for n := int32(1); n <= 2; n++ {
+					s.finalAt = time.Time{}
+					op, err := m.Issue(ctx, rec.ID, fastcert.IssueOptions{Force: true})
+					if !errors.Is(err, fastcert.ErrInvalidOrder) || errors.Is(err, fastcert.ErrOrderUnconfirmed) || op.State != fastcert.StateIssueFailed || op.Order.Finalizing || op.Order.Location != "https://ca/order/1" || s.newOrders.Load() != n {
+						t.Fatalf("confirmed invalid order was not handled safely: state=%s calls=%d cause=%v", op.State, s.newOrders.Load(), err)
+					}
+					row, err := store.Get(ctx, fastcert.CollOperations, op.OperationID)
+					if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) || bytes.Contains(row.Data, []byte(`"csr_der"`)) {
+						t.Fatal("confirmed invalid order retained private draft", err)
 					}
 				}
 			})

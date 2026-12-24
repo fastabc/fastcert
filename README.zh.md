@@ -16,7 +16,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 
 ## 核心特性
 
-- **崩溃安全的事务状态机**：FileStore 多记录 redo journal、签发围栏，向 CA 下单前持久化 `Order.Ordering` 检查点，避免崩溃后盲目重复下单（`order_unconfirmed`）；部署失败保留候选证书以便原地重试；仅在收到严格匹配的 `DeployReceipt` 后原子采纳。
+- **崩溃安全的事务状态机**：FileStore 多记录 redo journal、签发围栏，向 CA 下单前持久化 `Order.Ordering`，提交 CSR 前持久化 `Order.Finalizing` 检查点，避免崩溃后盲目重复下单（`order_unconfirmed`）；部署失败保留候选证书以便原地重试；仅在收到严格匹配的 `DeployReceipt` 后原子采纳。
 - **原生多 SAN 与 RFC 8738 公网 IP 证书**：单笔订单原生支持根域 + 通配符组合 DNS SAN、公网 IP SAN 以及 ACME Issuance Profile（`auto`、`shortlived`、`tlsserver`）。
 - **纯标准库 TLS-ALPN-01 与共享存储 HTTP-01**：内置 RFC 8737/8738 验证证书构造（支持 IP 反向 `.in-addr.arpa` / `.ip6.arpa` SNI）与严格 HTTP-01 处理器，不依赖任何外部 ACME 库。
 - **无锁运行期 SNI 路由（`tlsstore`）**：基于 `atomic.Pointer` 的不可变 `exact`/`wildcard`/`ip` 快照、`Slot` 校验与回滚闭包、文件轮询热加载及 TLS Session Ticket 密钥轮换。
@@ -193,7 +193,7 @@ func main() {
 - `IssueAsync` 在新运行落盘后返回 ID，受理失败直接返回错误。同一证书的并发签发以及 `Shutdown` 后的新请求返回 `ErrConflict`（HTTP 409）。`Shutdown` 先取消活动运行，再等待退出。
 - `Start` 报告 bootstrap/recovery 或外部周期任务注册失败，部分注册的回调不再产生工作。Shutdown 后 Manager 永久关闭；重复 Shutdown 等待同一清理，重启创建新 Manager。SQL 同一 owner 获取仍按每次租约标识围栏，历史行等 TTL，旧新协调者不可混跑同一租约表。
 - `NewReadOnlyFileStore` 只读打开已初始化状态、不恢复/写 journal。普通读写在稳定锁内恢复已决定提交的 redo journal，`ErrCommitPending` 不能判断为回滚，先通过普通 Store 操作回读对账；pending 状态不可混跑旧二进制或降级。
-- `Recover` 跳过本机活动运行和未到截止时间的远端运行。默认截止时间为启动后 15 分钟。恢复时，未确认的订单进入 `unknown`，其他中断记录标记为 `interrupted`。已生成的候选证书保留用于重试部署。无法取得对应私钥的已生效订单返回 `order_invalid`。
+- `Recover` 跳过本机活动运行和未到截止时间的远端运行。默认截止时间为启动后 15 分钟。恢复时，未确认的订单进入 `unknown`，其他中断记录标记为 `interrupted`。已生成的候选证书保留用于重试部署。无法取得对应私钥的已生效订单返回 `order_invalid`。提交 CSR、轮询或下载的结果不确定时保留草案并进入 `unknown`；未明确对账或重置前，即使强制重试也不能重新下单。已确认无效的订单仍可重试。
 - `RunBroker` 对每次运行最多回放 64 条事件，超过 256 个运行时优先淘汰最早的非活动运行。持久化历史通过 `ListRuns` 查询。
 - `Issue` 返回值和运行历史均隐藏私钥。私钥导出接口 `POST /certificates/{id}/export-key` 必须通过宿主配置的 `webapi.Config.StepUpHook`，未配置时返回 HTTP 403。宿主可另行配置审计钩子。
 

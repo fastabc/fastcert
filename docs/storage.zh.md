@@ -20,7 +20,7 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
 | `certs` | `CollCerts` | `certID` | 证书配置、签发规格、当前代数 `CurrentGeneration` 与解析后的 `CertInfo`（`CertificateRecord`） |
 | `bundles` | `CollBundles` | `certID` | 已采纳证书的完整材料：`generation`、`cert_url`、`leaf_pem`、`chain_pem`、`fullchain_pem`、`key_pem`、`info`（`CertificateBundle`） |
 | `accounts` | `CollAccounts` | 账号键 | ACME 账号注册信息与账号私钥 |
-| `operations` | `CollOperations` | `operationID` | 签发/续期运行记录、候选证书与崩溃恢复检查点（`Order.Ordering`） |
+| `operations` | `CollOperations` | `operationID` | 签发/续期运行记录、候选证书与崩溃恢复检查点（`Order.Ordering`、`Order.Finalizing`） |
 | `http01` | `CollHTTP01` | token | HTTP-01 挑战响应键值 |
 | `tlsalpn01` | `CollTLSALPN01` | 域名 / IP 键 | TLS-ALPN-01 挑战验证证书 |
 | `fences` | `CollFences` | 256 个 SHA-256 桶 | 并发写事务互斥围栏 |

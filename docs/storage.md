@@ -20,7 +20,7 @@ FastCert separates **internal state persistence (`Store`)** from **external PEM 
 | `certs` | `CollCerts` | `certID` | Certificate spec, issuance metadata, `CurrentGeneration`, and parsed `CertInfo` (`CertificateRecord`) |
 | `bundles` | `CollBundles` | `certID` | Adopted certificate payload: `generation`, `cert_url`, `leaf_pem`, `chain_pem`, `fullchain_pem`, `key_pem`, `info` (`CertificateBundle`) |
 | `accounts` | `CollAccounts` | account key | ACME account registration metadata and private key |
-| `operations` | `CollOperations` | `operationID` | Issuance/renewal runs, candidate bundles, and crash-recovery checkpoints (`Order.Ordering`) |
+| `operations` | `CollOperations` | `operationID` | Issuance/renewal runs, candidate bundles, and crash-recovery checkpoints (`Order.Ordering`, `Order.Finalizing`) |
 | `http01` | `CollHTTP01` | token | HTTP-01 challenge responses |
 | `tlsalpn01` | `CollTLSALPN01` | host / IP key | TLS-ALPN-01 challenge certificates |
 | `fences` | `CollFences` | 256 SHA-256 buckets | Concurrent write-transaction serialization fences |

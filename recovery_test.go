@@ -184,3 +184,58 @@ func TestIssueAsyncRejectsUnconfirmedOrder(t *testing.T) {
 		t.Fatal("acknowledged previous ambiguity blocked subsequent issuance", err)
 	}
 }
+
+func TestRecoverKnownFinalizationRetainsOrder(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	m, err := New(WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := m.Configure(ctx, CertificateRecord{ID: "finalizing", CA: CACustom, CustomDirectoryURL: "https://ca.example.test/dir", Domains: []string{"app.example.test"}, Enabled: true, AutoRenew: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := Operation{
+		CertID: rec.ID, OperationID: "run", State: StateIssuing, Deadline: now.Add(time.Minute),
+		Generation: 1, Dispatch: 1, Owner: "run", Stage: "finalize",
+		Order: OrderCheckpoint{Finalizing: true, Location: "https://ca.example.test/order/1", FinalizeURL: "https://ca.example.test/finalize/1", KeyPEM: []byte("synthetic-draft"), CSRDER: []byte("synthetic-csr")},
+	}
+	rec.LastRunID = op.OperationID
+	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got Operation
+	if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &got); err != nil || got.State != StateIssuing {
+		t.Fatal("recovery touched live order", err)
+	}
+	now = op.Deadline
+	if _, err := m.Issue(ctx, rec.ID, IssueOptions{Force: true}); !errors.Is(err, ErrOrderUnconfirmed) {
+		t.Fatal("expired but not yet reconciled order allowed new issuance", err)
+	}
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &got); err != nil || got.State != StateUnknown || got.ErrorCode != "order_unconfirmed" ||
+		!got.Order.Finalizing || got.Order.Location != op.Order.Location || len(got.Order.KeyPEM) == 0 || len(got.Order.CSRDER) == 0 {
+		t.Fatal("recovery lost finalized order evidence", err)
+	}
+	latest, err := m.Get(ctx, rec.ID)
+	if err != nil || latest.Status != StateUnknown {
+		t.Fatal("certificate state did not reflect uncertain order", err)
+	}
+	if err := m.ResetRun(ctx, rec.ID, op.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	got = Operation{}
+	if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &got); err != nil || got.State != StateSuperseded || !got.Order.Finalizing ||
+		got.Order.Location != op.Order.Location || len(got.Order.KeyPEM) != 0 || len(got.Order.CSRDER) != 0 {
+		t.Fatal("operator reset did not preserve evidence while releasing draft", err)
+	}
+}

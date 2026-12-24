@@ -279,7 +279,7 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		if run.failureIntent == nil {
 			state, code := StateIssueFailed, "interrupted"
 			switch {
-			case run.op.Order.Ordering && run.op.Order.Location == "":
+			case run.op.Order.unconfirmed():
 				state, code = StateUnknown, "order_unconfirmed"
 			case run.op.Candidate != nil:
 				state = StateDeployFailed
@@ -351,6 +351,7 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		// The fenced checkpoint persists the validated candidate and relinquishes
 		// the order draft together. Never zero shared key bytes in place.
 		run.op.Candidate = &bundle
+		run.op.Order.Finalizing = false
 		run.op.Order.releaseMaterial()
 		run.op.State = StateCandidate
 		if err := run.step(ctx, "candidate", ""); err != nil {

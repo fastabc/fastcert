@@ -175,7 +175,7 @@ func interruptOperation(op Operation, now time.Time) Operation {
 	if op.State == StateDeploying {
 		op.ReconcileRequired = true
 	}
-	if op.Order.Ordering && op.Order.Location == "" {
+	if op.Order.unconfirmed() {
 		op.State = StateUnknown
 		op.ErrorCode = "order_unconfirmed"
 		op.ErrorDetail = FailureDetail(ErrOrderUnconfirmed)

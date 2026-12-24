@@ -25,8 +25,9 @@ type observedRun struct {
 	RetryAt     time.Time `json:"retry_at"`
 	Candidate   *struct{} `json:"candidate"`
 	Order       struct {
-		Ordering bool   `json:"ordering"`
-		Location string `json:"location"`
+		Ordering   bool   `json:"ordering"`
+		Finalizing bool   `json:"finalizing"`
+		Location   string `json:"location"`
 	} `json:"order"`
 }
 
@@ -50,7 +51,7 @@ func (m *Manager) observeCertificate(rec CertificateRecord, prev observedRun, no
 	// Reuse the authoritative renewal policy, including the actual serving
 	// chain lifetime. This reduced operation never escapes the read model.
 	op := Operation{State: prev.State, Deadline: prev.Deadline, RetryAt: prev.RetryAt}
-	op.Order.Ordering, op.Order.Location = prev.Order.Ordering, prev.Order.Location
+	op.Order.Ordering, op.Order.Finalizing, op.Order.Location = prev.Order.Ordering, prev.Order.Finalizing, prev.Order.Location
 	if prev.Candidate != nil {
 		op.Candidate = &CertificateBundle{}
 	}

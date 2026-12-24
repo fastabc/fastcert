@@ -89,6 +89,9 @@ func (run *flight) checkpoint(ctx context.Context) error {
 }
 
 func (run *flight) failIssue(ctx context.Context, code string, err error) error {
+	if run.op.Order.Finalizing {
+		return run.markOrderUnconfirmed(ctx, err)
+	}
 	return run.finishFailure(ctx, StateIssueFailed, code, err)
 }
 
@@ -102,6 +105,15 @@ func (run *flight) markOrderUnconfirmed(ctx context.Context, err error) error {
 
 func (run *flight) finishFailure(ctx context.Context, state, code string, err error) error {
 	now := run.manager.now()
+	if state == StateUnknown && run.op.Order.Finalizing && !errors.Is(err, errOrderPollBudget) {
+		err = &DiagnosticError{
+			Detail: "ACME finalization is unconfirmed; reconcile the existing order before retrying",
+			Err:    errors.Join(ErrOrderUnconfirmed, err),
+		}
+	}
+	if state == StateUnknown && !errors.Is(err, ErrOrderUnconfirmed) {
+		err = errors.Join(ErrOrderUnconfirmed, err)
+	}
 	detail := FailureDetail(err)
 	proposed := run.op
 	proposed.State = state
@@ -115,6 +127,9 @@ func (run *flight) finishFailure(ctx context.Context, state, code string, err er
 	run.failureIntent = &proposed
 	if persistErr := run.recordFailure(ctx, proposed); persistErr != nil {
 		return errors.Join(err, fmt.Errorf("record terminal operation: %w", persistErr))
+	}
+	if run.op.State == StateUnknown && !errors.Is(err, ErrOrderUnconfirmed) {
+		err = errors.Join(ErrOrderUnconfirmed, err)
 	}
 	if err != nil {
 		return err
@@ -172,6 +187,7 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 			proposed.Candidate = saved.Candidate
 		}
 		if proposed.Candidate != nil {
+			proposed.Order.Finalizing = false
 			proposed.Order.releaseMaterial()
 			if proposed.State == StateIssueFailed {
 				proposed.State = StateDeployFailed
@@ -211,8 +227,12 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 }
 
 func (run *flight) failureCode(err error) string {
-	if errors.Is(err, ErrInvalidOrder) {
-		run.op.Order = OrderCheckpoint{}
+	if errors.Is(err, ErrInvalidOrder) && !run.op.Order.Finalizing {
+		// Preserve a confirmed invalid finalized order's locator for history.
+		// Unknown finalization (including malformed responses) is not invalid.
+		if run.op.Stage != "finalize" {
+			run.op.Order = OrderCheckpoint{}
+		}
 		run.op.Stage = "order_invalid"
 	}
 	var problem *CAProblem

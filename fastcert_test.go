@@ -298,20 +298,21 @@ func TestFailedOrderCheckpoints(t *testing.T) {
 			t.Fatal(err)
 		}
 		op, err := m.Issue(t.Context(), "order", fastcert.IssueOptions{})
-		if err == nil || op.State != fastcert.StateIssueFailed {
-			t.Fatalf("expected failed issuance, got %q", op.State)
+		if err == nil || (valid && op.State != fastcert.StateIssueFailed) || (!valid && op.State != fastcert.StateUnknown) {
+			t.Fatalf("unexpected issuance state %q", op.State)
 		}
 		if valid {
 			if !errors.Is(err, fastcert.ErrInvalidOrder) || op.ErrorCode != "order_invalid" ||
 				!strings.Contains(op.ErrorDetail, "already-valid order") || sess.finalized || sess.downloaded || op.Order.Location != "" {
 				t.Errorf("unexpected handling of valid order: code=%q finalized=%t downloaded=%t", op.ErrorCode, sess.finalized, sess.downloaded)
 			}
-		} else if op.ErrorCode != "download_failed" || !sess.finalized || !sess.downloaded {
-			t.Fatalf("did not reach download: %q", op.ErrorCode)
+		} else if !errors.Is(err, fastcert.ErrOrderUnconfirmed) || op.ErrorCode != "order_unconfirmed" || !sess.finalized || !sess.downloaded ||
+			!op.Order.Finalizing || op.Order.CertificateURL != "https://ca/cert/1" || op.Order.KeyPEM != nil || op.Order.CSRDER != nil {
+			t.Fatalf("uncertain download did not retain order evidence: %q", op.ErrorCode)
 		}
 		row, err := store.Get(t.Context(), fastcert.CollOperations, op.OperationID)
-		if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) {
-			t.Errorf("failed operation missing or contains private key: %v", err)
+		if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) == valid {
+			t.Errorf("failed operation retained or lost incorrect reconciliation material: %v", err)
 		}
 	}
 }
