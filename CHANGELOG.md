@@ -4,7 +4,7 @@
 
 ## v0.2.0 — 2026-12-24
 
-Changes since the root tag `v0.1.0`. This version identifies the root source tag; nested modules and the CLI have separate release gates.
+Changes since the root tag `v0.1.0`. The [root SDK](https://github.com/fastabc/fastcert/releases/tag/v0.2.0), all 12 nested SDK modules, and the [CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.2.0) are published at their own immutable `v0.2.0` versions. The 12 CLI archives and checksum file are built and published by the separate release workflow.
 
 - **Embedded HTTPS** supports multiple origins, explicit host mappings, proxy and PEM configurations, and optional ACME and DNS builds. [HTTPS integration](https/README.md) covers each mode.
 - **PEM rotation** adds `tlsstore.OpenServingFileSource` with initial validation, a 10-minute default polling interval and host overrides. A failed rotation keeps the last verified chain until its validity window ends. The default for the existing `FileWatcher` also changes from 5 seconds to 10 minutes. Set `FileWatcherOptions.Interval` explicitly to keep a shorter interval.
@@ -33,7 +33,7 @@ The checked-in [module layout](scripts/module-layout.json) records all 16 module
 - Optional compatibility issuer/DNS modules and six isolated cloud DNS modules have their own source release gates. The CLI needs its actual full source dependency closure before releasing its nested module tag.
 - `store/sql/integration` and `test/pebble` are test modules, not release products.
 
-Development sibling replacements are explicit and checked against this inventory. The present candidate is not a published v0.2.0 source release. Tests never turn the placeholder versions or local replacements into fake published pins.
+Development sibling replacements are explicit and checked against this inventory. The published v0.2.0 source modules now pin their real dependencies without local replacements; only integration modules retain test wiring. Candidate rehearsals never replace published versions with fake pins in checked-in manifests.
 
 ### Local and CI qualification
 

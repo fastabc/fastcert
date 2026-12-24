@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
 
 # 指定版本与安装目录
-curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.2.0 --dir /usr/local/bin
 ```
 
 [`get.sh`](../../get.sh) 支持的参数与环境变量：`--full` / `--lite`（`FASTCERT_VARIANT`）、`--version`（`FASTCERT_VERSION`）、`--dir`（`FASTCERT_INSTALL_DIR`）、`--base-url`（`FASTCERT_RELEASE_BASE_URL`，便于内网镜像源部署）。
@@ -49,13 +49,15 @@ cd cmd/fastcert && go build -ldflags="-s -w" -tags fastcert_lite -o fastcert-lit
 ### 通过 `go install` 安装
 
 ```sh
-# 仅在对应真实嵌套模块及依赖发布后使用指定实际版本：
-# go install github.com/fastabc/fastcert/cmd/fastcert@vX.Y.Z
-# 26 家轻量版：
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@vX.Y.Z
-# 当前开发 checkout：使用同仓联调安装
+# 已发布的完整版本（Go 1.27.5+）：
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.2.0
+# 或安装 26 家轻量版：
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.2.0
+# 或从当前源码目录安装：
 cd cmd/fastcert && go install .
 ```
+
+Release 预编译制品带有版本标记；直接通过 Go 源码安装的 CLI 可能显示 `dev`，用 `go version -m $(command -v fastcert)` 可确认真实模块版本。
 
 验证版本与内置厂商数：
 

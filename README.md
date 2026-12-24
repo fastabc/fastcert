@@ -38,10 +38,10 @@ Omit `-check` to start the example on loopback `127.0.0.1:8089`. It is a diagnos
 ### 2. Use the certificate lifecycle directly
 
 ```sh
-go get github.com/fastabc/fastcert
+go get github.com/fastabc/fastcert@v0.2.0
 ```
 
-Go installation commands resolve published versions, not the current checkout. The v0.2.0 candidate and nested source modules need their own real release tags; for current development use the checkout's verified local module wiring. See [release qualification](CHANGELOG.md#release-qualification).
+The root SDK and each published nested module are available at `v0.2.0`. For example, `go get github.com/fastabc/fastcert/https@v0.2.0` installs the optional HTTPS runtime. See the [SDK release](https://github.com/fastabc/fastcert/releases/tag/v0.2.0), [CLI release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.2.0), and [release qualification](CHANGELOG.md#release-qualification).
 
 The following example issues a temporary **self-signed development certificate** entirely offline, using the in-memory ledger and no issuer or DNS driver. It does not establish public trust or start a network listener.
 

@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
 
 # Pin a specific version and custom install directory
-curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.2.0 --dir /usr/local/bin
 ```
 
 Supported flags / env vars in [`get.sh`](../../get.sh): `--full` / `--lite` (`FASTCERT_VARIANT`), `--version` (`FASTCERT_VERSION`), `--dir` (`FASTCERT_INSTALL_DIR`), `--base-url` (`FASTCERT_RELEASE_BASE_URL` for private mirrors).
@@ -49,12 +49,15 @@ cd cmd/fastcert && go build -ldflags="-s -w" -tags fastcert_lite -o fastcert-lit
 ### Install via `go install` (published source versions only)
 
 ```sh
-# After the actual nested source module and its dependencies are released:
-# go install github.com/fastabc/fastcert/cmd/fastcert@vX.Y.Z
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@vX.Y.Z
-# Current development checkout: build/install using its explicit local wiring.
+# Published full and lite source builds (Go 1.27.5+)
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.2.0
+# Or install lite instead:
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.2.0
+# Alternatively, install from a checkout:
 cd cmd/fastcert && go install .
 ```
+
+Release archives carry the stamped version. A plain Go source install may display `dev` in the CLI; `go version -m $(command -v fastcert)` reports its actual module version.
 
 Verify your binary and provider count:
 

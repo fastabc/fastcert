@@ -38,10 +38,10 @@ go -C https run ./examples/server -config examples/server/proxy.json -check
 ### 2. 直接使用证书生命周期内核
 
 ```sh
-go get github.com/fastabc/fastcert
+go get github.com/fastabc/fastcert@v0.2.0
 ```
 
-Go 安装命令解析的是实际发布版本，而非当前 checkout。v0.2.0 候选及嵌套源码模块需各自发布真实标签；当前开发联调使用仓库已验证的本地模块装配，详见[发布验收](CHANGELOG.md#release-qualification)。
+根 SDK 及已发布的嵌套源码模块均可使用 `v0.2.0`。例如 `go get github.com/fastabc/fastcert/https@v0.2.0` 安装可选 HTTPS 运行时。详见 [SDK Release](https://github.com/fastabc/fastcert/releases/tag/v0.2.0)、[CLI Release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.2.0) 和[发布验收](CHANGELOG.md#release-qualification)。
 
 以下示例直接使用内存账本，在本地离线签发一张**开发用自签名证书**，不需要外部签发器、DNS 驱动或网络监听，也不会建立公网受信任的证书。
 
