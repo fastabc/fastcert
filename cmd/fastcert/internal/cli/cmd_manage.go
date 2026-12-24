@@ -176,6 +176,10 @@ func cmdPreflight(ctx context.Context, lc *loadedConfig, rest []string, rt Runti
 		if err != nil {
 			return err
 		}
+		keyType, err := normalizeKeyType(cfg.KeyType)
+		if err != nil {
+			return err
+		}
 		challenge, err := resolveChallenge(cfg, ca)
 		if err != nil {
 			return err
@@ -192,6 +196,8 @@ func cmdPreflight(ctx context.Context, lc *loadedConfig, rest []string, rt Runti
 			CA:                 ca,
 			CustomDirectoryURL: customDir,
 			Email:              cfg.Email,
+			KeyType:            keyType,
+			Profile:            strings.TrimSpace(cfg.Profile),
 			ChallengeType:      challenge,
 			DNSProvider:        dnsProvider,
 			DNSCredentialID:    cfg.DNS.CredentialID,

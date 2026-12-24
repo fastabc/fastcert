@@ -302,6 +302,14 @@ type loadedConfig struct {
 	CLICreds map[string]string
 }
 
+// supplied distinguishes a value originating in any operator-supplied layer
+// from a tagged default. Schema defaults are for fresh CLI config, not a
+// request to overwrite persisted Manager settings or renewal policy.
+func (lc *loadedConfig) supplied(path string) bool {
+	origins := lc.State.Explain(path)
+	return len(origins) > 0 && origins[len(origins)-1].Source.Kind != fastconf.LayerDefault
+}
+
 func loadCLIConfig(ctx context.Context, spec *flagSpec, descs []fastcert.DNSProviderDescriptor, getenv func(string) (string, bool)) (*loadedConfig, error) {
 	if getenv == nil {
 		getenv = os.LookupEnv

@@ -206,7 +206,7 @@ func cmdRun(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 	return printRunResult(rt, cfg, res)
 }
 
-func cmdRenew(ctx context.Context, lc *loadedConfig, spec *flagSpec, rest []string, rt Runtime) error {
+func cmdRenew(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) error {
 	cfg := lc.Cfg
 	// Open manager with TLS-ALPN enabled so any managed TLS-ALPN cert can renew cleanly.
 	mb, err := openIssueManager(ctx, lc, rt, true)
@@ -229,12 +229,10 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, spec *flagSpec, rest []stri
 
 	// Decide eligibility before binding either challenge listener. A bulk renewal
 	// uses automatic policy; an explicitly named certificate uses manual policy.
-	cliMap := spec.cliLayerMap()
-	_, daysOverridden := cliMap["days"]
 	domains, ips := splitDomainsAndIPs(cfg.Domains, cfg.IPs)
 	automatic := strings.TrimSpace(cfg.ID) == "" && len(rest) == 0 && len(domains) == 0 && len(ips) == 0
 	opts := fastcert.RenewalOptions{Automatic: automatic, Force: cfg.Force}
-	if daysOverridden {
+	if lc.supplied("days") {
 		opts.Lead = time.Duration(cfg.Days) * 24 * time.Hour
 	}
 	type eligibility struct {

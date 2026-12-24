@@ -1,9 +1,12 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -64,5 +67,156 @@ func TestCLIExplicitZeroResetsStoredDNSTimings(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("durations after %s: got %v want %v", tc.value, got, tc.want)
 		}
+	}
+}
+
+// Issue/renew defaults in the CLI schema are not an explicit request to replace
+// settings that a previous issuing CLI invocation or embedded host persisted.
+func TestCLIPreservesOmittedSettingsAndResetsExplicitFields(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "fixture.json")
+	if err := os.WriteFile(config, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fastcert.NewFileStore(filepath.Join(dir, "state"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := fastcert.New(fastcert.WithStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := mgr.UpdateSettings(t.Context(), fastcert.Settings{
+		NetworkStack:              fastcert.NetworkStackIPv4Only,
+		PropagationMode:           fastcert.DNSPropagationDelayOnly,
+		PropagationTimeoutSeconds: 91, PollingIntervalSeconds: 7, PropagationDelaySeconds: 23,
+		RecursiveNameservers: []string{"192.0.2.53"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func() fastcert.Settings {
+		t.Helper()
+		m, err := fastcert.New(fastcert.WithStore(store))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := m.GetSettings(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	run := func(cmd, id string, settings ...string) {
+		t.Helper()
+		args := []string{cmd, "--path", dir, "--config", config, "--no-dotenv", "--quiet"}
+		if cmd == "run" {
+			args = append(args, "--ca", "selfsigned", "-d", id)
+		} else {
+			args = append(args, id)
+		}
+		args = append(args, settings...)
+		if code, _, diag := runCLI(t, args, cli.Runtime{}); code != 0 {
+			t.Fatal("CLI:", diag)
+		}
+	}
+	run("run", "preserve.test")
+	if got := get(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("implicit CLI config changed persisted settings: got DNS timing %d/%d/%d stack %s mode %s", got.PropagationTimeoutSeconds, got.PollingIntervalSeconds, got.PropagationDelaySeconds, got.NetworkStack, got.PropagationMode)
+	}
+	run("renew", "preserve.test", "--force")
+	if got := get(); !reflect.DeepEqual(got, before) {
+		t.Fatal("implicit renewal changed persisted config or version")
+	}
+	// Explicit zero and auto reset only the named fields. Empty resolver list
+	// is an explicit request to return to the system resolver.
+	if err := os.WriteFile(config, []byte(`{"dns":{"resolvers":[]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("run", "reset-only.test", "--dns.delay=0s", "--network-stack=auto")
+	got := get()
+	if got.NetworkStack != fastcert.NetworkStackAuto || got.PropagationMode != fastcert.DNSPropagationDelayOnly ||
+		got.PropagationTimeoutSeconds != 91 || got.PollingIntervalSeconds != 7 || got.PropagationDelaySeconds != 15 ||
+		len(got.RecursiveNameservers) != 0 || got.ConfigVersion == before.ConfigVersion {
+		t.Fatalf("explicit resets failed; timing %d/%d/%d stack %s mode %s resolvers %d", got.PropagationTimeoutSeconds, got.PollingIntervalSeconds, got.PropagationDelaySeconds, got.NetworkStack, got.PropagationMode, len(got.RecursiveNameservers))
+	}
+}
+
+func TestCLIRenewLeadUsesExplicitConfigLayers(t *testing.T) {
+	for _, layer := range []string{"default", "file", "dotenv", "env", "flag"} {
+		t.Run(layer, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "fixture.json")
+			if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now().UTC().Add(-300 * 24 * time.Hour)
+			initial := cli.Runtime{ExtraOptions: []fastcert.Option{fastcert.WithClock(func() time.Time { return start })}}
+			base := []string{"--path", dir, "--config", path, "--no-dotenv", "--json", "--quiet"}
+			args := append([]string{"run", "--ca", "selfsigned", "--days", "30", "-d", "renew.test"}, base...)
+			if code, _, diag := runCLI(t, args, initial); code != 0 {
+				t.Fatal("issue fixture:", diag)
+			}
+			args = append([]string{"renew", "renew.test"}, base...)
+			switch layer {
+			case "file":
+				if err := os.WriteFile(path, []byte(`{"days":90}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "dotenv":
+				envPath := filepath.Join(dir, "fixture.env")
+				if err := os.WriteFile(envPath, []byte("FASTCERT_DAYS=90\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--env-file", envPath)
+			case "env":
+				t.Setenv("FASTCERT_DAYS", "90")
+			case "flag":
+				args = append(args, "--days", "90")
+			}
+			code, out, diag := runCLI(t, args, cli.Runtime{})
+			if code != 0 {
+				t.Fatal("renew fixture:", diag)
+			}
+			var result []struct {
+				Renewed    bool   `json:"renewed"`
+				Skipped    bool   `json:"skipped"`
+				Generation uint64 `json:"generation"`
+			}
+			if err := json.Unmarshal([]byte(out), &result); err != nil || len(result) != 1 {
+				t.Fatal("invalid CLI result", err)
+			}
+			if layer == "default" {
+				if !result[0].Skipped || result[0].Generation != 1 {
+					t.Fatal("omitted days ignored persisted renewal lead")
+				}
+			} else if !result[0].Renewed || result[0].Generation != 2 {
+				t.Fatal("explicit lead from " + layer + " did not drive renewal")
+			}
+		})
+	}
+}
+
+func TestCLIPreflightChecksConfiguredKeyAndProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		want  bool
+	}{
+		{"key-alias", []string{"--key-type", "p384"}, true},
+		{"bad-key", []string{"--key-type", "fixture-invalid"}, false},
+		{"bad-profile", []string{"--profile", "fixture profile"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			args := []string{"preflight", "--ca", "selfsigned", "-d", "preflight.test", "--path", dir, "--no-dotenv"}
+			args = append(args, tc.flags...)
+			if code, _, _ := runCLI(t, args, cli.Runtime{}); (code == 0) != tc.want {
+				t.Fatal("preflight did not apply the configured issue fields")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "state")); !os.IsNotExist(err) {
+				t.Fatal("preflight created state")
+			}
+		})
 	}
 }

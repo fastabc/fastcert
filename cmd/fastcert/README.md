@@ -119,7 +119,7 @@ fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns manual
 ### 6. Renewal & Shell Integration (`eval`)
 
 ```sh
-# Renew all enabled certificates expiring within 30 days (cron / systemd timer friendly)
+# Renew enabled, auto-renewable certificates using a 30-day lead (cron / systemd timer friendly)
 fastcert renew --days 30
 
 # Renew one specific certificate or force immediate renewal
@@ -130,7 +130,7 @@ eval "$(fastcert env example.com)"
 echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
 ```
 
-`fastcert run` saves records with automatic renewal enabled. The embedded scheduler and the HTTP `renew-due` endpoint require both `enabled` and `auto_renew`. The explicit CLI command `fastcert renew` still checks all enabled certificates when no targets are specified. If another issuance is active for the same certificate, wait for it to finish before retrying.
+`fastcert run` saves records with automatic renewal enabled. The embedded scheduler and the HTTP `renew-due` endpoint require both `enabled` and `auto_renew`. The CLI command `fastcert renew` without a target uses the same automatic policy. An explicitly named certificate uses manual policy, even if its automatic renewal is disabled; a disabled certificate is never renewed. If `days` is not supplied, renewal uses the record’s stored lead; a value supplied by file, `.env`, environment or `--days` overrides it for that invocation. If another issuance is active for the same certificate, wait for it to finish before retrying.
 
 ---
 
@@ -146,6 +146,8 @@ echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
    - Process env always overrides `.env` (even when explicitly set to `""`).
 4. **Explicit CLI flags** (`cliflag`).
    - Only flags actually passed on the command line override lower layers; untouched flag defaults never clobber `.env` or config files.
+
+For `run` and `renew`, only explicitly supplied `network_stack`, `dns.propagation_mode`, `dns.timeout`, `dns.interval`, `dns.delay`, and `dns.resolvers` update the Manager’s persisted settings. Omitted values retain stored settings (built-in defaults for fresh state). Specify `0s` to restore a timing default or `resolvers: []` to restore system resolver selection. The `config dump` command shows the CLI schema and its merged input layers, not the Manager’s persisted settings.
 
 ### Variable Interpolation in Config Files
 
@@ -277,7 +279,7 @@ See [dns/README.md](../../dns/README.md) for binary size benchmarks and library-
 | Command | Aliases | Description |
 | :--- | :--- | :--- |
 | `run` | `obtain`, `issue` | Configure and issue a certificate, then export files to disk |
-| `renew [id...]` | — | Renew specified or all enabled certificates due within `--days` |
+| `renew [id...]` | — | Renew specified certificates by manual policy, or all enabled and auto-renewable certificates by automatic policy |
 | `list` | `ls` | List managed certificates, status, generation, and remaining days |
 | `inspect [id]` | `show` | Show certificate metadata, export paths, and recent operation history |
 | `preflight [id]` | `check`, `doctor` | Run non-mutating readiness checks (clock, SANs, EAB, DNS credentials) |
@@ -313,7 +315,7 @@ See [dns/README.md](../../dns/README.md) for binary size benchmarks and library-
 | `--ip` | — | Public IP SAN (repeatable or comma-separated) |
 | `--key-type`, `-k` | `ec256` | `ec256` (`P256`), `ec384` (`P384`), `rsa2048` (`RSA2048`) |
 | `--profile` | `auto` | ACME issuance profile: `auto`, `shortlived`, `tlsserver` |
-| `--days` | `30` | Renewal lead window in days |
+| `--days` | `30` for new records | Renewal lead window in days; omitted on `renew` uses stored policy |
 | `--dns` | — | DNS-01 provider name, alias, or `manual` |
 | `--dns.cred` | — | Inline `key=value` DNS credential override (repeatable) |
 | `--dns.cred-id` | — | Saved DNS credential profile ID in `FileStore` |

@@ -96,7 +96,7 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 		fastcert.WithAllowPlainHTTPCA(cfg.AllowPlainHTTPCA),
 		fastcert.WithTLSALPNEnabled(enableTLSALPN),
 	}
-	if cfg.NetworkStack != "" {
+	if lc.supplied("network_stack") && cfg.NetworkStack != "" {
 		opts = append(opts, fastcert.WithNetworkStack(fastcert.NetworkStack(cfg.NetworkStack)))
 	}
 	if strings.TrimSpace(cfg.CARoot) != "" {
@@ -158,26 +158,27 @@ func openIssueManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableT
 	if err != nil {
 		return nil, err
 	}
-	if err = applySettings(ctx, mb.mgr, lc.Cfg); err != nil {
+	if err = applySettings(ctx, mb.mgr, lc); err != nil {
 		mb.Close()
 		return nil, err
 	}
 	return mb, nil
 }
 
-func applySettings(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfig) error {
+func applySettings(ctx context.Context, mgr *fastcert.Manager, lc *loadedConfig) error {
+	cfg := lc.Cfg
 	settings, err := mgr.GetSettings(ctx)
 	if err != nil {
 		return err
 	}
 	changed := false
-	if cfg.NetworkStack != "" {
+	if lc.supplied("network_stack") {
 		if ns, ok := fastcert.NormalizeNetworkStack(cfg.NetworkStack); ok && settings.NetworkStack != ns {
 			settings.NetworkStack = ns
 			changed = true
 		}
 	}
-	if cfg.DNS.PropagationMode != "" {
+	if lc.supplied("dns.propagation_mode") {
 		if pm, ok := fastcert.NormalizeDNSPropagationMode(cfg.DNS.PropagationMode); ok && settings.PropagationMode != pm {
 			settings.PropagationMode = pm
 			changed = true
@@ -186,19 +187,20 @@ func applySettings(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfig) er
 	// loadCLIConfig checked exact, representable whole seconds. Zero explicitly
 	// requests the built-in default; never convert through floating point.
 	for _, f := range []struct {
+		path   string
 		target *int
 		value  time.Duration
 	}{
-		{&settings.PropagationTimeoutSeconds, cfg.DNS.Timeout},
-		{&settings.PollingIntervalSeconds, cfg.DNS.Interval},
-		{&settings.PropagationDelaySeconds, cfg.DNS.Delay},
+		{"dns.timeout", &settings.PropagationTimeoutSeconds, cfg.DNS.Timeout},
+		{"dns.interval", &settings.PollingIntervalSeconds, cfg.DNS.Interval},
+		{"dns.delay", &settings.PropagationDelaySeconds, cfg.DNS.Delay},
 	} {
-		if sec := int(f.value / time.Second); *f.target != sec {
+		if sec := int(f.value / time.Second); lc.supplied(f.path) && *f.target != sec {
 			*f.target = sec
 			changed = true
 		}
 	}
-	if len(cfg.DNS.Resolvers) > 0 {
+	if lc.supplied("dns.resolvers") || len(cfg.DNS.Resolvers) > 0 {
 		settings.RecursiveNameservers = append([]string(nil), cfg.DNS.Resolvers...)
 		changed = true
 	}

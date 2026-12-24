@@ -128,7 +128,7 @@ func runCommand(ctx context.Context, rawArgs []string, rt Runtime) error {
 	case "run":
 		return cmdRun(ctx, lc, rt)
 	case "renew":
-		return cmdRenew(ctx, lc, spec, rest, rt)
+		return cmdRenew(ctx, lc, rest, rt)
 	case "list":
 		return cmdList(ctx, lc, rt)
 	case "inspect":

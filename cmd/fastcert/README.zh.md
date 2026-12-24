@@ -120,7 +120,7 @@ fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns manual
 ### 6. 定时续期与 Shell 集成（`eval`）
 
 ```sh
-# 续期所有剩余有效期不足 30 天的证书（适合 cron / systemd timer）
+# 按提前 30 天的窗口续期符合自动续期策略的证书（适合 cron / systemd timer）
 fastcert renew --days 30
 
 # 续期指定证书或强制立即续期
@@ -131,7 +131,7 @@ eval "$(fastcert env example.com)"
 echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
 ```
 
-`fastcert run` 保存的记录默认启用自动续期。嵌入式调度器和 Web API 的 `renew-due` 只处理 `enabled` 与 `auto_renew` 均为真的记录。CLI 的 `fastcert renew` 是显式操作，未指定目标时仍检查全部已启用证书。同一证书已有未过期的签发运行时，请等待该运行结束再重试。
+`fastcert run` 保存的记录默认启用自动续期。嵌入式调度器和 Web API 的 `renew-due` 只处理 `enabled` 与 `auto_renew` 均为真的记录。CLI 的 `fastcert renew` 未指定目标时沿用同一自动续期策略。显式指定证书时采用手动策略，即使该证书未启用自动续期；已禁用证书始终不可续期。未提供 `days` 时沿用证书自身的续期窗口；配置文件、`.env`、环境变量或命令行 `--days` 中显式提供的值可覆盖本次续期窗口。同一证书已有未过期的签发运行时，请等待该运行结束再重试。
 
 ---
 
@@ -146,6 +146,8 @@ echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
 3. **进程环境变量**：`FASTCERT_*`（使用 `__` 表示层级，如 `FASTCERT_DNS__PROVIDER`）以及各 DNS 厂商标准环境变量。
    - 进程环境变量始终覆盖 `.env`（即使显式设为空串 `""`）。
 4. **显式命令行参数**（`cliflag`）：只有用户实际传入的参数才覆盖下层配置，未传入的参数默认值不会冲掉 `.env` 或配置文件。
+
+对于 `run` 与 `renew`，仅显式提供的 `network_stack`、`dns.propagation_mode`、`dns.timeout`、`dns.interval`、`dns.delay` 和 `dns.resolvers` 会更新 Manager 已保存的设置；省略字段沿用已保存的设置（新状态使用内置默认值）。通过 `0s` 恢复对应时长的默认值，使用 `resolvers: []` 恢复系统解析器选择。`config dump` 展示 CLI 配置架构与合并后的输入层，并非 Manager 已保存的设置。
 
 ### 配置文件中的变量插值
 
@@ -277,7 +279,7 @@ fastcert list --sealer-key-file /etc/fastcert/sealer.key
 | 命令 | 别名 | 说明 |
 | :--- | :--- | :--- |
 | `run` | `obtain`, `issue` | 配置并签发证书，完成后原子导出到磁盘 |
-| `renew [id...]` | — | 续期指定或全部剩余有效期不足 `--days` 的证书 |
+| `renew [id...]` | — | 按手动策略续期指定证书，或按自动策略续期所有已启用自动续期的证书 |
 | `list` | `ls` | 列出已管理证书的状态、代次与剩余有效期 |
 | `inspect [id]` | `show` | 查看证书详情、导出路径与最近执行历史 |
 | `preflight [id]` | `check`, `doctor` | 签发前无副作用预检（时钟、SAN、EAB、DNS 凭据） |
@@ -313,7 +315,7 @@ fastcert list --sealer-key-file /etc/fastcert/sealer.key
 | `--ip` | — | 公网 IP SAN（可重复或逗号分隔） |
 | `--key-type`, `-k` | `ec256` | `ec256`（`P256`）、`ec384`（`P384`）、`rsa2048`（`RSA2048`） |
 | `--profile` | `auto` | ACME Issuance Profile：`auto`、`shortlived`、`tlsserver` |
-| `--days` | `30` | 提前续期窗口（天） |
+| `--days` | 新建记录 `30` | 提前续期窗口（天）；`renew` 时省略则沿用已保存的策略 |
 | `--dns` | — | DNS-01 提供商名称、别名或 `manual` |
 | `--dns.cred` | — | 内联 `key=value` DNS 凭据覆盖（可重复） |
 | `--dns.cred-id` | — | `FileStore` 中已保存的 DNS 凭据档 ID |
