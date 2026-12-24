@@ -60,21 +60,21 @@ jobs:
         run: make build-cli && ./bin/fastcert version
 
   root-minimum:
-    name: root / Go 1.25.0 / native and cross compile
+    name: root / Go 1.25.5 / dependencies and cross compile
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.25.0"
+          go-version: "1.25.5"
           cache-dependency-path: go.sum
-      - name: Root minimum and six compile-only platform targets
-        run: make test-root check-root-platforms
-
+      # The minimum-version matrix covers native vet and race for the root too.
+      - name: Root dependency allowlist and six compile-only platform targets
+        run: make check-root-deps check-root-platforms
 
   module-minimum:
-    name: submodules / minimum Go ${{ matrix.go }}
+    name: modules / minimum Go ${{ matrix.go }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:

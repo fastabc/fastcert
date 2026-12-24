@@ -99,4 +99,4 @@ DNS 凭据文件是严格的 JSON 字符串字段对象。服务商仅支持规�
 
 源码模块发布顺序为：已发布 FastKit → 包含 TLS Store 的 FastCert 根 → `issuer/xacme`、`dns/prop`、`dns/libdns` → 独立 `https`。Go 嵌套 Module 使用带目录前缀的标签（如 `https/vX.Y.Z`），根标签不可替代。先固定实际可解析版本，发布前执行 `make https-release-check`，拒绝本地 replace、exclude、占位与测试版本。获批 HTTPS 标签可解析后，执行 `make https-release-consumer-check HTTPS_RELEASE=vX.Y.Z`（替换为实际版本），使用新 Module Cache、可信校验策略、不带替换实际构建默认/ACME/双 DNS 标签变体。现有 CLI checkout 打包和源码独立发布是不同门禁；以上命令不创建标签、不发布。
 
-独立候选源码彩排使用 `make test-source-consumers`，从 5 个临时源码 archive、全新缓存、无 replace 验证；不等于远端真实标签已发布。正式源标签与 CLI 制品的发布顺序及门禁见[源模块发布验收](../docs/releasing.zh.md)。
+独立候选源码彩排使用 `make test-source-consumers`，从 5 个临时源码 archive、全新缓存、无 replace 验证；不等于远端真实标签已发布。正式源标签与 CLI 制品的发布顺序及门禁见[源模块发布验收](../CHANGELOG.md#release-qualification)。

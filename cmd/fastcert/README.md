@@ -27,7 +27,7 @@ Supported flags / env vars in [`get.sh`](../../get.sh): `--full` / `--lite` (`FA
 
 ### Download Prebuilt Binaries (GitHub Releases)
 
-New CLI GitHub Releases use actual `cmd/fastcert/vX.Y.Z` tags; the existing legacy root-tagged CLI archive remains supported by the installer. A root source tag does not trigger binary publication. See [release qualification](../../docs/releasing.md).
+New CLI GitHub Releases use actual `cmd/fastcert/vX.Y.Z` tags; the existing legacy root-tagged CLI archive remains supported by the installer. A root source tag does not trigger binary publication. See [release qualification](../../CHANGELOG.md#release-qualification).
 
 Prebuilt archives for `linux`, `darwin`, and `windows` (`amd64` / `arm64`) are published on [GitHub Releases](https://github.com/fastabc/fastcert/releases) in two variants alongside `SHA256SUMS`:
 - `fastcert_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows) — all 32 built-in `libdns` providers
@@ -187,7 +187,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 ## Output Layouts & State Storage
 
-Internal ACME accounts, crash-safe order checkpoints, run history, and saved DNS credentials live in `<path>/state` (a `0700` `FileStore` with cross-process locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry.
+Internal ACME accounts, crash-safe order checkpoints, run history, and saved DNS credentials live in `<path>/state` (a `0700` `FileStore` with cross-process locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry. For full `FileStore`, `store/sql`, and `publisher` layout and recovery contracts, see [docs/storage.md](../../docs/storage.md).
 
 ### Output Layouts (`--layout`)
 

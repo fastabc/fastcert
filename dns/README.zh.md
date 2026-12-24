@@ -8,8 +8,8 @@
 
 | 模块 / 层级 | Go 版本 | 支持范围 | 实测净增量 | 依赖规模 |
 | --- | :--- | :--- | :--- | :--- |
-| `fastcert`（根 SPI） | `go 1.25.0` | `DNSProvider`、`DNSPropagator`、`DNSProviderDescriptor`、`BuildDNSTarget`、`DNS01Value` | **`+0 KB`** | 零第三方 DNS 依赖 |
-| `dns/prop` | `go 1.25.0` | 引擎无关 TXT 传播探测（`authoritative_only`、`authoritative_and_recursive`、`delay_only`） | **`+845.5 KB`**（`+0.83 MiB`） | 13 个模块（[`miekg/dns`](https://github.com/miekg/dns)） |
+| `fastcert`（根 SPI） | `go 1.25.5` | `DNSProvider`、`DNSPropagator`、`DNSProviderDescriptor`、`BuildDNSTarget`、`DNS01Value` | **`+0 KB`** | 零第三方 DNS 依赖 |
+| `dns/prop` | `go 1.25.5` | 引擎无关 TXT 传播探测（`authoritative_only`、`authoritative_and_recursive`、`delay_only`） | **`+845.5 KB`**（`+0.83 MiB`） | 13 个模块（[`miekg/dns`](https://github.com/miekg/dns)） |
 | `dns/libdns` | `go 1.25.5` | **26 家轻量提供商**（`-tags all_dns` 或 `-tags dns_<name>`） | 单家：**`+0.5 KB ~ +711.2 KB`**<br>全部 26 家：**`+1.82 MiB`** | 20/26 为**零**三方运行包（合计 51 模块，[`libdns`](https://github.com/libdns)） |
 | `dns/libdns/<cloud>` | `go 1.25.5` / `1.26.0` | **6 个独立重型子模块**（`oraclecloud`、`linode`、`netlify`、`azure`、`route53`、`googleclouddns`） | 单家：**`+1.46 MiB ~ +8.46 MiB`** | 独立 `go.mod` 物理隔离 |
 | `dns/lego` | `go 1.26.0` | 默认仅适配器（零厂商 SDK）；**8 家精选**（`-tags lego_dns_curated`）+ **252 家扩展**（`-tags "lego_dnslight lego_dns_<name>"`） | 单驱动隔离：**`+0.84 MiB ~ +2.70 MiB`**<br>精选 8 家合计：**`+5.04 MiB`** | [`lego/v5`](https://github.com/go-acme/lego) 依赖图共 539 模块 |

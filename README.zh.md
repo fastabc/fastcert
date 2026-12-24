@@ -2,7 +2,8 @@
 
 [English](README.md) · 中文
 
-[![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](go.mod)
+[![Go Version](https://img.shields.io/badge/Go-1.25.5%2B-00ADD8?logo=go)](go.mod)
+[![Go Reference](https://pkg.go.dev/badge/github.com/fastabc/fastcert.svg)](https://pkg.go.dev/github.com/fastabc/fastcert)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根模块**零第三方依赖**（仅依赖 Go 标准库与 `github.com/fastabc/fastkit`），协议签发器、DNS 传播探测、DNS-01 提供商、数据库驱动及端到端测试均以独立子模块隔离，按需引入。
@@ -31,7 +32,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 
 ## 模块布局
 
-### 根模块（`github.com/fastabc/fastcert`，`go 1.25.0`，零第三方依赖）
+### 根模块（`github.com/fastabc/fastcert`，`go 1.25.5`，零第三方依赖）
 
 | 包路径 | 职责 |
 | --- | --- |
@@ -62,7 +63,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 | `store/sql/integration` | `store/sql` 的真实 SQLite 集成测试 |
 | `test/pebble` | 嵌入式 Pebble v2 + 内存权威 DNS 端到端一致性测试套件 |
 
-普通 HTTPS 服务建议使用[HTTPS 运行时指南](https/README.zh.md)，避免应用自行拼接 TLS、证书轮换、ACME 与关闭流程；根模块不依赖该可选模块。
+普通 HTTPS 服务建议使用[HTTPS 运行时指南](https/README.zh.md)，避免应用自行拼接 TLS、证书轮换、ACME 与关闭流程；根模块不依赖该可选模块。关于内部状态库（`FileStore` / `store/sql`）、静态加密与发布落盘布局的完整契约，见[存储与证书文件发布契约](docs/storage.zh.md)。
 
 ## 构建标签
 
@@ -301,7 +302,7 @@ make test-all          # 运行根模块与全部子模块测试
 make bench             # 运行基准测试并输出内存分配统计
 ```
 
-详见[源模块与 CLI 制品发布验收](docs/releasing.zh.md)，明确真实标签顺序与独立消费门禁。
+[版本变更](CHANGELOG.md)汇总候选版本的功能和升级注意事项。已有 `tlsstore.FileWatcher` 的默认轮询间隔从 5 秒改为 10 分钟，需要更短间隔的宿主可显式设置 `FileWatcherOptions.Interval`。[源模块与 CLI 制品发布验收](CHANGELOG.md#release-qualification)说明真实标签顺序与独立消费门禁。
 
 ## 许可证
 

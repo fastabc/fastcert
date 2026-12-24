@@ -27,12 +27,15 @@ for name in root https; do
     "$GO" mod init "example.test/fastcert-$name"
     if [[ "$name" == root ]]; then
         cp "$repo/scripts/testdata/root_consumer_test.go" .
-        "$GO" mod edit -go=1.25.0 "-require=github.com/fastabc/fastcert@$version"
+        module_dir="$repo"
     else
         cp "$repo/https/examples/server/main.go" "$repo/https/examples/server/main_test.go" "$repo/https/examples/server/proxy.json" .
-        "$GO" mod edit -go=1.26.0 "-require=github.com/fastabc/fastcert/https@$version"
+        module_dir="$repo/https"
     fi
-    "$GO" mod tidy
+    module="$(awk '$1 == "module" {print $2; exit}' "$module_dir/go.mod")"
+    minimum="$(awk '$1 == "go" {print $2; exit}' "$module_dir/go.mod")"
+    "$GO" mod edit "-go=$minimum" "-require=$module@$version"
+    "$GO" mod tidy "-go=$minimum"
     "$GO" mod verify
     python3 -c '
 import sys

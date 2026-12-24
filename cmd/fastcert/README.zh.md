@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 
 ### 下载预构建二进制（GitHub Releases）
 
-新增 CLI GitHub Release 使用真正的 `cmd/fastcert/vX.Y.Z` 标签；历史根标签 CLI 归档仍支持安装。根源码 tag 不触发二进制制品发布。详见[发布验收](../../docs/releasing.zh.md)。
+新增 CLI GitHub Release 使用真正的 `cmd/fastcert/vX.Y.Z` 标签；历史根标签 CLI 归档仍支持安装。根源码 tag 不触发二进制制品发布。详见[发布验收](../../CHANGELOG.md#release-qualification)。
 
 [GitHub Releases](https://github.com/fastabc/fastcert/releases) 提供 `linux`、`darwin`、`windows`（`amd64` / `arm64`）两种变体的预编译包与 `SHA256SUMS` 校验清单：
 - `fastcert_<version>_<os>_<arch>.tar.gz`（Windows 为 `.zip`）— 内置全部 32 家 `libdns` 提供商
@@ -187,7 +187,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 ## 输出布局与本地状态存储
 
-内部 ACME 账号、崩溃安全检查点、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带跨进程文件锁的 `FileStore`）。证书文件通过 `DeployHook` + `DeployReceipt` 校验后原子落盘；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。
+内部 ACME 账号、崩溃安全检查点、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带跨进程文件锁的 `FileStore`）。证书文件通过 `DeployHook` + `DeployReceipt` 校验后原子落盘；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。完整的 `FileStore`、`store/sql` 与发布器磁盘契约见 [docs/storage.zh.md](../../docs/storage.zh.md)。
 
 ### 三种输出布局（`--layout`）
 

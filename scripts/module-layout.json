@@ -1,7 +1,7 @@
 [
-  {"dir": ".", "go": "1.25.0", "kind": "source"},
+  {"dir": ".", "go": "1.25.5", "kind": "source"},
   {"dir": "issuer/xacme", "go": "1.26.0", "kind": "source"},
-  {"dir": "dns/prop", "go": "1.25.0", "kind": "source"},
+  {"dir": "dns/prop", "go": "1.25.5", "kind": "source"},
   {"dir": "dns/libdns", "go": "1.25.5", "kind": "source"},
   {"dir": "https", "go": "1.26.0", "kind": "source"},
   {"dir": "issuer/lego", "go": "1.26.0", "kind": "optional"},

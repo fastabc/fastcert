@@ -8,8 +8,8 @@ This document lists the DNS-01 providers and propagation helpers supported acros
 
 | Layer / Submodule | Go Directive | Built-in Scope | Typical Size Delta | Dependency Footprint |
 | --- | :--- | :--- | :--- | :--- |
-| `fastcert` (root SPI) | `go 1.25.0` | `DNSProvider`, `DNSPropagator`, `DNSProviderDescriptor`, `BuildDNSTarget`, `DNS01Value` | **`+0 KB`** | Zero third-party DNS deps |
-| `dns/prop` | `go 1.25.0` | Engine-agnostic TXT propagation checker (`authoritative_only`, `authoritative_and_recursive`, `delay_only`) | **`+845.5 KB`** (`+0.83 MiB`) | 13 modules ([`miekg/dns`](https://github.com/miekg/dns)) |
+| `fastcert` (root SPI) | `go 1.25.5` | `DNSProvider`, `DNSPropagator`, `DNSProviderDescriptor`, `BuildDNSTarget`, `DNS01Value` | **`+0 KB`** | Zero third-party DNS deps |
+| `dns/prop` | `go 1.25.5` | Engine-agnostic TXT propagation checker (`authoritative_only`, `authoritative_and_recursive`, `delay_only`) | **`+845.5 KB`** (`+0.83 MiB`) | 13 modules ([`miekg/dns`](https://github.com/miekg/dns)) |
 | `dns/libdns` | `go 1.25.5` | **26 lightweight providers** (`-tags all_dns` or `-tags dns_<name>`) | Single: **`+0.5 KB ~ +711.2 KB`**<br>All 26: **`+1.82 MiB`** | 20/26 have **0** third-party runtime pkgs (51 mods total, [`libdns`](https://github.com/libdns)) |
 | `dns/libdns/<cloud>` | `go 1.25.5` / `1.26.0` | **6 isolated heavy submodules** (`oraclecloud`, `linode`, `netlify`, `azure`, `route53`, `googleclouddns`) | **`+1.46 MiB ~ +8.46 MiB`** each | Physically isolated per `go.mod` |
 | `dns/lego` | `go 1.26.0` | Adapter-only by default (zero vendor SDKs); **8 curated** (`-tags lego_dns_curated`) + **252 extended** (`-tags "lego_dnslight lego_dns_<name>"`) | Single isolated: **`+0.84 MiB ~ +2.70 MiB`**<br>All 8 curated: **`+5.04 MiB`** | 539 modules in [`lego/v5`](https://github.com/go-acme/lego) graph |

@@ -2,7 +2,8 @@
 
 English · [中文](README.zh.md)
 
-[![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](go.mod)
+[![Go Version](https://img.shields.io/badge/Go-1.25.5%2B-00ADD8?logo=go)](go.mod)
+[![Go Reference](https://pkg.go.dev/badge/github.com/fastabc/fastcert.svg)](https://pkg.go.dev/github.com/fastabc/fastcert)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 FastCert is a modular ACME and TLS certificate lifecycle library for Go. Its root module has **zero third-party dependencies**—relying only on the Go standard library and `github.com/fastabc/fastkit`—while protocol issuers, DNS propagation checkers, DNS-01 providers, database drivers, and integration tests are isolated in opt-in submodules.
@@ -31,7 +32,7 @@ Use `tlsstore.OpenServingFileSource(ctx, opts)` to consume an existing certifica
 
 ## Module Layout
 
-### Root Module (`github.com/fastabc/fastcert`, `go 1.25.0`, zero third-party deps)
+### Root Module (`github.com/fastabc/fastcert`, `go 1.25.5`, zero third-party deps)
 
 | Package | Responsibility |
 | --- | --- |
@@ -62,7 +63,7 @@ Use `tlsstore.OpenServingFileSource(ctx, opts)` to consume an existing certifica
 | `store/sql/integration` | Real SQLite integration tests for `store/sql` |
 | `test/pebble` | Embedded Pebble v2 + in-memory authoritative DNS end-to-end conformance suite |
 
-For ordinary HTTPS services, use the [HTTPS runtime guide](https/README.md) instead of assembling transport, file polling, ACME and shutdown individually. The root module remains independent of this optional module.
+For ordinary HTTPS services, use the [HTTPS runtime guide](https/README.md) instead of assembling transport, file polling, ACME and shutdown individually. The root module remains independent of this optional module. For internal `Store` formats (`FileStore` / `store/sql`), at-rest encryption, and `Publisher` on-disk layouts, see the [Storage & Publishing Contract](docs/storage.md).
 
 ## Build Tags
 
@@ -298,7 +299,7 @@ make test-source-consumers  # Offline candidate source ZIPs, fresh consumers
 make bench             # Run benchmarks with allocation stats
 ```
 
-See [source and CLI release qualification](docs/releasing.md) for the real tag order and checks.
+See the [changelog and release qualification](CHANGELOG.md) for upgrade notes, tag order and checks. The default polling interval for existing `tlsstore.FileWatcher` users changes from 5 seconds to 10 minutes. Set `FileWatcherOptions.Interval` explicitly to retain a shorter interval.
 
 ## License
 

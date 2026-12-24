@@ -1,6 +1,6 @@
 module github.com/fastabc/fastcert/dns/prop
 
-go 1.25.0
+go 1.25.5
 
 require (
 	github.com/fastabc/fastcert v0.0.0
