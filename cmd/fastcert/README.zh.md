@@ -320,7 +320,7 @@ fastcert list --sealer-key-file /etc/fastcert/sealer.key
 | `--dns.zone` / `--dns.cname-target` | — | 显式指定 DNS Zone 或 `_acme-challenge` CNAME 委托目标 |
 | `--dns.propagation-mode` | `authoritative_only` | `authoritative_only`、`authoritative_and_recursive`、`delay_only` |
 | `--dns.resolvers` | 系统默认 | 自定义递归 DNS 解析器（`host` 或 `host:port`） |
-| `--dns.timeout` / `--dns.interval` / `--dns.delay` | `120s` / `2s` / `15s` | DNS-01 传播等待超时、轮询间隔与固定延时 |
+| `--dns.timeout` / `--dns.interval` / `--dns.delay` | `120s` / `2s` / `15s` | DNS-01 传播等待超时、轮询间隔与固定延时；仅非负整秒，`0s` 恢复服务默认值 |
 | `--http` / `--http.port` | `false` / `:80` | 独立 HTTP-01 监听（支持简写 `--http=:8080`） |
 | `--tls` / `--tls.port` | `false` / `:443` | 独立 TLS-ALPN-01 监听（支持简写 `--tls=:4433`） |
 | `--eab.kid` / `--eab.hmac` | — | ACME External Account Binding 凭据（如 ZeroSSL / GTS） |

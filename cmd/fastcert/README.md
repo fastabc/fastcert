@@ -320,7 +320,7 @@ See [dns/README.md](../../dns/README.md) for binary size benchmarks and library-
 | `--dns.zone` / `--dns.cname-target` | — | Explicit DNS zone or delegated `_acme-challenge` CNAME target |
 | `--dns.propagation-mode` | `authoritative_only` | `authoritative_only`, `authoritative_and_recursive`, `delay_only` |
 | `--dns.resolvers` | system | Custom recursive DNS resolvers (`host` or `host:port`) |
-| `--dns.timeout` / `--dns.interval` / `--dns.delay` | `120s` / `2s` / `15s` | DNS-01 propagation timing controls |
+| `--dns.timeout` / `--dns.interval` / `--dns.delay` | `120s` / `2s` / `15s` | DNS-01 propagation timing controls; nonnegative whole seconds, `0s` restores the server default |
 | `--http` / `--http.port` | `false` / `:80` | Standalone HTTP-01 server (shorthand `--http=:8080` supported) |
 | `--tls` / `--tls.port` | `false` / `:443` | Standalone TLS-ALPN-01 server (shorthand `--tls=:4433` supported) |
 | `--eab.kid` / `--eab.hmac` | — | ACME External Account Binding credentials (e.g., ZeroSSL / GTS) |
