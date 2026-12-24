@@ -149,6 +149,21 @@ func (s *authDNSServer) values(fqdn string) []string {
 	return slices.Clone(s.txt[strings.ToLower(dns.Fqdn(fqdn))])
 }
 
+// Count successful CA creations, not transport attempts: Pebble can return a
+// badNonce and the client can legitimately retry the identical newOrder.
+type creationObserver struct {
+	http.ResponseWriter
+	onCreated func()
+}
+
+func (w *creationObserver) WriteHeader(status int) {
+	if status == http.StatusCreated && w.onCreated != nil {
+		w.onCreated()
+		w.onCreated = nil
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
 func embedPebble(t *testing.T, httpPort, tlsPort int, dnsAddr string, observe func(*http.Request)) (dirURL string, dirRoots, issuedRoots *x509.CertPool) {
 	t.Helper()
 	t.Setenv("PEBBLE_VA_NOSLEEP", "1")
@@ -164,7 +179,7 @@ func embedPebble(t *testing.T, httpPort, tlsPort int, dnsAddr string, observe fu
 	handler := wfe.Handler()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if observe != nil {
-			observe(r)
+			w = &creationObserver{ResponseWriter: w, onCreated: func() { observe(r) }}
 		}
 		handler.ServeHTTP(w, r)
 	}))

@@ -34,7 +34,7 @@ require (
 )
 
 require (
-	github.com/fastabc/fastkit v0.1.0-alpha.1 // indirect
+	github.com/fastabc/fastkit v0.1.0-alpha.2 // indirect
 	github.com/miekg/dns v1.1.64 // indirect
 	github.com/mittwald/go-powerdns v0.6.6 // indirect
 	golang.org/x/mod v0.38.0 // indirect

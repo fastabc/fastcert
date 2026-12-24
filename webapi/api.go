@@ -38,11 +38,12 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /certificates/{id}", a.getCertificate)
 	mux.HandleFunc("PUT /certificates/{id}", a.updateCertificate)
 	mux.HandleFunc("DELETE /certificates/{id}", a.deleteCertificate)
-	mux.HandleFunc("POST /certificates/{id}/issue", a.issueCertificate)
+	mux.HandleFunc("POST /certificates/{id}/issue", a.startRun)
 	mux.HandleFunc("POST /certificates/{id}/cancel", a.cancelRun)
 	mux.HandleFunc("POST /certificates/{id}/reset", a.resetCertificate)
 	mux.HandleFunc("GET /certificates/{id}/bundle", a.getBundle)
 	mux.HandleFunc("POST /certificates/{id}/export-key", a.exportKey)
+	mux.HandleFunc("GET /certificates/{id}/runs/{runId}", a.getRun)
 	mux.HandleFunc("GET /certificates/{id}/runs", a.listRuns)
 	mux.HandleFunc("GET /certificates/{id}/runs/{runId}/events", a.streamEvents)
 

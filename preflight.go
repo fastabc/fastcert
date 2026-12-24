@@ -135,6 +135,22 @@ func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]Prefl
 	return items, nil
 }
 
+// SupportedChallenges lists challenge mechanisms wired into this manager.
+// It does not claim the public ingress or a particular DNS zone is reachable.
+func (m *Manager) SupportedChallenges() []string {
+	types := []string{ChallengeHTTP01}
+	m.mu.RLock()
+	hasDNS := len(m.dnsFactories) > 0
+	m.mu.RUnlock()
+	if hasDNS {
+		types = append(types, ChallengeDNS01)
+	}
+	if m.tlsALPNEnabled {
+		types = append(types, ChallengeTLSALPN01)
+	}
+	return types
+}
+
 func containsWildcard(domains []string) bool {
 	for _, d := range domains {
 		if strings.HasPrefix(d, "*.") {

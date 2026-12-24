@@ -6,13 +6,9 @@ VERSION ?= dev
 SUBMODULES := $(patsubst %/go.mod,%,$(wildcard */go.mod */*/go.mod */*/*/go.mod))
 
 check-zero-deps:
-	@mods="$$(GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go list -m all)"; \
-	echo "$$mods"; \
-	count="$$(echo "$$mods" | wc -l | tr -d ' ')"; \
-	if [ "$$count" -ne 2 ]; then \
-		echo "ERROR: root module must have zero third-party deps (expected 2 lines, got $$count)"; \
-		exit 1; \
-	fi
+	@set -eu; mods="$$(GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go list -m -f '{{.Path}}' all)"; \
+	expected="$$(printf '%s\n' github.com/fastabc/fastcert github.com/fastabc/fastkit)"; \
+	if [ "$$mods" != "$$expected" ]; then printf 'unexpected core dependencies:\n%s\n' "$$mods" >&2; exit 1; fi
 
 vet-all:
 	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go vet ./...
@@ -33,14 +29,16 @@ test-submodules:
 	@if [ -f dns/libdns/go.mod ]; then \
 		echo "=== test dns/libdns -tags all_dns ==="; \
 		(cd dns/libdns && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 -tags all_dns ./...) || exit 1; \
-		if GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C dns/libdns list -m all | grep -E 'aws-sdk-go-v2|google\.golang\.org/api'; then \
+		mods="$$(GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C dns/libdns list -m all)" || exit 1; \
+		if printf '%s\n' "$$mods" | grep -E 'aws-sdk-go-v2|google\.golang\.org/api'; then \
 			echo "ERROR: heavy cloud SDK leaked into dns/libdns"; \
 			exit 1; \
 		fi; \
 	fi
 	@if [ -f dns/lego/go.mod ]; then \
 		echo "=== verify dns/lego default build has zero vendor SDKs ==="; \
-		if GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C dns/lego list -deps . | grep -E 'alibabacloud-go|bce-sdk-go|softlayer-go|tencentcloud-sdk-go|govultr'; then \
+		mods="$$(GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C dns/lego list -deps .)" || exit 1; \
+		if printf '%s\n' "$$mods" | grep -E 'alibabacloud-go|bce-sdk-go|softlayer-go|tencentcloud-sdk-go|govultr'; then \
 			echo "ERROR: vendor SDK leaked into default dns/lego build"; \
 			exit 1; \
 		fi; \

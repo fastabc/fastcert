@@ -63,22 +63,30 @@ func (a *api) getSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, s)
+	_ = httpx.WriteJSON(w, http.StatusOK, publicSettings(s, a.cfg.Manager.SupportedChallenges()))
 }
 
 func (a *api) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "settings.write", false) {
 		return
 	}
-	var s fastcert.Settings
+	var s settingsInput
 	if err := httpx.DecodeJSON(w, r, maxRequestBytes, &s); err != nil {
 		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
-	saved, err := a.cfg.Manager.UpdateSettings(r.Context(), s)
+	eab, err := s.DefaultEAB.replacement()
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, saved)
+	if !a.allowEAB(w, r, "", "settings.eab.write", s.DefaultEAB) {
+		return
+	}
+	saved, err := a.cfg.Manager.UpdateSettingsWithEAB(r.Context(), s.model(), eab)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, publicSettings(saved, a.cfg.Manager.SupportedChallenges()))
 }

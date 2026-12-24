@@ -41,9 +41,17 @@ func TestWebAPILifecycleAndStepUp(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/certificates/api-cert/issue", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("issue expected 200, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("issue expected 202, got %d: %s", rec.Code, rec.Body.String())
 	}
+
+	var accepted struct {
+		ID string `json:"operation_id"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&accepted); err != nil || accepted.ID == "" {
+		t.Fatalf("operation id missing: %v", err)
+	}
+	waitRun(t, mgr, accepted.ID, fastcert.StateAdopted)
 
 	// Bundle must never expose private key.
 	req = httptest.NewRequest(http.MethodGet, "/certificates/api-cert/bundle", nil)
@@ -100,7 +108,7 @@ func TestWebAPILifecycleAndStepUp(t *testing.T) {
 		if n > 0 {
 			buf.Write(tmp[:n])
 		}
-		if rerr != nil {
+		if rerr != nil && !strings.Contains(buf.String(), "event: adopted") {
 			t.Fatalf("SSE read ended before adopted event (%v): %q", rerr, buf.String())
 		}
 	}
@@ -126,14 +134,43 @@ func TestPrivateKeyRequiresStepUp(t *testing.T) {
 		path   string
 		status int
 	}{
-		{"/certificates/issued/issue", http.StatusOK},
+		{"/certificates/issued/issue", http.StatusAccepted},
 		{"/certificates/issued/export-key", http.StatusForbidden},
-		{"/certificates/failed/issue", http.StatusConflict},
+		{"/certificates/failed/issue", http.StatusAccepted},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, nil))
+		if tc.status == http.StatusAccepted {
+			var a struct {
+				ID string `json:"operation_id"`
+			}
+			if err := json.NewDecoder(bytes.NewReader(rec.Body.Bytes())).Decode(&a); err != nil {
+				t.Fatal(err)
+			}
+			state := fastcert.StateAdopted
+			if strings.HasPrefix(tc.path, "/certificates/failed/") {
+				state = fastcert.StateDeployFailed
+			}
+			waitRun(t, m, a.ID, state)
+		}
 		if rec.Code != tc.status || strings.Contains(rec.Body.String(), "PRIVATE KEY") || strings.Contains(rec.Body.String(), `"key_pem"`) {
 			t.Errorf("%s: expected %d without private keys, got %d", tc.path, tc.status, rec.Code)
 		}
 	}
+}
+
+func waitRun(t *testing.T, m *fastcert.Manager, id, state string) {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		op, err := m.GetRun(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if op.State == state {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("operation did not reach %s", state)
 }

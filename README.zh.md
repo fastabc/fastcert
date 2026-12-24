@@ -7,6 +7,8 @@
 
 FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根模块**零第三方依赖**（仅依赖 Go 标准库与 `github.com/fastabc/fastkit`），协议签发器、DNS 传播探测、DNS-01 提供商、数据库驱动及端到端测试均以独立子模块隔离，按需引入。
 
+管理 API 的 `POST /certificates/{id}/issue` 返回 **202** 与持久化的 `operation_id`；通过 `GET /certificates/{id}/runs/{runId}` 或其 `/events` 流确认结果，断流不表示成功。`Manager.Issue` 仍为同步接口。设置的 `default_eab` 与证书的 `eab` 在读取时只暴露 `kid`、`configured`。写入时省略即保留，传 `{"action":"replace","kid":"…","hmac_key":"…"}` 替换，传 `{"action":"clear"}` 清空。 替换与清空分别还需 `settings.eab.write` 或 `certificates.eab.write`；若注入审计钩子，则审计受理成功才写入。
+
 ## 核心特性
 
 - **崩溃安全的事务状态机**：向 CA 下单前持久化 `Order.Ordering` 检查点，避免崩溃后盲目重复下单（`order_unconfirmed`）；部署失败保留候选证书以便原地重试；仅在收到严格匹配的 `DeployReceipt` 后原子采纳。

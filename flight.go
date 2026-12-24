@@ -373,7 +373,7 @@ func (run *flight) finishFailure(ctx context.Context, state, code string, err er
 	run.op.UpdatedAt = now
 
 	persistCtx := context.WithoutCancel(ctx)
-	_ = run.manager.store.WithTx(persistCtx, func(tx Tx) error {
+	persistErr := run.manager.store.WithTx(persistCtx, func(tx Tx) error {
 		if ferr := tx.Fence(persistCtx, "cert:"+run.cert.ID); ferr != nil {
 			return ferr
 		}
@@ -398,6 +398,9 @@ func (run *flight) finishFailure(ctx context.Context, state, code string, err er
 		latest.UpdatedAt = now
 		return putJSON(persistCtx, tx, CollCerts, run.cert.ID, latest)
 	})
+	if persistErr != nil {
+		return errors.Join(err, fmt.Errorf("record terminal operation: %w", persistErr))
+	}
 	run.publish(state, run.op.ErrorDetail)
 	if err != nil {
 		return err

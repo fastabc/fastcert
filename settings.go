@@ -78,6 +78,12 @@ func (m *Manager) GetSettings(ctx context.Context) (Settings, error) {
 
 // UpdateSettings validates and persists platform-wide settings.
 func (m *Manager) UpdateSettings(ctx context.Context, s Settings) (Settings, error) {
+	return m.UpdateSettingsWithEAB(ctx, s, &s.DefaultEAB)
+}
+
+// UpdateSettingsWithEAB changes defaults and the optional EAB replacement atomically.
+// A nil replacement retains credentials; a pointer to an empty value clears them.
+func (m *Manager) UpdateSettingsWithEAB(ctx context.Context, s Settings, eab *EABConfig) (Settings, error) {
 	if s.NetworkStack != "" {
 		norm, ok := NormalizeNetworkStack(string(s.NetworkStack))
 		if !ok {
@@ -92,7 +98,21 @@ func (m *Manager) UpdateSettings(ctx context.Context, s Settings) (Settings, err
 		}
 		s.PropagationMode = norm
 	}
-	if err := putJSON(ctx, m.store, CollSettings, settingsRecordID, s); err != nil {
+	if err := m.store.WithTx(ctx, func(tx Tx) error {
+		if err := tx.Fence(ctx, "settings:"+settingsRecordID); err != nil {
+			return err
+		}
+		if eab == nil {
+			var old Settings
+			if err := getJSON(ctx, tx, CollSettings, settingsRecordID, &old); err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			s.DefaultEAB = old.DefaultEAB
+		} else {
+			s.DefaultEAB = *eab
+		}
+		return putJSON(ctx, tx, CollSettings, settingsRecordID, s)
+	}); err != nil {
 		return Settings{}, err
 	}
 	return m.GetSettings(ctx)

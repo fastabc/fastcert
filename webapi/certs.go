@@ -1,7 +1,9 @@
 package webapi
 
 import (
+	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/fastabc/fastcert"
@@ -17,24 +19,36 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, list)
+	views := make([]certificateView, 0, len(list))
+	for _, rec := range list {
+		views = append(views, publicCertificateRecord(rec))
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, views)
 }
 
 func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "certificates.write", false) {
 		return
 	}
-	var rec fastcert.CertificateRecord
+	var rec certificateInput
 	if err := httpx.DecodeJSON(w, r, maxRequestBytes, &rec); err != nil {
 		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
-	saved, err := a.cfg.Manager.Configure(r.Context(), rec)
+	eab, err := rec.EAB.replacement()
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusCreated, saved)
+	if !a.allowEAB(w, r, rec.ID, "certificates.eab.write", rec.EAB) {
+		return
+	}
+	saved, err := a.cfg.Manager.ConfigureWithEAB(r.Context(), rec.model(), eab)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	_ = httpx.WriteJSON(w, http.StatusCreated, publicCertificateRecord(saved))
 }
 
 func (a *api) getCertificate(w http.ResponseWriter, r *http.Request) {
@@ -46,25 +60,33 @@ func (a *api) getCertificate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, rec)
+	_ = httpx.WriteJSON(w, http.StatusOK, publicCertificateRecord(rec))
 }
 
 func (a *api) updateCertificate(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "certificates.write", false) {
 		return
 	}
-	var rec fastcert.CertificateRecord
+	var rec certificateInput
 	if err := httpx.DecodeJSON(w, r, maxRequestBytes, &rec); err != nil {
 		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
 	rec.ID = r.PathValue("id")
-	saved, err := a.cfg.Manager.Configure(r.Context(), rec)
+	eab, err := rec.EAB.replacement()
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, saved)
+	if !a.allowEAB(w, r, rec.ID, "certificates.eab.write", rec.EAB) {
+		return
+	}
+	saved, err := a.cfg.Manager.ConfigureWithEAB(r.Context(), rec.model(), eab)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, publicCertificateRecord(saved))
 }
 
 func (a *api) deleteCertificate(w http.ResponseWriter, r *http.Request) {
@@ -78,28 +100,39 @@ func (a *api) deleteCertificate(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *api) issueCertificate(w http.ResponseWriter, r *http.Request) {
+// startRun acknowledges only after IssueAsync has committed the operation. Closing
+// the HTTP request doesn't cancel issuance; the manager owns cancellation and shutdown.
+func (a *api) startRun(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "certificates.issue", false) {
 		return
 	}
 	var opts fastcert.IssueOptions
 	if err := httpx.DecodeOptionalJSON(w, r, maxRequestBytes, &opts); err != nil {
-		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		_ = httpx.WriteJSON(w, 400, map[string]string{"error": "invalid request body"})
 		return
 	}
 	if opts.Trigger == "" {
 		opts.Trigger = "api"
 	}
-	op, err := a.cfg.Manager.Issue(r.Context(), r.PathValue("id"), opts)
+	certID := r.PathValue("id")
+	id, err := a.cfg.Manager.IssueAsync(r.Context(), certID, opts)
 	if err != nil {
-		if op.OperationID != "" {
-			_ = httpx.WriteJSON(w, http.StatusConflict, op)
-			return
+		if errors.Is(err, fastcert.ErrConflict) || errors.Is(err, fastcert.ErrOrderUnconfirmed) {
+			// A second manager or an already-running local flight may hold the fence.
+			// Only report an operation that is confirmed in this certificate's ledger.
+			if record, e := a.cfg.Manager.Get(r.Context(), certID); e == nil && record.LastRunID != "" {
+				if op, e := a.cfg.Manager.GetRun(r.Context(), record.LastRunID); e == nil && op.CertID == certID && (!terminal(op.State) || op.State == fastcert.StateUnknown) {
+					w.Header().Set("Location", "./runs/"+url.PathEscape(op.OperationID))
+					_ = httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": fastcert.FailureDetail(err), "operation_id": op.OperationID, "state": op.State})
+					return
+				}
+			}
 		}
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, op)
+	w.Header().Set("Location", "./runs/"+url.PathEscape(id))
+	_ = httpx.WriteJSON(w, http.StatusAccepted, map[string]string{"operation_id": id})
 }
 
 func (a *api) cancelRun(w http.ResponseWriter, r *http.Request) {

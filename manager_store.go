@@ -16,6 +16,12 @@ import (
 
 // Configure validates and creates or updates a managed certificate specification.
 func (m *Manager) Configure(ctx context.Context, in CertificateRecord) (CertificateRecord, error) {
+	return m.ConfigureWithEAB(ctx, in, &in.EAB)
+}
+
+// ConfigureWithEAB stores the spec, preserving the existing EAB credentials when eab is nil.
+// A non-nil empty value explicitly removes them.
+func (m *Manager) ConfigureWithEAB(ctx context.Context, in CertificateRecord, eab *EABConfig) (CertificateRecord, error) {
 	if !isSafeID(in.ID) {
 		return CertificateRecord{}, fmt.Errorf("%w: invalid certificate id %q", ErrValidation, in.ID)
 	}
@@ -68,6 +74,10 @@ func (m *Manager) Configure(ctx context.Context, in CertificateRecord) (Certific
 		existsErr := getJSON(ctx, tx, CollCerts, in.ID, &prev)
 		if existsErr != nil && !errors.Is(existsErr, ErrNotFound) {
 			return existsErr
+		}
+		in.EAB = prev.EAB
+		if eab != nil {
+			in.EAB = *eab
 		}
 		if existsErr == nil {
 			in.CurrentGeneration = prev.CurrentGeneration

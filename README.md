@@ -7,6 +7,8 @@ English · [中文](README.zh.md)
 
 FastCert is a modular ACME and TLS certificate lifecycle library for Go. Its root module has **zero third-party dependencies**—relying only on the Go standard library and `github.com/fastabc/fastkit`—while protocol issuers, DNS propagation checkers, DNS-01 providers, database drivers, and integration tests are isolated in opt-in submodules.
 
+The management HTTP API returns **202** and a durable `operation_id` from `POST /certificates/{id}/issue`. Read the outcome at `GET /certificates/{id}/runs/{runId}` or subscribe to its `/events` stream; disconnecting is not success. `Manager.Issue` remains synchronous. Settings (`default_eab`) and certificates (`eab`) expose only `kid` and `configured`. Omit the field to retain it, send `{"action":"replace","kid":"…","hmac_key":"…"}` to rotate, or `{"action":"clear"}` to remove it. Replacing or clearing additionally requires `settings.eab.write` or `certificates.eab.write`; a configured audit hook must accept the change request.
+
 ## Features
 
 - **Crash-safe transactional state machine**: persists `Order.Ordering` checkpoints before calling the CA, prevents blind re-ordering (`order_unconfirmed`), keeps candidate certificates for deploy retries, and requires exact `DeployReceipt` verification before adoption.
