@@ -125,6 +125,16 @@ type DNSStatefulProvider interface {
 	StatefulOnly() bool
 }
 
+// DNSCleanupProvider explicitly declares recoverable record semantics.
+// PrepareTarget resolves the actual zone and record identity before Present,
+// without mutating the DNS service. ExactCleanup promises deletion by exact
+// name and value is safe and idempotent with a freshly constructed provider.
+// Providers without this capability require manual cleanup on interruption.
+type DNSCleanupProvider interface {
+	PrepareTarget(DNSTarget) (DNSTarget, error)
+	ExactCleanup() bool
+}
+
 // DNSPropagationProvider supplies provider-specific propagation timeout and polling defaults.
 type DNSPropagationProvider interface {
 	PropagationWindow() (timeout, interval time.Duration)
@@ -140,12 +150,16 @@ type DNSProviderFactory func(creds map[string]string) (DNSProvider, error)
 
 // DNSCredentialField describes a single secret or config input for a DNS provider.
 type DNSCredentialField struct {
-	Key         string `json:"key"`
-	Label       string `json:"label"`
-	Secret      bool   `json:"secret"`
-	Required    bool   `json:"required"`
-	EnvFallback string `json:"env_fallback,omitempty"`
-	Placeholder string `json:"placeholder,omitempty"`
+	Key         string   `json:"key"`
+	Aliases     []string `json:"aliases,omitempty"`
+	Type        string   `json:"type,omitempty"`
+	Default     string   `json:"default,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Label       string   `json:"label"`
+	Secret      bool     `json:"secret"`
+	Required    bool     `json:"required"`
+	EnvFallback string   `json:"env_fallback,omitempty"`
+	Placeholder string   `json:"placeholder,omitempty"`
 }
 
 // DNSProviderDescriptor carries metadata for dynamic UI forms and validation.
@@ -155,6 +169,8 @@ type DNSProviderDescriptor struct {
 	Aliases     []string             `json:"aliases,omitempty"`
 	Fields      []DNSCredentialField `json:"fields,omitempty"`
 	Stateful    bool                 `json:"stateful,omitempty"`
+	SchemaKnown bool                 `json:"schema_known"`
+	Available   bool                 `json:"available"`
 }
 
 // DNSPropagator waits for DNS-01 TXT records to propagate before CA validation.

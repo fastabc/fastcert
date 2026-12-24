@@ -12,6 +12,7 @@ PLATFORMS="${PLATFORMS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 window
 VARIANTS="${VARIANTS:-full lite}"
 GOPROXY_VAL="${GOPROXY:-direct}"
 GOPRIVATE_VAL="${GOPRIVATE:-github.com/fastabc/*}"
+GO="${GO:-go}"
 
 rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
@@ -66,7 +67,7 @@ for variant in $VARIANTS; do
       GOWORK=off \
       GOPROXY="$GOPROXY_VAL" \
       GOPRIVATE="$GOPRIVATE_VAL" \
-      go build \
+      "$GO" build \
         -trimpath \
         "${build_tags[@]}" \
         -ldflags="-s -w -X main.version=${CLEAN_VERSION}" \

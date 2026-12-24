@@ -110,7 +110,7 @@ func (f *kvMapFlag) Set(v string) error {
 	k, val, ok := strings.Cut(v, "=")
 	k = strings.TrimSpace(k)
 	if !ok || k == "" {
-		return fmt.Errorf("expected key=value, got %q", v)
+		return errors.New("expected key=value")
 	}
 	if f.values == nil {
 		f.values = make(map[string]string)
@@ -386,7 +386,11 @@ func loadCLIConfig(ctx context.Context, spec *flagSpec, descs []fastcert.DNSProv
 		providers = append(providers, cliflag.New(cliMap))
 	}
 
-	secretPaths := append([]string{"eab.hmac_key"}, idx.secretPaths...)
+	for i, provider := range providers {
+		providers[i] = dnsCredentialSource{Provider: provider, idx: idx}
+	}
+
+	secretPaths := append([]string{"eab.hmac_key", "server", "dns_creds.*.*"}, idx.secretPaths...)
 	opts := []fastconf.Option{
 		fastconf.WithFS(emptyFS{}),
 		fastconf.WithProvenance(fastconf.ProvenanceFull),
@@ -401,7 +405,8 @@ func loadCLIConfig(ctx context.Context, spec *flagSpec, descs []fastcert.DNSProv
 
 	state, err := fastconf.Load[CLIConfig](ctx, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("load configuration: %w", err)
+		// Decoder errors can quote a raw configuration value, including credentials.
+		return nil, errors.New("invalid configuration: check file syntax, value types and interpolation references")
 	}
 	cfg := *state.Value()
 	if strings.TrimSpace(cfg.Out) == "" {

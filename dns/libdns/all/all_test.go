@@ -1,6 +1,9 @@
 package all_test
 
 import (
+	"errors"
+	"github.com/fastabc/fastcert"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -9,7 +12,9 @@ import (
 )
 
 func TestRegisterAllLightweightProviders(t *testing.T) {
-	all.Register()
+	if err := all.Register(); err != nil {
+		t.Fatal(err)
+	}
 
 	names := clibdns.ProviderNames()
 	wantAll := []string{
@@ -23,9 +28,8 @@ func TestRegisterAllLightweightProviders(t *testing.T) {
 		if !slices.Contains(names, want) {
 			t.Fatalf("missing provider %q after all.Register(); got %v", want, names)
 		}
-		prov, err := clibdns.New(want, map[string]string{})
-		if err != nil || prov == nil {
-			t.Fatalf("clibdns.New(%q) failed: prov=%v err=%v", want, prov, err)
+		if err := checkProvider(want); err != nil {
+			t.Fatal(err)
 		}
 	}
 	for _, desc := range clibdns.Descriptors() {
@@ -35,4 +39,59 @@ func TestRegisterAllLightweightProviders(t *testing.T) {
 			}
 		}
 	}
+}
+
+// checkProvider instantiates drivers with synthetic, never-used credentials,
+// and confirms alias/required field behavior without network operations.
+func checkProvider(name string) error {
+	var desc fastcert.DNSProviderDescriptor
+	for _, d := range clibdns.Descriptors() {
+		if d.Name == name {
+			desc = d
+			break
+		}
+	}
+	fields := map[string]string{}
+	aliased := map[string]string{}
+	for _, f := range desc.Fields {
+		if !f.Required {
+			continue
+		}
+		v := "fixture"
+		switch f.Type {
+		case "integer":
+			v = "1"
+		case "boolean":
+			v = "true"
+		case "duration":
+			v = "1s"
+		}
+		fields[f.Key] = v
+		key := f.Key
+		if len(f.Aliases) > 0 {
+			key = f.Aliases[0]
+		}
+		aliased[key] = v
+	}
+	p, err := clibdns.New(name, fields)
+	if err != nil {
+		return err
+	}
+	if len(fields) > 0 {
+		if _, err = clibdns.New(name, nil); !errors.Is(err, fastcert.ErrValidation) {
+			return errors.New("missing required credentials did not fail: " + name)
+		}
+	}
+	alias := name
+	if len(desc.Aliases) > 0 {
+		alias = desc.Aliases[0]
+	}
+	q, err := clibdns.New(alias, aliased)
+	if err != nil {
+		return err
+	}
+	if reflect.TypeOf(p) != reflect.TypeOf(q) {
+		return errors.New("factory mismatch: " + name)
+	}
+	return nil
 }

@@ -1,20 +1,16 @@
 package https
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/fsx"
-	"github.com/fastabc/fastkit/iox"
 )
 
 // readProtectedFile pins the operator-managed parent directory before opening
@@ -22,57 +18,13 @@ import (
 // nonregular files without blocking on a FIFO. Bound contents independently of
 // the stat size in case a trusted publisher changes the file during a read.
 func readProtectedFile(path string, limit int64, secret bool) ([]byte, error) {
-	bad := errors.New("https: file must be absolute, regular, bounded and operator-managed")
-	if !filepath.IsAbs(path) || path != filepath.Clean(path) {
-		return nil, bad
+	policy := fsx.ReadPolicy{MaxBytes: limit, Permissions: fsx.OperatorManaged, RequireNonEmpty: true}
+	if secret {
+		policy.Permissions = fsx.OwnerOnly
 	}
-	parent := filepath.Dir(path)
-	info, err := os.Lstat(parent)
-	if err != nil || !info.IsDir() || !safePublicMode(info.Mode()) {
-		return nil, bad
-	}
-	roots, err := fsx.NewRoots([]string{parent})
+	raw, err := fsx.ReadProtectedFile(path, policy)
 	if err != nil {
-		return nil, bad
-	}
-	root, err := roots.OpenRoot(parent)
-	if err != nil {
-		return nil, bad
-	}
-	defer root.Close()
-	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(opened, info) || !safePublicMode(opened.Mode()) {
-		return nil, bad
-	}
-	name := filepath.Base(path)
-	check := func(i os.FileInfo) bool {
-		if !i.Mode().IsRegular() {
-			return false
-		}
-		if secret {
-			return privateFileMode(i.Mode())
-		}
-		return safePublicMode(i.Mode())
-	}
-	before, err := root.Lstat(name)
-	if err != nil || !check(before) {
-		return nil, bad
-	}
-	f, err := root.OpenFile(name, os.O_RDONLY|readNonblock, 0)
-	if err != nil {
-		return nil, bad
-	}
-	defer f.Close()
-	actual, err := f.Stat()
-	if err != nil || !os.SameFile(before, actual) || !check(actual) || actual.Size() <= 0 || actual.Size() > limit {
-		return nil, bad
-	}
-	raw, err := iox.ReadAllMax(f, limit)
-	if err != nil || len(raw) == 0 {
-		if secret {
-			clear(raw)
-		}
-		return nil, bad
+		return nil, errors.New("https: file must be absolute, regular, bounded and operator-managed")
 	}
 	return raw, nil
 }
@@ -84,35 +36,17 @@ func readPrivateSecret(path string) ([]byte, error) { return readProtectedFile(p
 func loadTrustRoots(path string) (*x509.CertPool, error) {
 	if path == "" {
 		return nil, nil
-	} // system roots
+	}
 	bad := errors.New("https: ca_file must contain trusted CA certificates")
-	raw, err := readProtectedFile(path, 1<<20, false)
+	raw, err := readProtectedFile(path, tlsstore.MaxCertificatePEMBytes, false)
 	if err != nil {
 		return nil, bad
 	}
-	pool := x509.NewCertPool()
-	n := 0
-	for rest := bytes.TrimSpace(raw); len(rest) > 0; {
-		if !bytes.HasPrefix(rest, []byte("-----BEGIN CERTIFICATE-----")) {
-			return nil, bad
-		}
-		b, tail := pem.Decode(rest)
-		// pem.Decode skips malformed leading blocks: reject incomplete bundles.
-		if b == nil || bytes.Count(rest[:len(rest)-len(tail)], []byte("-----BEGIN ")) != 1 || b.Type != "CERTIFICATE" || len(b.Headers) != 0 {
-			return nil, bad
-		}
-		c, err := x509.ParseCertificate(b.Bytes)
-		if err != nil || !c.IsCA {
-			return nil, bad
-		}
-		pool.AddCert(c)
-		n++
-		rest = bytes.TrimSpace(tail)
-	}
-	if n == 0 {
+	roots, err := tlsstore.ParseTrustRoots(raw)
+	if err != nil {
 		return nil, bad
 	}
-	return pool, nil
+	return roots, nil
 }
 
 // FileCertificate maps a single PEM generation to an explicit set of names.
@@ -204,7 +138,7 @@ func (s *servingFiles) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certific
 }
 
 func makeFiles(c Config, origins Origins) (*servingFiles, error) {
-	interval := 5 * time.Second
+	interval := tlsstore.DefaultServingFileReloadInterval
 	if c.ReloadInterval != "" {
 		d, err := time.ParseDuration(c.ReloadInterval)
 		if err != nil || d < 100*time.Millisecond || d > time.Hour {
@@ -236,7 +170,7 @@ func makeFiles(c Config, origins Origins) (*servingFiles, error) {
 		}
 		// Exactly one watcher and one verified atomic snapshot per mapping,
 		// including a shared SAN pair spanning several names.
-		pair, err := tlsstore.NewServingFileSource(tlsstore.ServingFileOptions{CertPath: g.CertFile, KeyPath: g.KeyFile, RootDir: g.RootDir, ServerNames: g.Hosts, TrustRoots: roots, Interval: interval,
+		pair, err := tlsstore.NewServingFileSource(tlsstore.ServingFileOptions{CertPath: g.CertFile, KeyPath: g.KeyFile, RootDir: g.RootDir, ServerNames: g.Hosts, TrustRoots: roots, Interval: interval, DisableReload: c.DisableReload,
 			OnError: func(error) {
 				slog.Warn("HTTPS TLS file reload rejected; retaining previously verified certificate until expiry", "hosts", g.Hosts)
 			},

@@ -12,6 +12,10 @@ import (
 var (
 	ErrNotFound             = errors.New("fastcert: not found")
 	ErrConflict             = errors.New("fastcert: conflict")
+	ErrPreconditionFailed   = errors.New("fastcert: configuration version mismatch")
+	ErrCandidateNeedsReview = errors.New("fastcert: previous candidate requires explicit reset before new issuance")
+	ErrRenewalNotDue        = errors.New("fastcert: renewal is not due")
+	ErrManagerClosed        = errors.New("fastcert: manager is closed")
 	ErrValidation           = errors.New("fastcert: validation failed")
 	ErrUnauthorized         = errors.New("fastcert: unauthorized")
 	ErrForbidden            = errors.New("fastcert: forbidden")
@@ -170,6 +174,9 @@ type DeployConfig struct {
 // CertificateRecord stores a managed certificate specification and adopted status.
 type CertificateRecord struct {
 	ID                 string       `json:"id"`
+	ConfigVersion      string       `json:"config_version,omitempty"`   // opaque config version, independent of run state
+	IssuanceVersion    string       `json:"issuance_version,omitempty"` // changes only with certificate issuance inputs
+	AdoptedSpec        string       `json:"adopted_spec,omitempty"`     // nonsecret identity of adopted signing configuration
 	Name               string       `json:"name,omitempty"`
 	Domains            []string     `json:"domains,omitempty"`
 	IPs                []string     `json:"ips,omitempty"`
@@ -258,42 +265,54 @@ type OrderCheckpoint struct {
 
 // PendingDNSRecord tracks a presented DNS-01 TXT record for crash recovery cleanup.
 type PendingDNSRecord struct {
-	Provider      string            `json:"provider"`
-	CredentialID  string            `json:"credential_id,omitempty"`
-	Identifier    string            `json:"identifier"`
-	FQDN          string            `json:"fqdn"`
-	EffectiveFQDN string            `json:"effective_fqdn"`
-	Value         string            `json:"value"`
-	Zone          string            `json:"zone,omitempty"`
-	StatefulOnly  bool              `json:"stateful_only,omitempty"`
-	CleanupStatus string            `json:"cleanup_status,omitempty"`
-	Metadata      map[string]string `json:"metadata,omitempty"`
+	Provider           string            `json:"provider"`
+	CredentialID       string            `json:"credential_id,omitempty"`
+	Identifier         string            `json:"identifier"`
+	FQDN               string            `json:"fqdn"`
+	EffectiveFQDN      string            `json:"effective_fqdn"`
+	Value              string            `json:"value"`
+	Zone               string            `json:"zone,omitempty"`
+	StatefulOnly       bool              `json:"stateful_only,omitempty"`
+	CleanupStatus      string            `json:"cleanup_status,omitempty"`
+	Metadata           map[string]string `json:"metadata,omitempty"`
+	Domain             string            `json:"domain,omitempty"`
+	CredentialVersion  string            `json:"credential_version,omitempty"`
+	CredentialRevision uint64            `json:"credential_revision,omitempty"`
+	CleanupMode        string            `json:"cleanup_mode,omitempty"`
+	CleanupAttempts    int               `json:"cleanup_attempts,omitempty"`
+	CleanupNextAt      time.Time         `json:"cleanup_next_at,omitempty"`
+	CleanupClaim       string            `json:"cleanup_claim,omitempty"`
+	CleanupClaimUntil  time.Time         `json:"cleanup_claim_until,omitempty"`
+	CleanupError       string            `json:"cleanup_error,omitempty"`
 }
 
 // Operation tracks one certificate issuance, renewal, or deployment run.
 type Operation struct {
-	OperationID   string             `json:"operation_id"`
-	CertID        string             `json:"cert_id"`
-	Owner         string             `json:"owner,omitempty"`
-	Dispatch      uint64             `json:"dispatch"`
-	Deadline      time.Time          `json:"deadline,omitempty"`
-	Trigger       string             `json:"trigger,omitempty"`
-	Purpose       string             `json:"purpose,omitempty"`
-	CA            string             `json:"ca,omitempty"`
-	ChallengeType string             `json:"challenge_type,omitempty"`
-	State         string             `json:"state"`
-	Stage         string             `json:"stage,omitempty"`
-	SAN           string             `json:"san,omitempty"`
-	ErrorCode     string             `json:"error_code,omitempty"`
-	ErrorDetail   string             `json:"error_detail,omitempty"`
-	RetryAt       time.Time          `json:"retry_at,omitempty"`
-	Order         OrderCheckpoint    `json:"order,omitempty"`
-	DNSRecords    []PendingDNSRecord `json:"dns_records,omitempty"`
-	Candidate     *CertificateBundle `json:"candidate,omitempty"`
-	Generation    uint64             `json:"generation,omitempty"`
-	StartedAt     time.Time          `json:"started_at,omitempty"`
-	UpdatedAt     time.Time          `json:"updated_at,omitempty"`
-	FinishedAt    time.Time          `json:"finished_at,omitempty"`
+	OperationID         string             `json:"operation_id"`
+	CertID              string             `json:"cert_id"`
+	Owner               string             `json:"owner,omitempty"`
+	Dispatch            uint64             `json:"dispatch"`
+	Deadline            time.Time          `json:"deadline,omitempty"`
+	Trigger             string             `json:"trigger,omitempty"`
+	Purpose             string             `json:"purpose,omitempty"`
+	CA                  string             `json:"ca,omitempty"`
+	ChallengeType       string             `json:"challenge_type,omitempty"`
+	State               string             `json:"state"`
+	Stage               string             `json:"stage,omitempty"`
+	SAN                 string             `json:"san,omitempty"`
+	ErrorCode           string             `json:"error_code,omitempty"`
+	ErrorDetail         string             `json:"error_detail,omitempty"`
+	RetryAt             time.Time          `json:"retry_at,omitempty"`
+	Order               OrderCheckpoint    `json:"order,omitempty"`
+	DNSRecords          []PendingDNSRecord `json:"dns_records,omitempty"`
+	Candidate           *CertificateBundle `json:"candidate,omitempty"`
+	CandidateSpec       string             `json:"candidate_spec,omitempty"`
+	CandidateReleasedBy string             `json:"candidate_released_by,omitempty"`
+	ReconcileRequired   bool               `json:"reconcile_required,omitempty"`
+	Generation          uint64             `json:"generation,omitempty"`
+	StartedAt           time.Time          `json:"started_at,omitempty"`
+	UpdatedAt           time.Time          `json:"updated_at,omitempty"`
+	FinishedAt          time.Time          `json:"finished_at,omitempty"`
 }
 
 // AccountInput carries ACME account identity parameters passed to Issuer.Open.
@@ -380,7 +399,9 @@ type RunEvent struct {
 
 // IssueOptions customizes one Manager.Issue call.
 type IssueOptions struct {
-	Force   bool
-	Trigger string
-	Purpose string
+	Automatic   bool          // recheck automatic renewal eligibility in the acceptance transaction
+	RenewBefore time.Duration // optional renewal lead override for automatic acceptance
+	Force       bool
+	Trigger     string
+	Purpose     string
 }

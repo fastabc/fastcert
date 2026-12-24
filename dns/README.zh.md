@@ -25,6 +25,8 @@
 | `namecheap` | **`+168.6 KB`** | `+1.40 MiB`（`+1,437.4 KB`） | 约 **8.5×** 更小 |
 | 默认合集 | 26 家合计 **`+1.82 MiB`** | 精选 8 家合计 **`+5.04 MiB`** | 超 3 倍厂商数，体积仅约 36% |
 
+以下体积、导入数量为历史单驱动隔离测量，用于选型对比，并非 v0.2.0 实际二进制大小承诺。
+
 ---
 
 ## 1. `fastcert` 根模块 SPI（零依赖自定义提供商）
@@ -32,12 +34,12 @@
 根模块（`github.com/fastabc/fastcert`）不内置任何 DNS 厂商 SDK（`+0 KB`），仅提供抽象接口与辅助函数：
 
 - `fastcert.DNSProvider`（`Present`、`CleanUp`）
-- 可选扩展接口：`DNSStatefulProvider`、`DNSPropagationProvider`、`DNSConnectivityTester`、`DNSPropagator`
+- 可选扩展接口：`DNSCleanupProvider、DNSStatefulProvider`、`DNSPropagationProvider`、`DNSConnectivityTester`、`DNSPropagator`
 - 注册与工具：`Manager.RegisterDNSProvider`、`Manager.RegisterDNSDescriptor`、`BuildDNSTarget`、`DNS01Value`
 
 适合已有自研 HTTP DNS 客户端、追求极致二进制体积与零外部依赖的场景。
 
-`Manager.Recover` 跳过本机活动运行和未到截止时间的远端签发，避免在传播检查期间删除 TXT 记录。运行中断后，首次符合条件的恢复会尝试清理 `pending` 记录。依赖本机状态的驱动或清理失败的记录会标记为 `cleanup_pending`。
+`Manager.Recover` 跳过本机活动运行与未到截止的远端签发，避免传播期间误删 TXT。Present 前持久化 pending，随后成功为 cleaned、失败为 cleanup_pending。仅经明确验证的精确且幂等删除器可跨进程按退避重试，必须匹配原厂商、凭据 revision/身份与保存的实际 FQDN/zone/value，并持有条件认领。原进程依赖、历史不完整、凭据删除或替换均显式保留为人工清理；不会为此持久化 token/keyAuth，也不会整组删除 TXT。实现 RecordDeleter 不自动等于允许恢复重试。
 
 ---
 
@@ -45,7 +47,7 @@
 
 模块路径：`github.com/fastabc/fastcert/dns/libdns`（`go 1.25.5`）。  
 构建标签：`-tags dns_<name>` 按需编译单家，或 `-tags all_dns` 启用全部 26 家（合并净增 **`+1.82 MiB`**）。  
-全部基于无状态 `RecordAppender` / `RecordDeleter`，可在同一 `_acme-challenge` 名称下保留其他无关 TXT 记录。
+适配器使用 `RecordAppender` / `RecordDeleter`，操作单个确切 TXT 值而非整个记录组。必须明确真实权威 DNS zone（`dns_zone` / CLI `--dns.zone` 或 adapter `WithZone`），不猜测末两级。目前仅 RFC 2136 构造器显式启用跨进程精确清理：固定版本驱动在本地 TSIG 权威 DNS 夹具中验证了按 TXT 值删除且保留同名其他值。Cloudflare、腾讯云等不能因实现相同接口而获得这项资格；宿主核实驱动真正精确、幂等删除和正确报错后方可显式 `WithExactCleanup()`。
 
 | # | 提供商 | 构建标签 | 版本 | 净增量 | 3p 运行包 | 别名 |
 | ---: | :--- | :--- | :--- | ---: | ---: | :--- |
@@ -107,16 +109,16 @@ FastCert 提供三种构建模式：
 1. **默认（无标签）：** 仅编译极简适配器（`WrapChallengeProvider`），零厂商 SDK 导入，`StandardDNSFactories()` 返回空 map。
 2. **8 家精选工厂**（通过 `-tags lego_dns_curated` 开启；下表为独立单驱动实测净增量，不含其余 7 家）：
 
-| 提供商 | 单驱动净增量 | StatefulOnly | 说明 |
+| 提供商 | 单驱动净增量 | 原进程绑定清理 | 说明 |
 | :--- | ---: | :---: | :--- |
-| [`baiducloud`](https://github.com/go-acme/lego/tree/master/providers/dns/baiducloud) | `+0.84 MiB`（`+862.4 KB`） | 否 | 百度云 DNS（`libdns` 暂无对应包） |
-| [`godaddyv3`](https://github.com/go-acme/lego/tree/master/providers/dns/godaddyv3) | `+1.04 MiB`（`+1,060.6 KB`） | 否 | 新项目建议优先用 `dns/libdns`（`+16.6 KB`） |
-| [`cloudflare`](https://github.com/go-acme/lego/tree/master/providers/dns/cloudflare) | `+1.05 MiB`（`+1,077.7 KB`） | **是** | 建议优先用无状态的 `dns/libdns`（`+83.2 KB`） |
-| [`tencentcloud`](https://github.com/go-acme/lego/tree/master/providers/dns/tencentcloud) | `+1.21 MiB`（`+1,237.8 KB`） | 否 | 新项目建议优先用 `dns/libdns`（`+33.0 KB`） |
-| [`vultr`](https://github.com/go-acme/lego/tree/master/providers/dns/vultr) | `+1.39 MiB`（`+1,423.2 KB`） | 否 | Vultr DNS（`libdns/vultr` 尚未发布 `v1.x` tag） |
-| [`namecheap`](https://github.com/go-acme/lego/tree/master/providers/dns/namecheap) | `+1.40 MiB`（`+1,437.4 KB`） | 否 | 新项目建议优先用 `dns/libdns`（`+168.6 KB`） |
-| [`ibmcloud`](https://github.com/go-acme/lego/tree/master/providers/dns/ibmcloud) | `+2.31 MiB`（`+2,361.9 KB`） | 否 | IBM Cloud Internet Services DNS |
-| [`alidns`](https://github.com/go-acme/lego/tree/master/providers/dns/alidns) | `+2.70 MiB`（`+2,762.5 KB`） | 否 | 新项目建议优先用 `dns/libdns`（`+82.1 KB`） |
+| [`baiducloud`](https://github.com/go-acme/lego/tree/master/providers/dns/baiducloud) | `+0.84 MiB`（`+862.4 KB`） | 是 | 百度云 DNS（`libdns` 暂无对应包） |
+| [`godaddyv3`](https://github.com/go-acme/lego/tree/master/providers/dns/godaddyv3) | `+1.04 MiB`（`+1,060.6 KB`） | 是 | 新项目建议优先用 `dns/libdns`（`+16.6 KB`） |
+| [`cloudflare`](https://github.com/go-acme/lego/tree/master/providers/dns/cloudflare) | `+1.05 MiB`（`+1,077.7 KB`） | 是 | 建议优先用无状态的 `dns/libdns`（`+83.2 KB`） |
+| [`tencentcloud`](https://github.com/go-acme/lego/tree/master/providers/dns/tencentcloud) | `+1.21 MiB`（`+1,237.8 KB`） | 是 | 新项目建议优先用 `dns/libdns`（`+33.0 KB`） |
+| [`vultr`](https://github.com/go-acme/lego/tree/master/providers/dns/vultr) | `+1.39 MiB`（`+1,423.2 KB`） | 是 | Vultr DNS（`libdns/vultr` 尚未发布 `v1.x` tag） |
+| [`namecheap`](https://github.com/go-acme/lego/tree/master/providers/dns/namecheap) | `+1.40 MiB`（`+1,437.4 KB`） | 是 | 新项目建议优先用 `dns/libdns`（`+168.6 KB`） |
+| [`ibmcloud`](https://github.com/go-acme/lego/tree/master/providers/dns/ibmcloud) | `+2.31 MiB`（`+2,361.9 KB`） | 是 | IBM Cloud Internet Services DNS |
+| [`alidns`](https://github.com/go-acme/lego/tree/master/providers/dns/alidns) | `+2.70 MiB`（`+2,762.5 KB`） | 是 | 新项目建议优先用 `dns/libdns`（`+82.1 KB`） |
 | **8 家合计（`-tags lego_dns_curated`）** | **`+5.04 MiB`**（`+5,163.2 KB`） | — | `go.mod` 依赖图共 539 个模块 |
 
 3. **扩展 252 家驱动**：使用 `-tags "lego_dnslight lego_dns_<name>"` 按需编译，或直接引入 `github.com/go-acme/lego/v5/providers/dns/<name>` 并用 `dnslego.WrapChallengeProvider` 适配。
@@ -125,9 +127,11 @@ FastCert 提供三种构建模式：
 
 ## 选型建议
 
-- **默认首选（体积最小、无状态多 SAN 安全）：** 使用 **`dns/libdns`**，按需开启 `-tags dns_<name>`（或 `-tags all_dns` 启用全部 26 家，净增仅 `+1.82 MiB`）。
+- **默认首选（体积最小、精确值多 SAN 操作）：** 使用 **`dns/libdns`**，按需开启 `-tags dns_<name>`（或 `-tags all_dns` 启用全部 26 家，净增仅 `+1.82 MiB`）。
 - **AWS / GCP / Azure / OCI / Linode / Netlify：** 仅按需引入对应的隔离 **`dns/libdns/<cloud>`** 子模块。
 - **`libdns v1.x` 尚未覆盖的长尾厂商（如 `baiducloud`、`ibmcloud`、`vultr` 等 252 家 `lego` 驱动）：** 使用 **`dns/lego`**（`WrapChallengeProvider` 或 `-tags "lego_dnslight lego_dns_<name>"`）。
 - **极致受限或私有 DNS 协议：** 直接在根模块实现 **`fastcert.DNSProvider`**（`+0 KB`）。
 
 未内置提供商的自定义注册代码示例详见根目录 [README.zh.md](../README.zh.md#添加自定义--未内置的-dns-01-提供商)。
+
+原生管理 `GET /dns/providers` 返回已注册定义、available/schema_known 及安全表单元数据；新增自定义定义无需前端改硬编码厂商列表。 `RegisterDNSDefinition` 同时注册工厂及描述，凭据服务端验证使用同一 schema。仅注册工厂时显式使用通用键值输入，无真实凭据出现在描述中。轻量聚合定义与带标签定义单一来源，`go -C dns/libdns run ./internal/genall -check` 校验生成一致性；`dns/libdns/all.Register()`、`RegisterAll(mgr)` 的错误须处理。lego wrapper 一律按原进程绑定恢复清理，不因上游声称无状态就假定安全。

@@ -2,55 +2,155 @@ package fastcert
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
-	"math/rand/v2"
+	"fmt"
+	"math"
+	"strings"
 	"time"
 )
 
-// RenewDue inspects enabled certificates with AutoRenew and issues renewals for any certificate
-// whose validity is missing, expired, drifted in SANs, or inside its renewal lead window.
+// RenewalOptions selects automatic policy or an explicitly named renewal.
+type RenewalOptions struct {
+	Automatic bool
+	Force     bool
+	Lead      time.Duration // optional positive override
+}
+
+// RenewalDecision is the effective eligibility and renewal window at Manager's clock.
+type RenewalDecision struct {
+	Due     bool      `json:"due"`
+	Reason  string    `json:"reason,omitempty"`
+	RenewAt time.Time `json:"renew_at,omitempty"`
+	RetryAt time.Time `json:"retry_at,omitempty"`
+}
+
+// Renewal evaluates a record with its current run. Force bypasses the due
+// window, not disabled/active state, an unconfirmed order or CA backoff.
+func (m *Manager) Renewal(ctx context.Context, rec CertificateRecord, opts RenewalOptions) (RenewalDecision, error) {
+	var prev Operation
+	if rec.LastRunID != "" {
+		err := getJSON(ctx, m.store, CollOperations, rec.LastRunID, &prev)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return RenewalDecision{Reason: "latest operation unavailable; reconcile ledger"}, nil
+			}
+			return RenewalDecision{}, err
+		}
+		if prev.CertID != rec.ID {
+			return RenewalDecision{}, ErrConflict
+		}
+	}
+	return m.renewalDecision(rec, prev, opts, m.now())
+}
+
+func (m *Manager) renewalDecision(rec CertificateRecord, prev Operation, opts RenewalOptions, now time.Time) (RenewalDecision, error) {
+	// Keep public leaf metadata intact; renew by the actual serving lifetime,
+	// including shorter-lived intermediates verified by Refresh.
+	m.mu.RLock()
+	w, ok := m.servingWindows[rec.ID]
+	m.mu.RUnlock()
+	if ok && w.generation == rec.CurrentGeneration && strings.EqualFold(w.fingerprint, rec.CurrentInfo.SHA256Fingerprint) {
+		rec.CurrentInfo.NotBefore, rec.CurrentInfo.NotAfter = w.begin, w.end
+	}
+	if !rec.Enabled {
+		return RenewalDecision{Reason: "certificate disabled"}, nil
+	}
+	if opts.Automatic && !rec.AutoRenew {
+		return RenewalDecision{Reason: "automatic renewal disabled"}, nil
+	}
+	if prev.State == StateUnknown || rec.Status == StateUnknown || prev.Order.Ordering && prev.Order.Location == "" {
+		return RenewalDecision{Reason: "unconfirmed order requires reset"}, nil
+	}
+	if isActiveOperationState(prev.State) && now.Before(prev.Deadline) {
+		return RenewalDecision{Reason: "operation in progress"}, nil
+	}
+	lead := opts.Lead
+	if lead <= 0 {
+		if rec.RenewBeforeSeconds < 0 || rec.RenewBeforeSeconds > math.MaxInt64/int64(time.Second) {
+			return RenewalDecision{}, fmt.Errorf("%w: invalid renewal lead", ErrValidation)
+		}
+		lead = time.Duration(rec.RenewBeforeSeconds) * time.Second
+	}
+	domains, ips, err := NormalizeTargets(rec.Domains, rec.IPs)
+	if err != nil {
+		return RenewalDecision{}, err
+	}
+	due, reason := NeedsRenewal(rec.CurrentInfo, domains, ips, lead, now)
+	decision := RenewalDecision{Due: due, Reason: reason}
+	if opts.Force {
+		decision.Due = true
+		decision.Reason = "forced renewal"
+		decision.RenewAt = now
+	} else if prev.Candidate != nil {
+		decision.Due = true
+		decision.Reason = "candidate deployment retry"
+		decision.RenewAt = now
+	} else if rec.AdoptedSpec != "" && rec.AdoptedSpec != certificateIdentity(rec) {
+		decision.Due = true
+		decision.Reason = "certificate signing configuration changed"
+		decision.RenewAt = now
+	} else if rec.CurrentInfo.Present && now.Before(rec.CurrentInfo.NotBefore) {
+		decision.Due = true
+		decision.Reason = "certificate not yet valid"
+		decision.RenewAt = now
+	} else if due && !strings.HasPrefix(reason, "remaining lifetime") {
+		decision.RenewAt = now
+	} else {
+		threshold := renewalLead(rec.CurrentInfo, lead)
+		decision.RenewAt = rec.CurrentInfo.NotAfter.Add(-threshold)
+		// Stable per-certificate jitter avoids herd behavior without giving
+		// CLI/scheduler different answers on successive checks.
+		if opts.Automatic && threshold > time.Hour {
+			sum := sha256.Sum256([]byte(rec.ID + "|" + rec.CurrentInfo.SHA256Fingerprint))
+			jitter := time.Duration(binary.BigEndian.Uint64(sum[:8]) % uint64(threshold/50+1))
+			decision.RenewAt = decision.RenewAt.Add(jitter)
+		}
+		decision.Due = !now.Before(decision.RenewAt)
+		if !decision.Due {
+			decision.Reason = "not due for renewal"
+		}
+	}
+	if now.Before(prev.RetryAt) {
+		decision.Due = false
+		decision.Reason = "CA retry backoff is active"
+		decision.RetryAt = prev.RetryAt
+		if decision.RenewAt.Before(prev.RetryAt) {
+			decision.RenewAt = prev.RetryAt
+		}
+	}
+	return decision, nil
+}
+
+// RenewDue issues enabled/automatic eligible renewals, rechecking eligibility
+// in the fenced acceptance transaction before any external operation.
 func (m *Manager) RenewDue(ctx context.Context) (int, error) {
 	certs, err := m.List(ctx)
 	if err != nil {
 		return 0, err
 	}
-	now := m.now()
 	renewed := 0
 	var firstErr error
 	for _, rec := range certs {
 		if err := ctx.Err(); err != nil {
 			return renewed, err
 		}
-		if !rec.Enabled || !rec.AutoRenew {
-			continue
-		}
-		if rec.Status == StateUnknown {
-			continue
-		}
-		_, ips, err := NormalizeTargets(rec.Domains, rec.IPs)
+		decision, err := m.Renewal(ctx, rec, RenewalOptions{Automatic: true})
 		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		lead := time.Duration(rec.RenewBeforeSeconds) * time.Second
-		due, _ := NeedsRenewal(rec.CurrentInfo, rec.Domains, ips, lead, now)
-		if !due {
+		if !decision.Due {
 			continue
 		}
-		if rec.LastRunID != "" {
-			if op, err := m.GetRun(ctx, rec.LastRunID); err == nil {
-				if (isActiveOperationState(op.State) && now.Before(op.Deadline)) || now.Before(op.RetryAt) {
-					continue
-				}
-			}
+		_, err = m.Issue(ctx, rec.ID, IssueOptions{Automatic: true, Trigger: "scheduler", Purpose: "renew"})
+		if errors.Is(err, ErrRenewalNotDue) || errors.Is(err, ErrConflict) {
+			continue
 		}
-		// Apply up to 2% small jitter on non-urgent renewals to avoid fleet thundering herd.
-		if rec.CurrentInfo.Present && now.Before(rec.CurrentInfo.NotAfter) && lead > time.Hour {
-			jitter := time.Duration(rand.Int64N(int64(lead/50 + 1)))
-			if rec.CurrentInfo.NotAfter.Sub(now) > lead-jitter {
-				continue
-			}
-		}
-		if _, err := m.Issue(ctx, rec.ID, IssueOptions{Trigger: "scheduler", Purpose: "renew"}); err != nil {
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -69,113 +169,124 @@ func isActiveOperationState(state string) bool {
 	return false
 }
 
-// Recover skips local runs and unexpired operations on other replicas.
-// It marks unconfirmed orders unknown, fails interrupted runs while retaining
-// deployable candidates, and cleans up pending DNS records of inactive runs.
+// interruptOperation derives recovery state exclusively from a persisted,
+// expired execution. It never trusts a late external return.
+func interruptOperation(op Operation, now time.Time) Operation {
+	if op.State == StateDeploying {
+		op.ReconcileRequired = true
+	}
+	if op.Order.Ordering && op.Order.Location == "" {
+		op.State = StateUnknown
+		op.ErrorCode = "order_unconfirmed"
+		op.ErrorDetail = FailureDetail(ErrOrderUnconfirmed)
+	} else {
+		op.State = StateIssueFailed
+		if op.Candidate != nil {
+			op.State = StateDeployFailed
+		}
+		op.ErrorCode = "interrupted"
+		op.ErrorDetail = "operation was interrupted before completion"
+		op.Order.KeyPEM = nil
+		op.Order.CSRDERR = nil
+	}
+	op.FinishedAt = now
+	op.UpdatedAt = now
+	return op
+}
+
+// Recover transitions expired active operations under the certificate fence,
+// then retries independently claimed terminal DNS cleanup. Unexpired runs
+// are never touched, and locally registered expired runs lose ownership too.
 func (m *Manager) Recover(ctx context.Context) error {
 	rows, err := m.store.List(ctx, CollOperations)
 	if err != nil {
 		return err
 	}
-	now := m.now()
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var op Operation
-		if err := unmarshalJSON(row.Data, &op); err != nil {
+		var observed Operation
+		if err := unmarshalJSON(row.Data, &observed); err != nil {
+			return err
+		}
+		if isActiveOperationState(observed.State) && m.now().Before(observed.Deadline) {
 			continue
 		}
-		active := isActiveOperationState(op.State)
-		if m.broker.hasActiveRun(op.CertID, op.OperationID) || (active && now.Before(op.Deadline)) {
+		if !isActiveOperationState(observed.State) {
+			// Terminal history without cleanup is read-only. Do not acquire
+			// a write fence or decrypt every record again on each poll.
+			if hasPendingDNSCleanup(observed) {
+				if err := m.recoverDNSRecords(ctx, observed); err != nil {
+					return err
+				}
+			}
 			continue
 		}
-		previousState := op.State
-		switch {
-		case op.Order.Ordering && op.Order.Location == "" && op.State != StateUnknown && op.State != StateSuperseded:
-			op.State = StateUnknown
-			op.ErrorCode = "order_unconfirmed"
-			op.ErrorDetail = FailureDetail(ErrOrderUnconfirmed)
-		case active:
-			op.State = StateIssueFailed
-			op.Order.KeyPEM = nil
-			if op.Candidate != nil {
-				op.State = StateDeployFailed
-			}
-			op.ErrorCode = "interrupted"
-			op.ErrorDetail = "operation was interrupted before completion"
-		}
-		interrupted := op.State != previousState
-		if interrupted {
-			op.FinishedAt = now
-		}
-		dirty := interrupted
-		for i := range op.DNSRecords {
-			r := &op.DNSRecords[i]
-			if r.CleanupStatus != "pending" {
-				continue
-			}
-			dirty = true
-			if r.StatefulOnly {
-				r.CleanupStatus = "cleanup_pending"
-				continue
-			}
-			prov, stateful, perr := m.resolveDNSProvider(ctx, r.Provider, r.CredentialID)
-			if perr != nil || stateful {
-				r.CleanupStatus = "cleanup_pending"
-				continue
-			}
-			cleanCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			cerr := prov.CleanUp(cleanCtx, DNSTarget{
-				Identifier:    r.Identifier,
-				FQDN:          r.FQDN,
-				EffectiveFQDN: r.EffectiveFQDN,
-				Value:         r.Value,
-				Zone:          r.Zone,
-			})
-			cancel()
-			if cerr != nil {
-				r.CleanupStatus = "cleanup_pending"
-			} else {
-				r.CleanupStatus = "cleaned"
-			}
-		}
-		if !dirty {
-			continue
-		}
-		op.UpdatedAt = now
-		if err := m.store.WithTx(ctx, func(tx Tx) error {
-			if err := tx.Fence(ctx, "cert:"+op.CertID); err != nil {
+		var current Operation
+		var interrupted bool
+		err := m.store.WithTx(ctx, func(tx Tx) error {
+			if err := tx.Fence(ctx, "cert:"+observed.CertID); err != nil {
 				return err
 			}
-			// DNS cleanup runs outside the transaction. Do not overwrite a
-			// newer checkpoint or resurrect an operation pruned in the meantime.
-			current, err := tx.Get(ctx, CollOperations, op.OperationID)
-			if errors.Is(err, ErrNotFound) || (err == nil && current.Revision != row.Revision) {
+			err := getJSON(ctx, tx, CollOperations, observed.OperationID, &current)
+			if errors.Is(err, ErrNotFound) {
 				return nil
 			}
 			if err != nil {
 				return err
 			}
-			if err := putJSON(ctx, tx, CollOperations, op.OperationID, op); err != nil || !interrupted {
+			if current.CertID != observed.CertID || current.Dispatch != observed.Dispatch {
+				return ErrConflict
+			}
+			if !isActiveOperationState(current.State) {
+				return nil
+			}
+			now := m.now()
+			if now.Before(current.Deadline) {
+				return nil
+			}
+			current = interruptOperation(current, now)
+			interrupted = true
+			if err := putJSON(ctx, tx, CollOperations, current.OperationID, current); err != nil {
 				return err
 			}
 			var rec CertificateRecord
-			err = getJSON(ctx, tx, CollCerts, op.CertID, &rec)
-			if errors.Is(err, ErrNotFound) || (err == nil && rec.LastRunID != op.OperationID) {
+			err = getJSON(ctx, tx, CollCerts, current.CertID, &rec)
+			if errors.Is(err, ErrNotFound) || (err == nil && rec.LastRunID != current.OperationID) {
 				return nil
 			}
 			if err != nil {
 				return err
 			}
-			if op.State == StateUnknown || rec.CurrentGeneration == 0 {
-				rec.Status = op.State
+			if current.State == StateUnknown || rec.CurrentGeneration == 0 {
+				rec.Status = current.State
 			}
-			rec.LastError, rec.UpdatedAt = op.ErrorDetail, now
+			rec.LastError = current.ErrorDetail
+			rec.UpdatedAt = now
 			return putJSON(ctx, tx, CollCerts, rec.ID, rec)
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if interrupted {
+			m.broker.Cancel(current.CertID, current.OperationID)
+			m.broker.Publish(RunEvent{Event: current.State, CertID: current.CertID, RunID: current.OperationID, Stage: current.Stage, State: current.State, Message: current.ErrorDetail, Timestamp: m.now()})
+		}
+		if current.OperationID != "" && !isActiveOperationState(current.State) && hasPendingDNSCleanup(current) {
+			if err := m.recoverDNSRecords(ctx, current); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+func hasPendingDNSCleanup(op Operation) bool {
+	for _, r := range op.DNSRecords {
+		if r.CleanupStatus == "pending" || r.CleanupStatus == "cleanup_pending" {
+			return true
+		}
+	}
+	return false
 }

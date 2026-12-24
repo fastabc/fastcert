@@ -17,8 +17,8 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		DisplayName: "Google Cloud DNS",
 		Aliases:     []string{"google_cloud_dns", "gcloud"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "gcp_project", Label: "GCP Project ID", Required: true, EnvFallback: "GCE_PROJECT"},
-			{Key: "service_account_json", Label: "Service Account JSON", Secret: true, EnvFallback: "GCE_SERVICE_ACCOUNT"},
+			{Key: "gcp_project", Aliases: []string{"project"}, Label: "GCP Project ID", Required: true, EnvFallback: "GCE_PROJECT"},
+			{Key: "service_account_json", Aliases: []string{"gcp_application_default", "credentials_json"}, Label: "Service Account JSON", Secret: true, EnvFallback: "GCE_SERVICE_ACCOUNT"},
 		},
 	}
 }
@@ -32,8 +32,8 @@ func New(creds map[string]string) (fastcert.DNSProvider, error) {
 }
 
 // Register adds Google Cloud DNS to the dns/libdns registry.
-func Register() {
-	clibdns.Register(Descriptor(), New)
+func Register() error {
+	return clibdns.Register(Descriptor(), New)
 }
 
 func cred(creds map[string]string, keys ...string) string {

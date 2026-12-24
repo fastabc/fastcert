@@ -8,12 +8,12 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "duckdns",
 		DisplayName: "DuckDNS",
 		Aliases:     []string{"duck_dns"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_token", Label: "API Token", Secret: true, Required: true, EnvFallback: "DUCKDNS_TOKEN"},
+			{Key: "api_token", Aliases: []string{"token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "DUCKDNS_TOKEN"},
 			{Key: "override_domain", Label: "Override Domain", EnvFallback: "DUCKDNS_OVERRIDE_DOMAIN"},
 			{Key: "resolver", Label: "Resolver", EnvFallback: "DUCKDNS_RESOLVER"},
 		},

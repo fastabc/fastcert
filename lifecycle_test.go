@@ -3,6 +3,7 @@ package fastcert
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -33,6 +34,140 @@ func TestRenewDueRespectsAutoRenew(t *testing.T) {
 	if _, err := m.Issue(t.Context(), "manual", IssueOptions{}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Exercise the public embedded lifecycle without a TaskDispatcher or manually
+// invoking RenewDue: issue once, skip a not-due tick, and rotate the serving
+// slot at a later tick. Virtual time keeps this entirely local and fast.
+func TestEmbeddedManagerRenewsAndRotatesWithoutDispatcher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const tick = 180 * 24 * time.Hour
+		m, err := New(WithRenewInterval(tick), WithSyncInterval(2*tick),
+			WithClock(func() time.Time { return time.Now().AddDate(26, 0, 0) }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		configureTestCert(t, m, "auto", true)
+		configureTestCert(t, m, "manual", false)
+		if err := m.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := m.Shutdown(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		var previousFingerprint string
+		for i, wantGeneration := range []uint64{1, 1, 2} {
+			time.Sleep(tick)
+			synctest.Wait()
+			rec, err := m.Get(t.Context(), "auto")
+			if err != nil || rec.CurrentGeneration != wantGeneration || rec.Status != StateAdopted {
+				t.Fatalf("tick %d: generation=%d status=%s err=%v", i+1, rec.CurrentGeneration, rec.Status, err)
+			}
+			pair, err := m.GetCertificate(&tls.ClientHelloInfo{ServerName: "auto.example.test"})
+			if err != nil || pair == nil || len(pair.Certificate) == 0 {
+				t.Fatalf("tick %d: serving certificate missing: %v", i+1, err)
+			}
+			fingerprint := rec.CurrentInfo.SHA256Fingerprint
+			if fingerprint == "" || (i == 1 && fingerprint != previousFingerprint) || (i == 2 && fingerprint == previousFingerprint) {
+				t.Fatalf("tick %d: unexpected certificate rotation", i+1)
+			}
+			leaf, err := x509.ParseCertificate(pair.Certificate[0])
+			if err != nil || leaf.SerialNumber.Text(16) != rec.CurrentInfo.Serial {
+				t.Fatalf("tick %d: serving identity differs from adopted generation", i+1)
+			}
+			previousFingerprint = fingerprint
+		}
+		manual, err := m.Get(t.Context(), "manual")
+		if err != nil || manual.CurrentGeneration != 0 || manual.LastRunID != "" {
+			t.Fatal("manual certificate scheduled automatically", err)
+		}
+	})
+}
+
+func TestEmbeddedColdStartAfterCertificateExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const day = 24 * time.Hour
+		ctx := t.Context()
+		now := func() time.Time { return time.Now().AddDate(26, 0, 0) }
+		store := NewMemoryStore()
+		writer, err := New(WithStore(store), WithClock(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		issue := func(id string) {
+			t.Helper()
+			configureTestCert(t, writer, id, true)
+			if _, err := writer.Issue(ctx, id, IssueOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		issue("expired")
+		time.Sleep(330 * day)
+		issue("healthy")
+		if err := writer.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(36 * day)
+		newManager := func() *Manager {
+			t.Helper()
+			m, err := New(WithStore(store), WithClock(now), WithRenewInterval(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m
+		}
+		// Time alone is a recoverable condition. A corrupt identity, even
+		// when expired, must not be mistaken for a healthy-but-overdue pair.
+		row, err := writer.GetBundle(ctx, "expired", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := row
+		bad.Info.SHA256Fingerprint = "invalid-fixture-identity"
+		if err := putJSON(ctx, store, CollBundles, "expired", bad); err != nil {
+			t.Fatal(err)
+		}
+		broken := newManager()
+		if err := broken.Start(ctx); err == nil {
+			t.Fatal("corrupt identity passed as ordinary expiry")
+		}
+		if err := broken.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := putJSON(ctx, store, CollBundles, "expired", row); err != nil {
+			t.Fatal(err)
+		}
+		m := newManager()
+		if err := m.Start(ctx); err != nil {
+			t.Fatalf("cold start: %v", err)
+		}
+		defer func() {
+			if err := m.Shutdown(ctx); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		lookup := func(id string) bool {
+			pair, err := m.LookupCertificate(&tls.ClientHelloInfo{ServerName: id + ".example.test"})
+			return err == nil && pair != nil
+		}
+		if lookup("expired") || !lookup("healthy") {
+			t.Fatal("expired pair served or healthy sibling missing")
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		fresh, err := m.Get(ctx, "expired")
+		if err != nil || fresh.CurrentGeneration != 2 || fresh.CurrentInfo.SHA256Fingerprint == row.Info.SHA256Fingerprint || !lookup("expired") {
+			t.Fatal("embedded renewal did not restore expired slot", err)
+		}
+		healthy, err := m.Get(ctx, "healthy")
+		if err != nil || healthy.CurrentGeneration != 1 || !lookup("healthy") {
+			t.Fatal("healthy sibling was disturbed", err)
+		}
+	})
 }
 
 func TestIssueExcludesConcurrentRuns(t *testing.T) {

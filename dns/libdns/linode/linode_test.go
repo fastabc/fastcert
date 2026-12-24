@@ -7,7 +7,9 @@ import (
 )
 
 func TestLinodeConstruct(t *testing.T) {
-	linode.Register()
+	if err := linode.Register(); err != nil {
+		t.Fatal(err)
+	}
 	if linode.Descriptor().Name != "linode" {
 		t.Fatal("unexpected descriptor name")
 	}

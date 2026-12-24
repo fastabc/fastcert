@@ -2,4 +2,4 @@
 
 package main
 
-func registerCloudProviders() {}
+func registerCloudProviders() error { return nil }

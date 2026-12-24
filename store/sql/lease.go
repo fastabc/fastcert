@@ -3,7 +3,9 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/fastabc/fastcert"
@@ -76,10 +78,16 @@ func (l *Leaser) ph(index int) string {
 	return "?"
 }
 
-// Acquire attempts to acquire or re-acquire name for ttl.
+// Acquire obtains an unheld/expired name for ttl. Even the same configured
+// owner must use Renew while a lease is active. Each acquisition uses a unique
+// opaque database token; Owner remains the configured replica identity.
 func (l *Leaser) Acquire(ctx context.Context, name string, ttl time.Duration) (fastcert.Lease, bool, error) {
 	if ttl <= 0 {
 		ttl = 30 * time.Second
+	}
+	token, err := cryptox.RandomID("lease_")
+	if err != nil {
+		return nil, false, err
 	}
 	now := time.Now().UTC()
 	exp := now.Add(ttl)
@@ -96,22 +104,26 @@ func (l *Leaser) Acquire(ctx context.Context, name string, ttl time.Duration) (f
 	default:
 		ins = fmt.Sprintf("INSERT OR IGNORE INTO %s (name, owner, expires_at_ms) VALUES (?, ?, ?)", l.table)
 	}
-	res, err := l.db.ExecContext(ctx, ins, name, l.owner, expMS)
+	res, err := l.db.ExecContext(ctx, ins, name, token, expMS)
 	if err != nil {
 		return nil, false, err
 	}
-	if n, _ := res.RowsAffected(); n == 1 {
-		return &sqlLease{leaser: l, name: name, owner: l.owner, exp: exp}, true, nil
+	if n, e := res.RowsAffected(); e != nil {
+		return nil, false, e
+	} else if n == 1 {
+		return &sqlLease{leaser: l, name: name, owner: l.owner, token: token, exp: exp}, true, nil
 	}
 
-	upd := fmt.Sprintf("UPDATE %s SET owner = %s, expires_at_ms = %s WHERE name = %s AND (owner = %s OR expires_at_ms <= %s)",
-		l.table, l.ph(1), l.ph(2), l.ph(3), l.ph(4), l.ph(5))
-	res, err = l.db.ExecContext(ctx, upd, l.owner, expMS, name, l.owner, nowMS)
+	upd := fmt.Sprintf("UPDATE %s SET owner = %s, expires_at_ms = %s WHERE name = %s AND expires_at_ms <= %s",
+		l.table, l.ph(1), l.ph(2), l.ph(3), l.ph(4))
+	res, err = l.db.ExecContext(ctx, upd, token, expMS, name, nowMS)
 	if err != nil {
 		return nil, false, err
 	}
-	if n, _ := res.RowsAffected(); n == 1 {
-		return &sqlLease{leaser: l, name: name, owner: l.owner, exp: exp}, true, nil
+	if n, e := res.RowsAffected(); e != nil {
+		return nil, false, e
+	} else if n == 1 {
+		return &sqlLease{leaser: l, name: name, owner: l.owner, token: token, exp: exp}, true, nil
 	}
 	return nil, false, nil
 }
@@ -120,21 +132,44 @@ type sqlLease struct {
 	leaser *Leaser
 	name   string
 	owner  string
+	token  string
+	mu     sync.Mutex
 	exp    time.Time
 }
 
 func (l *sqlLease) Owner() string        { return l.owner }
-func (l *sqlLease) ExpiresAt() time.Time { return l.exp }
+func (l *sqlLease) ExpiresAt() time.Time { l.mu.Lock(); defer l.mu.Unlock(); return l.exp }
 
 func (l *sqlLease) Renew(ctx context.Context, ttl time.Duration) error {
-	exp := time.Now().UTC().Add(ttl)
-	q := fmt.Sprintf("UPDATE %s SET expires_at_ms = %s WHERE name = %s AND owner = %s",
-		l.leaser.table, l.leaser.ph(1), l.leaser.ph(2), l.leaser.ph(3))
-	res, err := l.leaser.db.ExecContext(ctx, q, exp.UnixMilli(), l.name, l.owner)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if ttl <= 0 {
+		return fastcert.ErrValidation
+	}
+	now := time.Now().UTC()
+	exp := now.Add(ttl)
+	q := fmt.Sprintf("UPDATE %s SET expires_at_ms = %s WHERE name = %s AND owner = %s AND expires_at_ms > %s",
+		l.leaser.table, l.leaser.ph(1), l.leaser.ph(2), l.leaser.ph(3), l.leaser.ph(4))
+	res, err := l.leaser.db.ExecContext(ctx, q, exp.UnixMilli(), l.name, l.token, now.UnixMilli())
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n == 0 && l.leaser.dialect == DialectMySQL {
+		// MySQL reports changed rows by default. A matching live token
+		// renewed to the same millisecond is valid, but updates no bytes.
+		// Verify exact token AND deadline; a stale token must still fail.
+		q := fmt.Sprintf("SELECT 1 FROM %s WHERE name = ? AND owner = ? AND expires_at_ms = ? AND expires_at_ms > ?", l.leaser.table)
+		var matches int
+		e := l.leaser.db.QueryRowContext(ctx, q, l.name, l.token, exp.UnixMilli(), time.Now().UnixMilli()).Scan(&matches)
+		if errors.Is(e, sql.ErrNoRows) {
+			return fastcert.ErrConflict
+		}
+		if e != nil {
+			return e
+		}
+	} else if n != 1 {
 		return fastcert.ErrConflict
 	}
 	l.exp = exp
@@ -142,8 +177,10 @@ func (l *sqlLease) Renew(ctx context.Context, ttl time.Duration) error {
 }
 
 func (l *sqlLease) Release(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	q := fmt.Sprintf("DELETE FROM %s WHERE name = %s AND owner = %s",
 		l.leaser.table, l.leaser.ph(1), l.leaser.ph(2))
-	_, err := l.leaser.db.ExecContext(ctx, q, l.name, l.owner)
+	_, err := l.leaser.db.ExecContext(ctx, q, l.name, l.token)
 	return err
 }

@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/dns/libdns"
 )
 
 func localACMEFixture(t *testing.T) (Config, *testTLSCA) {
@@ -249,12 +248,7 @@ func TestACMEDNSCredentialsBySelectedBuild(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{{"cloudflare", `{"api_token":"fixture"}`}, {"tencentcloud", `{"secret_id":"fixture-id","secret_key":"fixture-key"}`}} {
 		a.DNSProvider = tc.name
 		tlsOK(t, os.WriteFile(a.DNSCredentialsFile, []byte(tc.body), 0600))
-		built := false
-		for _, d := range libdns.ProviderNames() {
-			if d == tc.name {
-				built = true
-			}
-		}
+		built := supportedServingDNS(tc.name)
 		if !built {
 			if validateACME(c, acmeTestOrigins(t, testDNS)) == nil {
 				t.Fatal("accepted DNS driver without compiled support")
@@ -552,7 +546,7 @@ func TestACMEDNSZoneCoversAllDomains(t *testing.T) {
 	c.ACME.DNSCredentialsFile = "/private/fixture/secret"
 	c.ACME.DNSZone = "example.test"
 	ok := acmeTestOrigins(t, testDNS, "other.example.test", "other.example.test:9443")
-	built := slices.Contains(libdns.ProviderNames(), "cloudflare")
+	built := supportedServingDNS("cloudflare")
 	if err := validateACMESyntax(c, ok); built != (err == nil) {
 		t.Fatal("expected compiled DNS driver and a single contained zone")
 	}

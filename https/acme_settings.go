@@ -11,11 +11,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/dns/libdns"
 )
 
 func (a ACMEConfig) challenge() string {
@@ -85,7 +83,7 @@ func validateACMESyntax(c Config, origins Origins) error {
 				return errors.New("https: every ACME domain must belong to the configured DNS zone")
 			}
 		}
-		if !supportedServingDNS(a.DNSProvider) || !filepath.IsAbs(a.DNSCredentialsFile) || !slices.Contains(libdns.ProviderNames(), a.DNSProvider) {
+		if !supportedServingDNS(a.DNSProvider) || !filepath.IsAbs(a.DNSCredentialsFile) {
 			return errors.New("https: DNS-01 requires a compiled canonical provider and absolute credentials file")
 		}
 	default:

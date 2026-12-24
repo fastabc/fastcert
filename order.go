@@ -2,10 +2,9 @@ package fastcert
 
 import (
 	"context"
-	"crypto"
 	"errors"
-	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -56,7 +55,17 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		return CertificateBundle{}, err
 	}
 
+	request := OrderRequest{Domains: run.domains, IPs: run.ipStrs, Profile: run.cert.Profile}
+	if preparer, ok := sess.(OrderPreparer); ok {
+		if err := preparer.PrepareOrder(request); err != nil {
+			return CertificateBundle{}, err
+		}
+	}
+
 	if err := run.step(ctx, "account", ""); err != nil {
+		return CertificateBundle{}, err
+	}
+	if err := run.assertOwnership(ctx); err != nil {
 		return CertificateBundle{}, err
 	}
 	accountID, err := sess.EnsureAccount(ctx)
@@ -64,8 +73,7 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		return CertificateBundle{}, err
 	}
 	if accountID != "" && accountID != acctRec.AccountID {
-		acctRec.AccountID = accountID
-		if err := putJSON(ctx, m.store, CollAccounts, acctRec.Key, acctRec); err != nil {
+		if err := m.rememberAccountID(ctx, acctRec, accountID); err != nil {
 			return CertificateBundle{}, err
 		}
 	}
@@ -84,17 +92,18 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		return CertificateBundle{}, err
 	}
 
-	order, err := sess.NewOrder(ctx, OrderRequest{
-		Domains: run.domains,
-		IPs:     run.ipStrs,
-		Profile: run.cert.Profile,
-	})
+	if err := run.assertOwnership(ctx); err != nil {
+		return CertificateBundle{}, err
+	}
+	order, err := sess.NewOrder(ctx, request)
 	if err != nil {
 		var problem *CAProblem
 		if errors.As(err, &problem) && problem != nil && problem.Status >= 400 && problem.Status < 500 {
 			// Definite 4xx rejection means the CA did not create an order.
 			run.op.Order = OrderCheckpoint{}
-			_ = run.checkpoint(ctx)
+			if persistErr := run.checkpoint(ctx); persistErr != nil {
+				return CertificateBundle{}, errors.Join(err, persistErr)
+			}
 			return CertificateBundle{}, err
 		}
 		// Ambiguous network/timeout/5xx error after checkpointing Ordering=true.
@@ -144,6 +153,9 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		if err := run.checkpoint(ctx); err != nil {
 			return CertificateBundle{}, err
 		}
+		if err := run.assertOwnership(ctx); err != nil {
+			return CertificateBundle{}, err
+		}
 		finOrder, err := sess.FinalizeOrder(ctx, order.FinalizeURL, csrDER)
 		if err != nil {
 			return CertificateBundle{}, err
@@ -173,36 +185,17 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 	if err != nil {
 		return CertificateBundle{}, err
 	}
-	leafSigner, err := ParsePrivateKey(run.op.Order.KeyPEM)
+	bundle, err := parseIssuedBundle(fullchainPEM, run.op.Order.KeyPEM, m.now())
 	if err != nil {
 		return CertificateBundle{}, err
 	}
-	leafPEM, chainPEM := SplitPEMChain(fullchainPEM)
-	if len(leafPEM) == 0 {
-		return CertificateBundle{}, errors.New("fastcert: CA returned empty certificate chain")
-	}
-	info, err := InspectPEMBytes(fullchainPEM, m.now())
-	if err != nil {
-		return CertificateBundle{}, err
-	}
-	pair, err := tlsKeyPairCheck(fullchainPEM, run.op.Order.KeyPEM, leafSigner)
-	if err != nil {
-		return CertificateBundle{}, err
-	}
-	_ = pair
-	if !candidateCoversTargets(info, run.domains, run.ips) {
+	if !candidateCoversTargets(bundle.Info, run.domains, run.ips) {
 		return CertificateBundle{}, &DiagnosticError{
 			Detail: "issued certificate does not cover all requested SANs",
 		}
 	}
-	return CertificateBundle{
-		CertURL:      order.CertificateURL,
-		LeafPEM:      leafPEM,
-		ChainPEM:     chainPEM,
-		FullchainPEM: fullchainPEM,
-		KeyPEM:       run.op.Order.KeyPEM,
-		Info:         info,
-	}, nil
+	bundle.CertURL = order.CertificateURL
+	return bundle, nil
 }
 
 func (run *flight) fulfillAuthorizations(ctx context.Context, sess Session, order Order, stack NetworkStack) error {
@@ -221,6 +214,28 @@ func (run *flight) fulfillAuthorizations(ctx context.Context, sess Session, orde
 		}
 		if auth.Status == "invalid" {
 			return ErrInvalidOrder
+		}
+		// The CA must not expand the host-authorized order identifiers. A
+		// wildcard authorization uses the base DNS identifier plus its flag.
+		switch auth.Type {
+		case "dns":
+			identifier := auth.Identifier
+			if auth.Wildcard && !strings.HasPrefix(identifier, "*.") {
+				identifier = "*." + identifier
+			}
+			normalized, err := normalizeCertDNSName(identifier)
+			if err != nil || !slices.Contains(run.domains, normalized) {
+				return &DiagnosticError{Detail: "CA authorization identifier is outside requested names", Err: ErrInvalidOrder}
+			}
+			auth.Identifier = normalized
+		case "ip":
+			ip, err := netip.ParseAddr(auth.Identifier)
+			if err != nil || ip.Zone() != "" || !slices.Contains(run.ips, ip.Unmap()) {
+				return &DiagnosticError{Detail: "CA authorization identifier is outside requested IPs", Err: ErrInvalidOrder}
+			}
+			auth.Identifier = ip.Unmap().String()
+		default:
+			return &DiagnosticError{Detail: "CA returned unsupported authorization identifier type", Err: ErrInvalidOrder}
 		}
 		var picked *Challenge
 		for i := range auth.Challenges {
@@ -243,27 +258,33 @@ func (run *flight) fulfillAuthorizations(ctx context.Context, sess Session, orde
 
 	switch run.op.ChallengeType {
 	case ChallengeDNS01:
-		prov, stateful, err := run.manager.resolveDNSProvider(ctx, run.cert.DNSProvider, run.cert.DNSCredentialID)
+		resolved, err := run.manager.resolveDNSProviderDetails(ctx, run.cert.DNSProvider, run.cert.DNSCredentialID)
 		if err != nil {
 			return err
 		}
+		prov := resolved.provider
 		var presented []struct {
-			rec    PendingDNSRecord
+			index  int
 			target DNSTarget
 		}
 		defer func() {
 			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer cancel()
-			for i := range presented {
-				if cerr := prov.CleanUp(cleanCtx, presented[i].target); cerr != nil {
-					if stateful {
-						run.op.DNSRecords[i].CleanupStatus = "cleanup_pending"
-					}
+			for _, item := range presented {
+				if err := run.assertOwnership(cleanCtx); err != nil {
+					break
+				}
+				r := &run.op.DNSRecords[item.index]
+				r.CleanupAttempts++
+				if cerr := prov.CleanUp(cleanCtx, item.target); cerr != nil {
+					dnsCleanupFailed(r, run.manager.now())
 				} else {
-					run.op.DNSRecords[i].CleanupStatus = "cleaned"
+					dnsCleanupSucceeded(r)
+				}
+				if err := run.checkpoint(cleanCtx); err != nil {
+					break
 				}
 			}
-			_ = run.checkpoint(cleanCtx)
 		}()
 
 		if err := run.step(ctx, "dns_present", ""); err != nil {
@@ -277,29 +298,27 @@ func (run *flight) fulfillAuthorizations(ctx context.Context, sess Session, orde
 				}
 			}
 			target := BuildDNSTarget(pa.auth.Identifier, pa.ch.KeyAuthorization, run.cert.DNSZone, run.cert.DNSCNAMETarget, 60)
-			rec := PendingDNSRecord{
-				Provider:      run.cert.DNSProvider,
-				CredentialID:  run.cert.DNSCredentialID,
-				Identifier:    pa.auth.Identifier,
-				FQDN:          target.FQDN,
-				EffectiveFQDN: target.EffectiveFQDN,
-				Value:         target.Value,
-				Zone:          target.Zone,
-				StatefulOnly:  stateful,
-				CleanupStatus: "pending",
+			rec, target, err := prepareDNSRecord(resolved, run.cert.DNSCredentialID, target)
+			if err != nil {
+				return err
 			}
-			// Persist pending DNS record BEFORE calling provider.Present for crash recovery.
+			// Checkpoint before any possible external mutation. Even a failed
+			// Present may have succeeded remotely: retain it for exact cleanup.
+			index := len(run.op.DNSRecords)
 			run.op.DNSRecords = append(run.op.DNSRecords, rec)
 			if err := run.checkpoint(ctx); err != nil {
 				return err
 			}
-			if err := prov.Present(ctx, target); err != nil {
+			if err := run.assertOwnership(ctx); err != nil {
 				return err
 			}
 			presented = append(presented, struct {
-				rec    PendingDNSRecord
+				index  int
 				target DNSTarget
-			}{rec: rec, target: target})
+			}{index, target})
+			if err := prov.Present(ctx, target); err != nil {
+				return err
+			}
 		}
 
 		if run.manager.dnsProp != nil {
@@ -427,6 +446,9 @@ func (run *flight) fulfillAuthorizations(ctx context.Context, sess Session, orde
 		return err
 	}
 	for _, pa := range pending {
+		if err := run.assertOwnership(ctx); err != nil {
+			return err
+		}
 		if err := sess.AcceptChallenge(ctx, pa.ch.URL); err != nil {
 			return err
 		}
@@ -499,85 +521,4 @@ func (run *flight) waitOrder(ctx context.Context, sess Session, orderURL string,
 		case <-timer.C:
 		}
 	}
-}
-
-func (m *Manager) loadOrCreateAccount(ctx context.Context, dirURL, email, eabKID string) (acmeAccountRecord, crypto.Signer, error) {
-	id := accountStorageID(dirURL, email, eabKID)
-	var rec acmeAccountRecord
-	err := getJSON(ctx, m.store, CollAccounts, id, &rec)
-	if err == nil && len(rec.KeyPEM) > 0 {
-		signer, perr := ParsePrivateKey(rec.KeyPEM)
-		if perr != nil {
-			return acmeAccountRecord{}, nil, perr
-		}
-		return rec, signer, nil
-	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return acmeAccountRecord{}, nil, err
-	}
-	signer, keyPEM, err := GeneratePrivateKey(KeyTypeEC256)
-	if err != nil {
-		return acmeAccountRecord{}, nil, err
-	}
-	rec = acmeAccountRecord{
-		Key:          id,
-		DirectoryURL: dirURL,
-		Email:        email,
-		EABKID:       eabKID,
-		KeyPEM:       keyPEM,
-	}
-	if err := putJSON(ctx, m.store, CollAccounts, id, rec); err != nil {
-		return acmeAccountRecord{}, nil, err
-	}
-	return rec, signer, nil
-}
-
-func tlsKeyPairCheck(fullchainPEM, keyPEM []byte, signer crypto.Signer) (struct{}, error) {
-	info, err := InspectPEMBytes(fullchainPEM, time.Now().UTC())
-	if err != nil {
-		return struct{}{}, err
-	}
-	if !info.Present {
-		return struct{}{}, errors.New("fastcert: missing leaf certificate")
-	}
-	leaf, err := parseFirstCert(fullchainPEM)
-	if err != nil {
-		return struct{}{}, err
-	}
-	if err := VerifyLeafMatchesSigner(leaf, signer); err != nil {
-		return struct{}{}, err
-	}
-	return struct{}{}, nil
-}
-
-func parseFirstCert(pemBytes []byte) ([]byte, error) {
-	b, _ := SplitPEMChain(pemBytes)
-	if len(b) == 0 {
-		return nil, errors.New("fastcert: missing CERTIFICATE PEM block")
-	}
-	parsed, err := x509ParseFirstDER(b)
-	if err != nil {
-		return nil, err
-	}
-	return parsed, nil
-}
-
-func x509ParseFirstDER(certPEM []byte) ([]byte, error) {
-	block, _ := pemDecode(certPEM)
-	if block == nil {
-		return nil, errors.New("fastcert: invalid certificate PEM")
-	}
-	return block.Bytes, nil
-}
-
-func parseIPList(raw []string) ([]netip.Addr, error) {
-	out := make([]netip.Addr, 0, len(raw))
-	for _, s := range raw {
-		a, err := netip.ParseAddr(s)
-		if err != nil {
-			return nil, fmt.Errorf("invalid IP %q: %w", s, err)
-		}
-		out = append(out, a.Unmap())
-	}
-	return out, nil
 }

@@ -8,14 +8,14 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "powerdns",
 		DisplayName: "PowerDNS",
 		Aliases:     []string{"pdns"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "server_url", Label: "Server URL", Required: true, EnvFallback: "PDNS_API_URL"},
+			{Key: "server_url", Aliases: []string{"api_url"}, Label: "Server URL", Required: true, EnvFallback: "PDNS_API_URL"},
 			{Key: "server_id", Label: "Server ID", EnvFallback: "PDNS_SERVER_ID"},
-			{Key: "api_token", Label: "API Token", Secret: true, Required: true, EnvFallback: "PDNS_API_KEY"},
+			{Key: "api_token", Aliases: []string{"api_key", "token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "PDNS_API_KEY"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&powerdns.Provider{

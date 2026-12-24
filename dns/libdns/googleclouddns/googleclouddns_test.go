@@ -7,7 +7,9 @@ import (
 )
 
 func TestGoogleCloudDNSConstruct(t *testing.T) {
-	googleclouddns.Register()
+	if err := googleclouddns.Register(); err != nil {
+		t.Fatal(err)
+	}
 	if googleclouddns.Descriptor().Name != "googleclouddns" {
 		t.Fatal("unexpected descriptor name")
 	}

@@ -9,14 +9,23 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/fastabc/fastkit/fsx"
+	"github.com/fastabc/fastkit/jsonx"
 )
+
+// ErrCommitPending means FileStore has made (or cannot rule out having made)
+// a durable commit decision, but could not complete recovery. Re-read through
+// the store to reconcile state; do not treat this error as a rolled-back
+// transaction or repeat an external side effect based on it.
+var ErrCommitPending = errors.New("fastcert: file store commit pending recovery")
+
+const maxFileEnvelopeBytes = 16 << 20
 
 type fileEnvelope struct {
 	Collection  string `json:"collection"`
@@ -28,88 +37,164 @@ type fileEnvelope struct {
 	Plaintext   []byte `json:"plaintext,omitempty"`
 }
 
-// FileStore is a durable local filesystem Store using 0700 directories, atomic
-// fsynced writes, cross-process file locking via fastkit/fsx, and optional Sealer encryption.
+// FileStore is a durable local filesystem Store. The root and all writers
+// must be operator-controlled. Multi-record commits use a durable redo
+// journal; every normal operation recovers a pending commit before observing
+// data. Older binaries do not understand the journal and must not co-open
+// or downgrade a store with pending recovery.
 type FileStore struct {
-	dir    string
-	roots  fsx.Roots
-	sealer Sealer
-	mu     sync.Mutex
+	dir         string
+	roots       fsx.Roots
+	sealer      Sealer
+	readOnly    bool
+	journalStep func(string) error // deterministic interruption seam
 }
 
 var _ Store = (*FileStore)(nil)
 
-// NewFileStore initializes a FileStore rooted at dir. When sealer is non-nil,
-// record payloads are encrypted at rest with collection/id-bound AAD.
+// NewFileStore initializes a local store. Existing record layout and
+// collection/id-bound envelope AAD remain unchanged.
 func NewFileStore(dir string, sealer Sealer) (*FileStore, error) {
+	return openFileStore(dir, sealer, false)
+}
+
+// NewReadOnlyFileStore opens an existing initialized store for diagnosis.
+// It never creates files or replays a pending journal. A pending transaction
+// is reported as ErrCommitPending and all mutation attempts are forbidden.
+func NewReadOnlyFileStore(dir string, sealer Sealer) (*FileStore, error) {
+	return openFileStore(dir, sealer, true)
+}
+
+func openFileStore(dir string, sealer Sealer, readOnly bool) (*FileStore, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("%w: store directory is required", ErrValidation)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	roots, err := fsx.NewRoots([]string{dir})
-	if err != nil {
-		return nil, err
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &FileStore{
-		dir:    abs,
-		roots:  roots,
-		sealer: sealer,
-	}, nil
+	if !readOnly {
+		if err = os.MkdirAll(abs, 0700); err != nil {
+			return nil, err
+		}
+	}
+	roots, err := fsx.NewRoots([]string{abs})
+	if err != nil {
+		return nil, err
+	}
+	root, err := roots.OpenRoot(abs)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Stat(".")
+	if err != nil || !info.IsDir() || !fsx.PermissionsAllow(info.Mode(), fsx.OperatorManaged) {
+		return nil, fs.ErrPermission
+	}
+	return &FileStore{dir: abs, roots: roots, sealer: sealer, readOnly: readOnly}, nil
 }
 
 func fileStoreAAD(collection, id string) []byte {
 	return fmt.Appendf(nil, "fastcert_file/%d:%s/%s", len(collection), collection, id)
 }
-
-func encodeRecordFilename(id string) string {
-	return hex.EncodeToString([]byte(id)) + ".json"
-}
-
-func encodeCollectionDir(collection string) string {
-	return hex.EncodeToString([]byte(collection))
-}
-
-func (s *FileStore) lockPath() string {
-	return filepath.Join(s.dir, ".fastcert.lock")
-}
-
-func (s *FileStore) acquireLock(ctx context.Context) (*fsx.Lock, error) {
-	return fsx.AcquireLockContext(ctx, s.lockPath(), 10*time.Millisecond)
-}
-
-func (s *FileStore) recordPath(collection, id string) (string, error) {
-	if collection == "" || id == "" {
-		return "", fmt.Errorf("%w: collection and id must be non-empty", ErrValidation)
+func encodeRecordFilename(id string) string        { return hex.EncodeToString([]byte(id)) + ".json" }
+func encodeCollectionDir(collection string) string { return hex.EncodeToString([]byte(collection)) }
+func recordRelative(collection, id string) (string, error) {
+	if collection == "" || id == "" || len(encodeRecordFilename(id)) > 255 || len(encodeCollectionDir(collection)) > 255 {
+		return "", fmt.Errorf("%w: invalid store collection or id", ErrValidation)
 	}
-	p := filepath.Join(s.dir, encodeCollectionDir(collection), encodeRecordFilename(id))
-	return s.roots.Check(p)
+	return filepath.Join(encodeCollectionDir(collection), encodeRecordFilename(id)), nil
 }
 
-func (s *FileStore) readEnvelope(collection, id string) (fileEnvelope, error) {
-	p, err := s.recordPath(collection, id)
+func (s *FileStore) locked(ctx context.Context, fn func(*os.Root) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := s.roots.OpenRoot(s.dir)
 	if err != nil {
-		return fileEnvelope{}, err
+		return err
 	}
-	raw, err := os.ReadFile(p)
-	if errors.Is(err, fs.ErrNotExist) {
-		return fileEnvelope{}, ErrNotFound
+	defer root.Close()
+	// Keep the existing separate lock identity; the HTTPS owner may already
+	// hold a directory-inode lock on the state root.
+	const lockName = ".fastcert.lock"
+	checkLock := func(allowMissing bool) error {
+		info, err := root.Lstat(lockName)
+		if errors.Is(err, fs.ErrNotExist) && allowMissing {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || !fsx.PermissionsAllow(info.Mode(), fsx.OwnerOnly) {
+			return fs.ErrPermission
+		}
+		return nil
 	}
+	if err := checkLock(!s.readOnly); err != nil {
+		return err
+	}
+	lock, err := fsx.AcquireLockContext(ctx, filepath.Join(s.dir, lockName), 10*time.Millisecond)
 	if err != nil {
-		return fileEnvelope{}, err
+		return err
 	}
+	defer lock.Release()
+	if err := checkLock(false); err != nil {
+		return err
+	}
+	// Ensure the pinned root is still the directory guarded by this lock.
+	again, err := s.roots.OpenRoot(s.dir)
+	if err != nil {
+		return err
+	}
+	a, e1 := again.Stat(".")
+	b, e2 := root.Stat(".")
+	_ = again.Close()
+	if e1 != nil || e2 != nil || !os.SameFile(a, b) {
+		return fs.ErrPermission
+	}
+	if err := s.recoverJournal(root); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fn(root)
+}
+
+func envelopeFromBytes(raw []byte, collection, id string) (fileEnvelope, error) {
 	var env fileEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return fileEnvelope{}, fmt.Errorf("fastcert: decode store record: %w", err)
+	err := jsonx.DecodeBytes(raw, maxFileEnvelopeBytes, &env, jsonx.Options{RequireObject: true, RejectNull: true, DuplicateKeys: jsonx.StructFold, DisallowUnknownFields: true})
+	if err != nil || env.Collection != collection || env.ID != id || env.Revision == 0 ||
+		(env.Encrypted && (env.Ciphertext == "" || len(env.Plaintext) > 0)) || (!env.Encrypted && env.Ciphertext != "") {
+		return fileEnvelope{}, errors.New("fastcert: invalid store record envelope")
 	}
 	return env, nil
 }
 
+func (s *FileStore) readEnvelope(root *os.Root, collection, id string) (fileEnvelope, []byte, error) {
+	path, err := recordRelative(collection, id)
+	if err != nil {
+		return fileEnvelope{}, nil, err
+	}
+	raw, err := fsx.ReadRegularAt(root, path, fsx.ReadPolicy{MaxBytes: maxFileEnvelopeBytes, Permissions: fsx.OwnerOnly, RequireNonEmpty: true})
+	if errors.Is(err, fs.ErrNotExist) {
+		return fileEnvelope{}, nil, ErrNotFound
+	}
+	if err != nil {
+		return fileEnvelope{}, nil, err
+	}
+	env, err := envelopeFromBytes(raw, collection, id)
+	return env, raw, err
+}
+
+type storeCause struct {
+	message string
+	cause   error
+}
+
+func (e storeCause) Error() string { return e.message }
+func (e storeCause) Unwrap() error { return e.cause }
 func (s *FileStore) decodeRecord(env fileEnvelope) (Record, error) {
 	var data []byte
 	if env.Encrypted {
@@ -118,340 +203,234 @@ func (s *FileStore) decodeRecord(env fileEnvelope) (Record, error) {
 		}
 		plain, err := s.sealer.Open(env.Ciphertext, fileStoreAAD(env.Collection, env.ID))
 		if err != nil {
-			return Record{}, fmt.Errorf("fastcert: decrypt record %s/%s: %w", env.Collection, env.ID, err)
+			return Record{}, storeCause{"fastcert: decrypt record failed", err}
 		}
 		data = plain
 	} else {
 		data = append([]byte(nil), env.Plaintext...)
 	}
-	return Record{
-		Collection: env.Collection,
-		ID:         env.ID,
-		Data:       data,
-		UpdatedAt:  time.UnixMilli(env.UpdatedAtMS).UTC(),
-		Revision:   env.Revision,
-	}, nil
+	return Record{Collection: env.Collection, ID: env.ID, Data: data, UpdatedAt: time.UnixMilli(env.UpdatedAtMS).UTC(), Revision: env.Revision}, nil
 }
-
-func (s *FileStore) writeRecord(collection, id string, data []byte, prevRev uint64) (uint64, error) {
-	colDir := filepath.Join(s.dir, encodeCollectionDir(collection))
-	checkedCol, err := s.roots.Check(colDir)
-	if err != nil {
-		return 0, err
-	}
-	if err := os.MkdirAll(checkedCol, 0o700); err != nil {
-		return 0, err
-	}
-	p, err := s.recordPath(collection, id)
-	if err != nil {
-		return 0, err
-	}
-	rev := prevRev + 1
-	env := fileEnvelope{
-		Collection:  collection,
-		ID:          id,
-		UpdatedAtMS: time.Now().UTC().UnixMilli(),
-		Revision:    rev,
-	}
+func (s *FileStore) encodeRecord(r Record) ([]byte, error) {
+	env := fileEnvelope{Collection: r.Collection, ID: r.ID, UpdatedAtMS: r.UpdatedAt.UnixMilli(), Revision: r.Revision}
 	if s.sealer != nil {
-		ct, err := s.sealer.Seal(data, fileStoreAAD(collection, id))
+		ct, err := s.sealer.Seal(r.Data, fileStoreAAD(r.Collection, r.ID))
 		if err != nil {
-			return 0, fmt.Errorf("fastcert: encrypt record %s/%s: %w", collection, id, err)
+			return nil, storeCause{"fastcert: encrypt record failed", err}
 		}
-		env.Encrypted = true
-		env.Ciphertext = ct
+		if ct == "" {
+			return nil, errors.New("fastcert: empty sealed record")
+		}
+		env.Encrypted, env.Ciphertext = true, ct
 	} else {
-		env.Plaintext = data
+		env.Plaintext = r.Data
 	}
 	raw, err := json.Marshal(env)
-	if err != nil {
-		return 0, err
+	if err == nil && len(raw) > maxFileEnvelopeBytes {
+		return nil, fmt.Errorf("%w: file record too large", ErrValidation)
 	}
-	if _, err := fsx.WriteFileAtomicWithOptions(p, raw, fsx.WriteOptions{
-		Perm:     0o600,
-		SyncFile: true,
-		SyncDir:  true,
-	}); err != nil {
-		return 0, err
-	}
-	return rev, nil
+	return raw, err
 }
 
-func (s *FileStore) readMeta(collection string) ([]RecordMeta, error) {
-	colDir := filepath.Join(s.dir, encodeCollectionDir(collection))
-	checkedCol, err := s.roots.Check(colDir)
-	if err != nil {
-		return nil, err
+func (s *FileStore) eachEnvelope(root *os.Root, collection string, fn func(fileEnvelope) error) error {
+	if collection == "" || len(encodeCollectionDir(collection)) > 255 {
+		return fmt.Errorf("%w: invalid collection", ErrValidation)
 	}
-	entries, err := os.ReadDir(checkedCol)
+	name := encodeCollectionDir(collection)
+	st, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	meta := make([]RecordMeta, 0, len(entries))
+	if !st.IsDir() || !fsx.PermissionsAllow(st.Mode(), fsx.OperatorManaged) {
+		return fs.ErrPermission
+	}
+	entries, err := fs.ReadDir(root.FS(), name)
+	if err != nil {
+		return err
+	}
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+		if filepath.Ext(e.Name()) != ".json" {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(checkedCol, e.Name()))
+		id, err := hex.DecodeString(e.Name()[:len(e.Name())-5])
+		if err != nil || encodeRecordFilename(string(id)) != e.Name() {
+			return errors.New("fastcert: invalid store record filename")
+		}
+		env, _, err := s.readEnvelope(root, collection, string(id))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		// Unmarshal only header metadata so encrypted records are never decrypted here.
-		var hdr struct {
-			Collection  string `json:"collection"`
-			ID          string `json:"id"`
-			UpdatedAtMS int64  `json:"updated_at_ms"`
-			Revision    uint64 `json:"revision"`
-		}
-		if err := json.Unmarshal(raw, &hdr); err != nil {
-			return nil, fmt.Errorf("fastcert: decode store meta: %w", err)
-		}
-		meta = append(meta, RecordMeta{
-			Collection: hdr.Collection,
-			ID:         hdr.ID,
-			UpdatedAt:  time.UnixMilli(hdr.UpdatedAtMS).UTC(),
-			Revision:   hdr.Revision,
-		})
-	}
-	sort.Slice(meta, func(i, j int) bool { return meta[i].ID < meta[j].ID })
-	return meta, nil
-}
-
-func (s *FileStore) Get(ctx context.Context, collection, id string) (Record, error) {
-	if err := ctx.Err(); err != nil {
-		return Record{}, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock, err := s.acquireLock(ctx)
-	if err != nil {
-		return Record{}, err
-	}
-	defer func() { _ = lock.Release() }()
-	env, err := s.readEnvelope(collection, id)
-	if err != nil {
-		return Record{}, err
-	}
-	return s.decodeRecord(env)
-}
-
-func (s *FileStore) Put(ctx context.Context, collection, id string, data []byte) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock, err := s.acquireLock(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Release() }()
-	var prevRev uint64
-	if env, err := s.readEnvelope(collection, id); err == nil {
-		prevRev = env.Revision
-	}
-	_, err = s.writeRecord(collection, id, data, prevRev)
-	return err
-}
-
-func (s *FileStore) Delete(ctx context.Context, collection, id string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock, err := s.acquireLock(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Release() }()
-	p, err := s.recordPath(collection, id)
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-func (s *FileStore) List(ctx context.Context, collection string) ([]Record, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock, err := s.acquireLock(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = lock.Release() }()
-	return s.listUnlocked(collection)
-}
-
-func (s *FileStore) listUnlocked(collection string) ([]Record, error) {
-	meta, err := s.readMeta(collection)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Record, 0, len(meta))
-	for _, m := range meta {
-		env, err := s.readEnvelope(collection, m.ID)
-		if err != nil {
-			return nil, err
-		}
-		rec, err := s.decodeRecord(env)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, rec)
-	}
-	return out, nil
-}
-
-func (s *FileStore) ListMeta(ctx context.Context, collection string) ([]RecordMeta, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock, err := s.acquireLock(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = lock.Release() }()
-	return s.readMeta(collection)
-}
-
-// WithTx serializes transactions with an exclusive cross-process file lock and
-// buffers mutations until fn succeeds.
-func (s *FileStore) WithTx(ctx context.Context, fn func(tx Tx) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock, err := s.acquireLock(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Release() }()
-
-	tx := &fileTx{
-		store:   s,
-		pending: make(map[fileRecordKey]filePendingOp),
-	}
-	if err := fn(tx); err != nil {
-		return err
-	}
-	for k, op := range tx.pending {
-		if op.deleted {
-			p, err := s.recordPath(k.collection, k.id)
-			if err != nil {
-				return err
-			}
-			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			continue
-		}
-		var prevRev uint64
-		if env, err := s.readEnvelope(k.collection, k.id); err == nil {
-			prevRev = env.Revision
-		}
-		if _, err := s.writeRecord(k.collection, k.id, op.data, prevRev); err != nil {
+		if err := fn(env); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-
-type fileRecordKey struct {
-	collection string
-	id         string
+func (s *FileStore) get(root *os.Root, collection, id string) (Record, error) {
+	env, _, err := s.readEnvelope(root, collection, id)
+	if err != nil {
+		return Record{}, err
+	}
+	return s.decodeRecord(env)
+}
+func (s *FileStore) list(root *os.Root, collection string) ([]Record, error) {
+	out := make([]Record, 0)
+	err := s.eachEnvelope(root, collection, func(env fileEnvelope) error {
+		r, err := s.decodeRecord(env)
+		if err != nil {
+			return err
+		}
+		out = append(out, r)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+func (s *FileStore) meta(root *os.Root, collection string) ([]RecordMeta, error) {
+	out := make([]RecordMeta, 0)
+	err := s.eachEnvelope(root, collection, func(e fileEnvelope) error {
+		out = append(out, RecordMeta{Collection: e.Collection, ID: e.ID, UpdatedAt: time.UnixMilli(e.UpdatedAtMS).UTC(), Revision: e.Revision})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+func (s *FileStore) Get(ctx context.Context, collection, id string) (r Record, e error) {
+	e = s.locked(ctx, func(root *os.Root) error { r, e = s.get(root, collection, id); return e })
+	return
+}
+func (s *FileStore) List(ctx context.Context, collection string) (r []Record, e error) {
+	e = s.locked(ctx, func(root *os.Root) error { r, e = s.list(root, collection); return e })
+	return
+}
+func (s *FileStore) ListMeta(ctx context.Context, collection string) (r []RecordMeta, e error) {
+	e = s.locked(ctx, func(root *os.Root) error { r, e = s.meta(root, collection); return e })
+	return
+}
+func (s *FileStore) Put(ctx context.Context, collection, id string, data []byte) error {
+	return s.WithTx(ctx, func(tx Tx) error { return tx.Put(ctx, collection, id, data) })
+}
+func (s *FileStore) Delete(ctx context.Context, collection, id string) error {
+	return s.WithTx(ctx, func(tx Tx) error { return tx.Delete(ctx, collection, id) })
+}
+func (s *FileStore) WithTx(ctx context.Context, fn func(Tx) error) error {
+	return s.locked(ctx, func(root *os.Root) error {
+		t := &fileTx{store: s, root: root, pending: make(map[fileRecordKey]filePendingOp)}
+		if err := fn(t); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return s.commitJournal(ctx, root, t.pending)
+	})
 }
 
+type fileRecordKey struct{ collection, id string }
 type filePendingOp struct {
-	deleted bool
-	data    []byte
-	rev     uint64
+	deleted  bool
+	record   Record
+	previous string
 }
-
 type fileTx struct {
 	store   *FileStore
+	root    *os.Root
 	pending map[fileRecordKey]filePendingOp
 }
 
 func (t *fileTx) Fence(ctx context.Context, key string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	sum := sha256.Sum256([]byte(key))
-	bucket := hex.EncodeToString(sum[:1])
-	marker := base64.RawURLEncoding.EncodeToString(sum[:8])
-	return t.Put(ctx, CollFences, bucket, []byte(marker))
+	return t.Put(ctx, CollFences, hex.EncodeToString(sum[:1]), []byte(base64.RawURLEncoding.EncodeToString(sum[:8])))
 }
-
 func (t *fileTx) Get(ctx context.Context, collection, id string) (Record, error) {
 	if err := ctx.Err(); err != nil {
 		return Record{}, err
 	}
-	k := fileRecordKey{collection: collection, id: id}
-	if op, ok := t.pending[k]; ok {
+	if op, ok := t.pending[fileRecordKey{collection, id}]; ok {
 		if op.deleted {
 			return Record{}, ErrNotFound
 		}
-		return Record{
-			Collection: collection,
-			ID:         id,
-			Data:       append([]byte(nil), op.data...),
-			UpdatedAt:  time.Now().UTC(),
-			Revision:   op.rev,
-		}, nil
+		r := op.record
+		r.Data = append([]byte(nil), r.Data...)
+		return r, nil
 	}
-	env, err := t.store.readEnvelope(collection, id)
-	if err != nil {
-		return Record{}, err
-	}
-	return t.store.decodeRecord(env)
+	return t.store.get(t.root, collection, id)
 }
-
+func (t *fileTx) previous(collection, id string) (filePendingOp, error) {
+	if op, ok := t.pending[fileRecordKey{collection, id}]; ok {
+		return op, nil
+	}
+	env, raw, err := t.store.readEnvelope(t.root, collection, id)
+	if errors.Is(err, ErrNotFound) {
+		return filePendingOp{deleted: true}, nil
+	}
+	if err != nil {
+		return filePendingOp{}, err
+	}
+	// Applying a replacement or deletion to undecryptable/corrupt data is not
+	// an ordinary update. Fail rather than silently reinitialize its revision.
+	r, err := t.store.decodeRecord(env)
+	if err != nil {
+		return filePendingOp{}, err
+	}
+	return filePendingOp{record: r, previous: digestBytes(raw)}, nil
+}
 func (t *fileTx) Put(ctx context.Context, collection, id string, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	k := fileRecordKey{collection: collection, id: id}
-	var rev uint64
-	if op, ok := t.pending[k]; ok {
-		rev = op.rev + 1
-	} else if env, err := t.store.readEnvelope(collection, id); err == nil {
-		rev = env.Revision + 1
-	} else {
-		rev = 1
+	if t.store.readOnly {
+		return ErrForbidden
 	}
-	t.pending[k] = filePendingOp{
-		data: append([]byte(nil), data...),
-		rev:  rev,
+	op, err := t.previous(collection, id)
+	if err != nil {
+		return err
 	}
+	var rev uint64 = 1
+	if !op.deleted {
+		if op.record.Revision == math.MaxUint64 {
+			return ErrConflict
+		}
+		rev = op.record.Revision + 1
+	}
+	op.deleted = false
+	op.record = Record{Collection: collection, ID: id, Data: append([]byte(nil), data...), Revision: rev, UpdatedAt: time.Now().UTC().Truncate(time.Millisecond)}
+	t.pending[fileRecordKey{collection, id}] = op
 	return nil
 }
-
 func (t *fileTx) Delete(ctx context.Context, collection, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	t.pending[fileRecordKey{collection: collection, id: id}] = filePendingOp{deleted: true}
+	if t.store.readOnly {
+		return ErrForbidden
+	}
+	op, err := t.previous(collection, id)
+	if err != nil {
+		return err
+	}
+	op.deleted = true
+	op.record = Record{}
+	key := fileRecordKey{collection, id}
+	if op.previous == "" {
+		delete(t.pending, key)
+	} else {
+		t.pending[key] = op
+	}
 	return nil
 }
-
 func (t *fileTx) List(ctx context.Context, collection string) ([]Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	base, err := t.store.listUnlocked(collection)
+	base, err := t.store.list(t.root, collection)
 	if err != nil {
 		return nil, err
 	}
@@ -460,19 +439,14 @@ func (t *fileTx) List(ctx context.Context, collection string) ([]Record, error) 
 		merged[r.ID] = r
 	}
 	for k, op := range t.pending {
-		if k.collection != collection {
-			continue
-		}
-		if op.deleted {
-			delete(merged, k.id)
-			continue
-		}
-		merged[k.id] = Record{
-			Collection: collection,
-			ID:         k.id,
-			Data:       append([]byte(nil), op.data...),
-			UpdatedAt:  time.Now().UTC(),
-			Revision:   op.rev,
+		if k.collection == collection {
+			if op.deleted {
+				delete(merged, k.id)
+			} else {
+				r := op.record
+				r.Data = append([]byte(nil), r.Data...)
+				merged[k.id] = r
+			}
 		}
 	}
 	out := make([]Record, 0, len(merged))
@@ -482,28 +456,36 @@ func (t *fileTx) List(ctx context.Context, collection string) ([]Record, error) 
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
-
 func (t *fileTx) ListMeta(ctx context.Context, collection string) ([]RecordMeta, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	recs, err := t.List(ctx, collection)
+	base, err := t.store.meta(t.root, collection)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]RecordMeta, 0, len(recs))
-	for _, r := range recs {
-		out = append(out, RecordMeta{
-			Collection: r.Collection,
-			ID:         r.ID,
-			UpdatedAt:  r.UpdatedAt,
-			Revision:   r.Revision,
-		})
+	merged := make(map[string]RecordMeta, len(base))
+	for _, r := range base {
+		merged[r.ID] = r
 	}
+	for k, op := range t.pending {
+		if k.collection == collection {
+			if op.deleted {
+				delete(merged, k.id)
+			} else {
+				r := op.record
+				merged[k.id] = RecordMeta{Collection: r.Collection, ID: r.ID, UpdatedAt: r.UpdatedAt, Revision: r.Revision}
+			}
+		}
+	}
+	out := make([]RecordMeta, 0, len(merged))
+	for _, r := range merged {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
-
-func (t *fileTx) WithTx(ctx context.Context, fn func(tx Tx) error) error {
+func (t *fileTx) WithTx(ctx context.Context, fn func(Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

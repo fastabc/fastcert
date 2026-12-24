@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastkit/httpx"
 	"github.com/fastabc/fastkit/httpx/sse"
 )
@@ -19,9 +20,9 @@ func (a *api) listRuns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	views := make([]operationView, 0, len(runs))
+	views := make([]presentation.Run, 0, len(runs))
 	for _, r := range runs {
-		views = append(views, publicOperation(r))
+		views = append(views, presentation.Operation(r))
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, views)
 }
@@ -43,7 +44,7 @@ func (a *api) getRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, publicOperation(op))
+	_ = httpx.WriteJSON(w, http.StatusOK, presentation.Operation(op))
 }
 
 func terminal(state string) bool {
@@ -75,8 +76,16 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
-	write := func(ev fastcert.RunEvent) bool {
-		data, err := json.Marshal(ev)
+	var lastState, lastStage string
+	write := func(ev fastcert.RunEvent, errorCode string) bool {
+		if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, "certificates.runs") != nil {
+			return false
+		}
+		ev.Message = presentation.Diagnostic(ev.Message)
+		data, err := json.Marshal(struct {
+			fastcert.RunEvent
+			ErrorCode string `json:"error_code,omitempty"`
+		}{ev, errorCode})
 		if err != nil {
 			return false
 		}
@@ -84,28 +93,50 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		flusher.Flush()
+		lastState, lastStage = ev.State, ev.Stage
 		return true
 	}
-	snapshot := func(op fastcert.Operation) {
-		write(fastcert.RunEvent{Event: op.State, State: op.State, RunID: op.OperationID, CertID: op.CertID, Stage: op.Stage, Message: op.ErrorDetail, Timestamp: op.UpdatedAt})
+	// Local broker messages retain their full sequence. A remote replica has
+	// no local history, so emit changed durable phases (not an event log).
+	snapshot := func(op fastcert.Operation) bool {
+		if !terminal(op.State) && lastState == op.State && lastStage == op.Stage {
+			return true
+		}
+		message := presentation.Diagnostic(op.ErrorDetail)
+		if message == "" {
+			message = op.ErrorCode
+		}
+		if message == "" {
+			message = op.State
+		}
+		return write(fastcert.RunEvent{Event: op.State, State: op.State, RunID: op.OperationID, CertID: op.CertID, Stage: op.Stage, Message: message, Timestamp: op.UpdatedAt}, op.ErrorCode)
 	}
 	consume := func(ev fastcert.RunEvent) bool {
 		if !terminal(ev.State) {
-			return write(ev)
+			return write(ev, "")
 		}
 		// A broker notification is not proof of a committed outcome (e.g. an old
 		// replay after reset). Use the scoped, durable ledger for the terminal event.
 		latest, err := a.scopedRun(r)
-		if err == nil && terminal(latest.State) {
-			snapshot(latest)
+		if err != nil {
+			return false
 		}
-		return false
+		if terminal(latest.State) {
+			snapshot(latest)
+			return false
+		}
+		// A delayed terminal frame may predate a newer dispatch. Ignore it.
+		return true
 	}
 	// Replay the bounded local history even for completed runs.
 	for {
 		select {
 		case ev, ok := <-ch:
-			if !ok || !consume(ev) {
+			if !ok {
+				ch = nil
+				goto live
+			}
+			if !consume(ev) {
 				return
 			}
 		default:
@@ -113,8 +144,12 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 live:
-	if terminal(op.State) {
-		snapshot(op)
+	// Initial status can be stale if the replay raced with a new dispatch.
+	op, err = a.scopedRun(r)
+	if err != nil {
+		return
+	}
+	if !snapshot(op) || terminal(op.State) {
 		return
 	}
 	// A broker may drop a frame for a slow subscriber or another node may own the run.
@@ -125,16 +160,24 @@ live:
 		case <-r.Context().Done():
 			return
 		case ev, ok := <-ch:
-			if !ok || !consume(ev) {
+			if !ok {
+				if latest, err := a.scopedRun(r); err == nil && terminal(latest.State) {
+					snapshot(latest)
+				}
+				return
+			}
+			if !consume(ev) {
 				return
 			}
 		case <-ticker.C:
+			if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, "certificates.runs") != nil {
+				return
+			}
 			op, err = a.scopedRun(r)
 			if err != nil {
 				return
 			}
-			if terminal(op.State) {
-				snapshot(op)
+			if !snapshot(op) || terminal(op.State) {
 				return
 			}
 		}

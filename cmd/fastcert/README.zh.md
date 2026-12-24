@@ -27,6 +27,8 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 
 ### 下载预构建二进制（GitHub Releases）
 
+新增 CLI GitHub Release 使用真正的 `cmd/fastcert/vX.Y.Z` 标签；历史根标签 CLI 归档仍支持安装。根源码 tag 不触发二进制制品发布。详见[发布验收](../../docs/releasing.zh.md)。
+
 [GitHub Releases](https://github.com/fastabc/fastcert/releases) 提供 `linux`、`darwin`、`windows`（`amd64` / `arm64`）两种变体的预编译包与 `SHA256SUMS` 校验清单：
 - `fastcert_<version>_<os>_<arch>.tar.gz`（Windows 为 `.zip`）— 内置全部 32 家 `libdns` 提供商
 - `fastcert-lite_<version>_<os>_<arch>.tar.gz`（Windows 为 `.zip`）— 仅含 26 家轻量 `libdns` 提供商（不含 6 大云 SDK）
@@ -47,9 +49,12 @@ cd cmd/fastcert && go build -ldflags="-s -w" -tags fastcert_lite -o fastcert-lit
 ### 通过 `go install` 安装
 
 ```sh
-go install github.com/fastabc/fastcert/cmd/fastcert@latest
+# 仅在对应真实嵌套模块及依赖发布后使用指定实际版本：
+# go install github.com/fastabc/fastcert/cmd/fastcert@vX.Y.Z
 # 26 家轻量版：
-go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@latest
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@vX.Y.Z
+# 当前开发 checkout：使用同仓联调安装
+cd cmd/fastcert && go install .
 ```
 
 验证版本与内置厂商数：
@@ -73,7 +78,7 @@ fastcert dns env cloudflare >> .env
 # 编辑 .env 填入 CLOUDFLARE_DNS_API_TOKEN
 
 # 申请根域 + 泛域名证书（自动加载 .env 与进程环境变量）
-fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare
+fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare --dns.zone example.com
 ```
 
 也可以像 `lego` 一样直接通过命令行前缀环境变量运行：

@@ -2,7 +2,12 @@ package fastcert
 
 import (
 	"context"
+	"fmt"
+	"github.com/fastabc/fastkit/netx/ssrf"
+	"math"
+	"net/netip"
 	"strings"
+	"time"
 )
 
 // PreflightItem describes a single pre-issuance readiness check result.
@@ -12,125 +17,195 @@ type PreflightItem struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// Preflight runs non-mutating readiness checks for a certificate specification.
-func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]PreflightItem, error) {
-	var items []PreflightItem
-	if m.now().Year() < 2024 {
-		items = append(items, PreflightItem{
-			Check:  "clock",
-			Status: "error",
-			Detail: "system clock is before 2024",
-		})
-	} else {
-		items = append(items, PreflightItem{Check: "clock", Status: "ok"})
+// normalizeCertificateSpec is the common pure configuration grammar used by
+// Configure, Preflight and Issue. Host/network readiness is checked separately.
+func normalizeCertificateSpec(rec CertificateRecord, defaultCA string) (CertificateRecord, []string, []netip.Addr, error) {
+	fail := func(reason string) (CertificateRecord, []string, []netip.Addr, error) {
+		return CertificateRecord{}, nil, nil, fmt.Errorf("%w: %s", ErrValidation, reason)
 	}
-
+	if rec.Deploy.ReloadCmd != "" {
+		return fail("reload_cmd is forbidden; use DeployHook")
+	}
+	if rec.RenewBeforeSeconds < 0 || rec.RenewBeforeSeconds > math.MaxInt64/int64(time.Second) {
+		return fail("invalid renewal lead")
+	}
 	domains, ips, err := NormalizeTargets(rec.Domains, rec.IPs)
 	if err != nil {
-		items = append(items, PreflightItem{
-			Check:  "targets",
-			Status: "error",
-			Detail: err.Error(),
-		})
+		return CertificateRecord{}, nil, nil, err
+	}
+	if len(domains) == 0 && len(ips) == 0 {
+		return fail("at least one domain or IP is required")
+	}
+	rec.Domains = domains
+	rec.IPs = make([]string, len(ips))
+	for i, ip := range ips {
+		rec.IPs[i] = ip.String()
+	}
+	if rec.CA == "" {
+		rec.CA = defaultCA
+	}
+	if rec.CA == "" {
+		rec.CA = CALetsEncrypt
+	}
+	switch rec.CA {
+	case CALetsEncrypt, CALetsEncryptStaging, CASelfSigned:
+	case CACustom:
+		rec.CustomDirectoryURL = strings.TrimSpace(rec.CustomDirectoryURL)
+		if rec.CustomDirectoryURL == "" {
+			return fail("custom_directory_url is required")
+		}
+	default:
+		return fail("unsupported CA")
+	}
+	rec.KeyType = strings.ToLower(strings.TrimSpace(rec.KeyType))
+	if rec.KeyType == "" {
+		rec.KeyType = KeyTypeEC256
+	}
+	switch rec.KeyType {
+	case KeyTypeEC256, KeyTypeEC384, KeyTypeRSA2048:
+	default:
+		return fail("unsupported key type")
+	}
+	rec.Profile = strings.TrimSpace(rec.Profile)
+	if rec.Profile == "" {
+		rec.Profile = ProfileAuto
+	}
+	if len(rec.Profile) > 128 || strings.ContainsAny(rec.Profile, "\r\n\t ") {
+		return fail("invalid issuance profile")
+	}
+	rec.ChallengeType = strings.ToLower(strings.TrimSpace(rec.ChallengeType))
+	if rec.ChallengeType == "" {
+		rec.ChallengeType = ChallengeHTTP01
+	}
+	switch rec.ChallengeType {
+	case ChallengeHTTP01, ChallengeTLSALPN01, ChallengeDNS01:
+	default:
+		return fail("unsupported challenge type")
+	}
+	rec.DNSProvider = normalizeProviderName(rec.DNSProvider)
+	if rec.CA != CASelfSigned {
+		if rec.ChallengeType == ChallengeDNS01 && len(ips) > 0 {
+			return fail("dns-01 does not support IP SANs")
+		}
+		if rec.ChallengeType != ChallengeDNS01 && containsWildcard(domains) {
+			return fail("wildcard domains require dns-01")
+		}
+	}
+	return rec, domains, ips, nil
+}
+
+// checkDirectoryPolicy validates the CA URL without network access, using
+// exactly the policy that the real issuer's HTTP client receives.
+func (m *Manager) checkDirectoryPolicy(rec CertificateRecord) error {
+	if rec.CA == CASelfSigned {
+		return nil
+	}
+	directory, err := m.resolveDirectoryURL(rec)
+	if err != nil {
+		return err
+	}
+	p := m.ssrfPolicy
+	p.AllowLoopback = p.AllowLoopback || m.allowLoopback
+	p.AllowPlainHTTP = p.AllowPlainHTTP || m.allowPlainHTTP
+	if err := ssrf.ValidateURL(directory, p); err != nil {
+		return &DiagnosticError{Detail: "CA directory URL is invalid or blocked by host network policy", Err: err}
+	}
+	return nil
+}
+
+func validEAB(eab EABConfig) bool { return (eab.KID == "") == (eab.HMACKey == "") }
+
+func (m *Manager) checkDomainProof(ctx context.Context, domains, ips []string) error {
+	if m.domainProof == nil {
+		return nil
+	}
+	proofs, err := m.domainProof.Check(ctx, domains, ips)
+	if err != nil {
+		return err
+	}
+	want := make(map[string]bool, len(domains)+len(ips))
+	for _, d := range domains {
+		want[d] = true
+	}
+	for _, ip := range ips {
+		want[ip] = true
+	}
+	for _, p := range proofs {
+		if !p.Verified || !want[p.Identifier] {
+			return &DiagnosticError{Detail: "identifier ownership verification failed or returned unexpected identifiers"}
+		}
+		delete(want, p.Identifier)
+	}
+	if len(want) != 0 {
+		return &DiagnosticError{Detail: "identifier ownership verification did not cover every requested identifier"}
+	}
+	return nil
+}
+
+// Preflight runs non-mutating readiness checks for the same specification
+// grammar as Configure and Issue. It performs no order creation or DNS writes.
+func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]PreflightItem, error) {
+	items := []PreflightItem{{Check: "clock", Status: "ok"}}
+	if m.now().Year() < 2024 {
+		items[0] = PreflightItem{Check: "clock", Status: "error", Detail: "system clock is before 2024"}
+	}
+	settings, err := m.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rec, domains, _, err := normalizeCertificateSpec(rec, settings.DefaultCA)
+	if err != nil {
+		return append(items, PreflightItem{Check: "configuration", Status: "error", Detail: SanitizeDiagnosticDetail(err.Error())}), nil
+	}
+	items = append(items, PreflightItem{Check: "targets", Status: "ok"})
+	if err := m.checkDirectoryPolicy(rec); err != nil {
+		items = append(items, PreflightItem{Check: "directory", Status: "error", Detail: FailureDetail(err)})
 		return items, nil
 	}
-	ipStrs := make([]string, len(ips))
-	for i, ip := range ips {
-		ipStrs[i] = ip.String()
-	}
-
 	if m.domainProof != nil {
-		proofs, err := m.domainProof.Check(ctx, domains, ipStrs)
+		err := m.checkDomainProof(ctx, domains, rec.IPs)
 		if err != nil {
-			items = append(items, PreflightItem{
-				Check:  "domain_proof",
-				Status: "error",
-				Detail: FailureDetail(err),
-			})
+			detail := FailureDetail(err)
+			if detail == "" {
+				detail = "identifier ownership verification failed"
+			}
+			items = append(items, PreflightItem{Check: "domain_proof", Status: "error", Detail: detail})
 		} else {
-			unverified := 0
-			for _, p := range proofs {
-				if !p.Verified {
-					unverified++
-				}
-			}
-			if unverified > 0 {
-				items = append(items, PreflightItem{
-					Check:  "domain_proof",
-					Status: "error",
-					Detail: "one or more identifiers failed ownership verification",
-				})
-			} else {
-				items = append(items, PreflightItem{Check: "domain_proof", Status: "ok"})
-			}
+			items = append(items, PreflightItem{Check: "domain_proof", Status: "ok"})
 		}
 	}
-
-	if rec.EAB.KID != "" || rec.EAB.HMACKey != "" {
-		if rec.EAB.KID == "" || rec.EAB.HMACKey == "" {
-			items = append(items, PreflightItem{
-				Check:  "eab",
-				Status: "error",
-				Detail: "both eab kid and hmac_key are required",
-			})
-		} else {
-			items = append(items, PreflightItem{Check: "eab", Status: "ok"})
-		}
+	if rec.CA == CASelfSigned {
+		return append(items, PreflightItem{Check: "challenge", Status: "ok", Detail: "self-signed certificates do not use ACME challenges"}), nil
 	}
-
-	ch := rec.ChallengeType
-	if ch == "" {
-		ch = ChallengeHTTP01
+	if m.issuer == nil {
+		items = append(items, PreflightItem{Check: "issuer", Status: "error", Detail: "no ACME issuer configured"})
+	} else {
+		items = append(items, PreflightItem{Check: "issuer", Status: "ok"})
 	}
-	switch ch {
+	eab := rec.EAB
+	if eab.KID == "" && eab.HMACKey == "" {
+		eab = settings.DefaultEAB
+	}
+	if !validEAB(eab) {
+		items = append(items, PreflightItem{Check: "eab", Status: "error", Detail: "both eab kid and hmac_key are required"})
+	} else if eab.KID != "" {
+		items = append(items, PreflightItem{Check: "eab", Status: "ok"})
+	}
+	switch rec.ChallengeType {
 	case ChallengeDNS01:
-		if len(ips) > 0 {
-			items = append(items, PreflightItem{
-				Check:  "challenge",
-				Status: "error",
-				Detail: "dns-01 does not support IP SANs",
-			})
-		} else if _, _, err := m.resolveDNSProvider(ctx, rec.DNSProvider, rec.DNSCredentialID); err != nil {
-			items = append(items, PreflightItem{
-				Check:  "dns_credentials",
-				Status: "error",
-				Detail: "DNS-01 provider is not registered or credentials are missing",
-			})
+		if _, _, err := m.resolveDNSProvider(ctx, rec.DNSProvider, rec.DNSCredentialID); err != nil {
+			items = append(items, PreflightItem{Check: "dns_credentials", Status: "error", Detail: "DNS-01 provider or credentials unavailable"})
 		} else {
 			items = append(items, PreflightItem{Check: "dns_credentials", Status: "ok"})
 		}
 	case ChallengeTLSALPN01:
 		if !m.tlsALPNEnabled {
-			items = append(items, PreflightItem{
-				Check:  "challenge",
-				Status: "error",
-				Detail: "tls-alpn-01 is not enabled on this manager",
-			})
-		} else if containsWildcard(domains) {
-			items = append(items, PreflightItem{
-				Check:  "challenge",
-				Status: "error",
-				Detail: "tls-alpn-01 does not support wildcard domains",
-			})
-		} else {
-			items = append(items, PreflightItem{Check: "challenge", Status: "ok"})
-		}
-	case ChallengeHTTP01:
-		if containsWildcard(domains) {
-			items = append(items, PreflightItem{
-				Check:  "challenge",
-				Status: "error",
-				Detail: "http-01 does not support wildcard domains",
-			})
+			items = append(items, PreflightItem{Check: "challenge", Status: "error", Detail: "tls-alpn-01 is not enabled on this manager"})
 		} else {
 			items = append(items, PreflightItem{Check: "challenge", Status: "ok"})
 		}
 	default:
-		items = append(items, PreflightItem{
-			Check:  "challenge",
-			Status: "error",
-			Detail: "unsupported challenge type",
-		})
+		items = append(items, PreflightItem{Check: "challenge", Status: "ok"})
 	}
 	return items, nil
 }
@@ -139,9 +214,7 @@ func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]Prefl
 // It does not claim the public ingress or a particular DNS zone is reachable.
 func (m *Manager) SupportedChallenges() []string {
 	types := []string{ChallengeHTTP01}
-	m.mu.RLock()
-	hasDNS := len(m.dnsFactories) > 0
-	m.mu.RUnlock()
+	hasDNS := m.dnsRegistry.HasProviders()
 	if hasDNS {
 		types = append(types, ChallengeDNS01)
 	}

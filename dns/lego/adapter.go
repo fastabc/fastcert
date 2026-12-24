@@ -9,14 +9,11 @@ import (
 	"github.com/go-acme/lego/v5/challenge"
 )
 
-// statefulProviders retain created DNS TXT record IDs only in process memory.
-var statefulProviders = map[string]bool{
-	"cloudflare": true,
-}
-
+// Lego DNS challenge providers consume Domain, Token and KeyAuth; the last
+// two are not stored in the crash cleanup ledger. Require the original process
+// for cleanup instead of inferring recovery capability from provider names.
 type providerAdapter struct {
-	inner        challenge.Provider
-	statefulOnly bool
+	inner challenge.Provider
 }
 
 var (
@@ -33,7 +30,7 @@ func (a providerAdapter) CleanUp(ctx context.Context, target fastcert.DNSTarget)
 	return a.inner.CleanUp(ctx, target.Domain, target.Token, target.KeyAuth)
 }
 
-func (a providerAdapter) StatefulOnly() bool { return a.statefulOnly }
+func (a providerAdapter) StatefulOnly() bool { return true }
 
 func (a providerAdapter) PropagationWindow() (time.Duration, time.Duration) {
 	if tp, ok := a.inner.(challenge.ProviderTimeout); ok {
@@ -43,11 +40,8 @@ func (a providerAdapter) PropagationWindow() (time.Duration, time.Duration) {
 }
 
 // WrapChallengeProvider adapts a lego challenge.Provider to fastcert.DNSProvider.
-func WrapChallengeProvider(name string, p challenge.Provider) fastcert.DNSProvider {
-	return providerAdapter{
-		inner:        p,
-		statefulOnly: statefulProviders[name],
-	}
+func WrapChallengeProvider(_ string, p challenge.Provider) fastcert.DNSProvider {
+	return providerAdapter{inner: p}
 }
 
 func wrapFactory[P challenge.Provider](name string, create func() (P, error)) fastcert.DNSProviderFactory {

@@ -8,13 +8,13 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "unifi",
 		DisplayName: "UniFi Network",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_key", Label: "API Key", Secret: true, Required: true, EnvFallback: "UNIFI_API_KEY"},
-			{Key: "site_id", Label: "Site ID", Required: true, EnvFallback: "UNIFI_SITE_ID"},
-			{Key: "base_url", Label: "Base URL", Required: true, EnvFallback: "UNIFI_BASE_URL"},
+			{Key: "api_key", Aliases: []string{"apiKey", "token"}, Label: "API Key", Secret: true, Required: true, EnvFallback: "UNIFI_API_KEY"},
+			{Key: "site_id", Aliases: []string{"siteId"}, Label: "Site ID", Required: true, EnvFallback: "UNIFI_SITE_ID"},
+			{Key: "base_url", Aliases: []string{"baseUrl", "server_url"}, Label: "Base URL", Required: true, EnvFallback: "UNIFI_BASE_URL"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&unifi.Provider{

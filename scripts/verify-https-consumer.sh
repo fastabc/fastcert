@@ -34,7 +34,7 @@ else
 fi
 "$GO" mod tidy
 "$GO" mod verify
-for tags in "" fastcert_acme fastcert_acme,dns_cloudflare,dns_tencentcloud; do
+for tags in "" fastcert_acme fastcert_acme,dns_cloudflare fastcert_acme,dns_tencentcloud fastcert_acme,dns_cloudflare,dns_tencentcloud; do
   CGO_ENABLED=0 "$GO" build -mod=readonly -tags "$tags" -trimpath -o consumer .
   ./consumer -config proxy.json -check
   "$GO" test -mod=readonly -race -count=1 -tags "$tags" .

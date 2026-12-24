@@ -14,7 +14,7 @@ require (
 	github.com/fastabc/fastcert/dns/prop v0.0.0
 	github.com/fastabc/fastcert/issuer/xacme v0.0.0
 	github.com/fastabc/fastconf v1.9.0
-	github.com/fastabc/fastkit v0.1.0-alpha.2
+	github.com/fastabc/fastkit v0.2.0
 )
 
 require (

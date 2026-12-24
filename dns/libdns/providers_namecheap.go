@@ -8,14 +8,14 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "namecheap",
 		DisplayName: "Namecheap",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_key", Label: "API Key", Secret: true, Required: true, EnvFallback: "NAMECHEAP_API_KEY"},
-			{Key: "user", Label: "API User", Required: true, EnvFallback: "NAMECHEAP_API_USER"},
-			{Key: "api_endpoint", Label: "API Endpoint", EnvFallback: "NAMECHEAP_API_ENDPOINT"},
-			{Key: "client_ip", Label: "Client IP", EnvFallback: "NAMECHEAP_CLIENT_IP"},
+			{Key: "api_key", Aliases: []string{"apiKey"}, Label: "API Key", Secret: true, Required: true, EnvFallback: "NAMECHEAP_API_KEY"},
+			{Key: "user", Aliases: []string{"username"}, Label: "API User", Required: true, EnvFallback: "NAMECHEAP_API_USER"},
+			{Key: "api_endpoint", Aliases: []string{"endpoint"}, Label: "API Endpoint", EnvFallback: "NAMECHEAP_API_ENDPOINT"},
+			{Key: "client_ip", Aliases: []string{"clientIP"}, Label: "Client IP", EnvFallback: "NAMECHEAP_CLIENT_IP"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&namecheap.Provider{

@@ -10,7 +10,7 @@
 | `files` | 应用自身 | 共享 SAN 一组证书或显式配置独立证书组，验证并热加载 |
 | `acme` | 应用自身 | 可选内嵌签发/续签，每个 DNS 名称独立持久化证书记录，共用 CA 账号 |
 
-默认构建使用 HTTPS 运行时和 `tlsstore`，不链接 CA 客户端、DNS 适配器或服务商驱动。加入 `-tags fastcert_acme` 才支持签发；需要两种 DNS 驱动时选 `-tags fastcert_acme,dns_cloudflare,dns_tencentcloud`，也可只选一个。受构建标签控制的依赖仍可出现在 Go Module 图中；实际导入和二进制链接才是此处的隔离边界。FastCert 根模块不依赖本运行时。
+默认构建使用 HTTPS 运行时和 `tlsstore`，不链接 CA 客户端、DNS 适配器或服务商驱动。仅 ACME、未选支持的 DNS 标签时，也不链接 DNS adapter 和传播探测。加入 `-tags fastcert_acme` 才支持签发；需要两种 DNS 驱动时选 `-tags fastcert_acme,dns_cloudflare,dns_tencentcloud`，也可只选一个。受构建标签控制的依赖仍可出现在 Go Module 图中；实际导入和二进制链接才是此处的隔离边界。FastCert 根模块不依赖本运行时。
 
 ## 独立嵌入
 
@@ -44,11 +44,11 @@ HTTP Host 不在允许范围时拒绝（421）；原生 TLS 还拒绝未知 SNI 
   "cert_file": "/var/lib/app/tls/current/fullchain.pem",
   "key_file": "/var/lib/app/tls/current/privkey.pem",
   "root_dir": "/var/lib/app/tls",
-  "reload_interval": "5s"
+  "reload_interval": "10m"
 }
 ```
 
-顶层证书对是共享 SAN 证书，须覆盖所有配置的 host，并作为一个完整共享快照验证、切换。证书、私钥须为同目录下不同的绝对路径常规文件。原子轮换使用可信、稳定且非软链的 `root_dir`（不得为根目录 /），路径可经过该目录内部的 `current` 软链。发布完整新目录后再切换软链，目录树仅由可信运维维护。Unix 私钥权限为 0400/0600 或可信服务组 0440/0640；不放开其他用户读取权限。默认轮询 5s（允许 100ms–1h）。
+顶层证书对是共享 SAN 证书，须覆盖所有配置的 host，并作为一个完整共享快照验证、切换。证书、私钥须为同目录下不同的绝对路径常规文件。原子轮换使用可信、稳定且非软链的 `root_dir`（不得为根目录 /），路径可经过该目录内部的 `current` 软链。发布完整新目录后再切换软链，目录树仅由可信运维维护。Unix 私钥权限为 0400/0600 或可信服务组 0440/0640；不放开其他用户读取权限。首次启动立即读取证书，随后默认**每 10 分钟**轮询；宿主可用 `reload_interval` 调整（100ms–1h），或只设 `disable_reload: true` 禁用轮询，不能同时指定间隔。验证通过的新证书用于后续握手，不中断已有 TLS 连接。
 
 校验 SAN、服务端用途和整条证书链；默认系统根，也可提供绝对路径 `ca_file` 替换信任根，而非客户端 mTLS。显式 CA 文件为非软链常规文件，文件和直接父目录不能组写或全员可写。客户端自身仍需信任 CA。初始文件无效则拒绝服务；轮换失败保留最后验证链直到其失效。适合集中签发、多副本分发。
 
@@ -57,7 +57,7 @@ HTTP Host 不在允许范围时拒绝（421）；原生 TLS 还拒绝未知 SNI 
 ```json
 {
   "mode": "files",
-  "reload_interval": "5s",
+  "reload_interval": "10m",
   "certificates": [
     {"hosts":["console.example.com"],"cert_file":"/var/lib/app/console/current/fullchain.pem","key_file":"/var/lib/app/console/current/privkey.pem","root_dir":"/var/lib/app/console"},
     {"hosts":["ops.example.com"],"cert_file":"/var/lib/app/ops/current/fullchain.pem","key_file":"/var/lib/app/ops/current/privkey.pem","root_dir":"/var/lib/app/ops"}
@@ -95,6 +95,8 @@ DNS 凭据文件是严格的 JSON 字符串字段对象。服务商仅支持规�
 
 ## 验证与发布
 
-从 FastCert 根目录执行 `make check-zero-deps test-https test-https-consumer`，核验根模块依赖不变、默认及可选标签导入/测试，并以独立应用 Module 使用公共 API、三种标签组合构建、无副作用的 proxy 配置检查，以及真实本机双域代理/TLS 请求（隔离私有测试 CA）与拒绝未知 SNI/错配 Host 的回归。这个本地消费者显式使用兄弟源码替换、现有依赖缓存；不是发布版可用性证明，不访问公共 CA 或真实 DNS 写接口。
+从 FastCert 根目录执行 `make check-root-deps test-https test-https-consumer`，核验根模块依赖不变、默认及可选标签导入/测试，并以独立应用 Module 使用公共 API、三种标签组合构建、无副作用的 proxy 配置检查，以及真实本机双域代理/TLS 请求（隔离私有测试 CA）与拒绝未知 SNI/错配 Host 的回归。这个本地消费者显式使用兄弟源码替换、现有依赖缓存；不是发布版可用性证明，不访问公共 CA 或真实 DNS 写接口。
 
 源码模块发布顺序为：已发布 FastKit → 包含 TLS Store 的 FastCert 根 → `issuer/xacme`、`dns/prop`、`dns/libdns` → 独立 `https`。Go 嵌套 Module 使用带目录前缀的标签（如 `https/vX.Y.Z`），根标签不可替代。先固定实际可解析版本，发布前执行 `make https-release-check`，拒绝本地 replace、exclude、占位与测试版本。获批 HTTPS 标签可解析后，执行 `make https-release-consumer-check HTTPS_RELEASE=vX.Y.Z`（替换为实际版本），使用新 Module Cache、可信校验策略、不带替换实际构建默认/ACME/双 DNS 标签变体。现有 CLI checkout 打包和源码独立发布是不同门禁；以上命令不创建标签、不发布。
+
+独立候选源码彩排使用 `make test-source-consumers`，从 5 个临时源码 archive、全新缓存、无 replace 验证；不等于远端真实标签已发布。正式源标签与 CLI 制品的发布顺序及门禁见[源模块发布验收](../docs/releasing.zh.md)。

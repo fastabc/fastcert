@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/internal/presentation"
 )
 
 type runResult struct {
@@ -102,7 +103,7 @@ func cmdRun(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 		return errors.New("unable to derive certificate ID; pass --id explicitly")
 	}
 
-	mb, err := openManager(ctx, lc, rt, challenge == fastcert.ChallengeTLSALPN01)
+	mb, err := openIssueManager(ctx, lc, rt, challenge == fastcert.ChallengeTLSALPN01)
 	if err != nil {
 		return err
 	}
@@ -159,7 +160,11 @@ func cmdRun(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 		},
 		Enabled: true,
 	}
-	if _, err := mb.mgr.Configure(ctx, rec); err != nil {
+	var eab *fastcert.EABConfig
+	if rec.EAB.KID != "" || rec.EAB.HMACKey != "" {
+		eab = &rec.EAB
+	}
+	if _, err := mb.mgr.ConfigureWithEAB(ctx, rec, eab); err != nil {
 		return fmt.Errorf("configure certificate %q: %w", certID, err)
 	}
 
@@ -171,7 +176,7 @@ func cmdRun(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 	})
 	stopProgress()
 	if err != nil {
-		return fmt.Errorf("issue certificate %q (run %s, code %s): %w", certID, op.OperationID, op.ErrorCode, err)
+		return fmt.Errorf("issue certificate %q (run %s, code %s): %s", certID, op.OperationID, op.ErrorCode, presentation.ErrorDetail(err))
 	}
 
 	saved, err := mb.mgr.Get(ctx, certID)
@@ -204,7 +209,7 @@ func cmdRun(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 func cmdRenew(ctx context.Context, lc *loadedConfig, spec *flagSpec, rest []string, rt Runtime) error {
 	cfg := lc.Cfg
 	// Open manager with TLS-ALPN enabled so any managed TLS-ALPN cert can renew cleanly.
-	mb, err := openManager(ctx, lc, rt, true)
+	mb, err := openIssueManager(ctx, lc, rt, true)
 	if err != nil {
 		return err
 	}
@@ -222,18 +227,33 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, spec *flagSpec, rest []stri
 		return nil
 	}
 
-	// Start temporary HTTP-01 / TLS-ALPN-01 servers only if explicitly requested or needed.
-	needHTTP := cfg.HTTP
-	needTLS := cfg.TLS
-	for _, rec := range targets {
-		if rec.CA == fastcert.CASelfSigned {
+	// Decide eligibility before binding either challenge listener. A bulk renewal
+	// uses automatic policy; an explicitly named certificate uses manual policy.
+	cliMap := spec.cliLayerMap()
+	_, daysOverridden := cliMap["days"]
+	domains, ips := splitDomainsAndIPs(cfg.Domains, cfg.IPs)
+	automatic := strings.TrimSpace(cfg.ID) == "" && len(rest) == 0 && len(domains) == 0 && len(ips) == 0
+	opts := fastcert.RenewalOptions{Automatic: automatic, Force: cfg.Force}
+	if daysOverridden {
+		opts.Lead = time.Duration(cfg.Days) * 24 * time.Hour
+	}
+	type eligibility struct {
+		decision fastcert.RenewalDecision
+		err      error
+	}
+	checks := make([]eligibility, len(targets))
+	needHTTP, needTLS := false, false
+	for i, rec := range targets {
+		decision, err := mb.mgr.Renewal(ctx, rec, opts)
+		checks[i] = eligibility{decision, err}
+		if err != nil || !decision.Due || rec.CA == fastcert.CASelfSigned {
 			continue
 		}
-		if rec.ChallengeType == fastcert.ChallengeHTTP01 {
-			needHTTP = true
-		}
-		if rec.ChallengeType == fastcert.ChallengeTLSALPN01 {
+		switch rec.ChallengeType {
+		case fastcert.ChallengeTLSALPN01:
 			needTLS = true
+		case "", fastcert.ChallengeHTTP01:
+			needHTTP = true
 		}
 	}
 	if needHTTP {
@@ -257,34 +277,26 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, spec *flagSpec, rest []stri
 		}
 	}
 
-	now := time.Now().UTC()
-	cliMap := spec.cliLayerMap()
-	_, daysOverridden := cliMap["days"]
-
 	results := make([]runResult, 0, len(targets))
 	var firstErr error
-	for _, rec := range targets {
-		domains, ips, err := fastcert.NormalizeTargets(rec.Domains, rec.IPs)
+	for i, rec := range targets {
+		decision, err := checks[i].decision, checks[i].err
 		if err != nil {
-			results = append(results, runResult{CertID: rec.ID, Status: rec.Status, Error: err.Error()})
+			results = append(results, runResult{CertID: rec.ID, Status: rec.Status, Error: presentation.ErrorDetail(err)})
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		lead := time.Duration(rec.RenewBeforeSeconds) * time.Second
-		if daysOverridden || lead <= 0 {
-			lead = time.Duration(cfg.Days) * 24 * time.Hour
-		}
-		due, reason := fastcert.NeedsRenewal(rec.CurrentInfo, domains, ips, lead, now)
-		if !cfg.Force && !due {
+		due, reason := decision.Due, decision.Reason
+		if !due {
 			files := mb.exporter.PredictFiles(rec)
 			results = append(results, runResult{
 				CertID:      rec.ID,
 				Status:      rec.Status,
 				Renewed:     false,
 				Skipped:     true,
-				SkipReason:  "not due for renewal",
+				SkipReason:  reason,
 				Generation:  rec.CurrentGeneration,
 				CA:          rec.CA,
 				Challenge:   rec.ChallengeType,
@@ -306,24 +318,33 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, spec *flagSpec, rest []stri
 		}
 		stopProgress := attachProgress(mb.mgr, rec.ID, rt.Stderr, cfg.Quiet)
 		op, err := mb.mgr.Issue(ctx, rec.ID, fastcert.IssueOptions{
-			Force:   cfg.Force,
-			Trigger: "cli",
-			Purpose: "renew",
+			Automatic: automatic, RenewBefore: opts.Lead, Force: cfg.Force, Trigger: "cli", Purpose: "renew",
 		})
 		stopProgress()
+		if errors.Is(err, fastcert.ErrRenewalNotDue) {
+			results = append(results, runResult{CertID: rec.ID, Status: rec.Status, Skipped: true, SkipReason: "renewal no longer due", Generation: rec.CurrentGeneration, NotAfter: rec.CurrentInfo.NotAfter, Record: rec})
+			continue
+		}
 		if err != nil {
 			results = append(results, runResult{
 				CertID:      rec.ID,
 				Status:      op.State,
 				OperationID: op.OperationID,
-				Error:       err.Error(),
+				Error:       presentation.ErrorDetail(err),
 			})
 			if firstErr == nil {
-				firstErr = fmt.Errorf("renew %q: %w", rec.ID, err)
+				firstErr = fmt.Errorf("renew %q: %s", rec.ID, presentation.ErrorDetail(err))
 			}
 			continue
 		}
-		saved, _ := mb.mgr.Get(ctx, rec.ID)
+		saved, err := mb.mgr.Get(ctx, rec.ID)
+		if err != nil {
+			results = append(results, runResult{CertID: rec.ID, OperationID: op.OperationID, Error: presentation.ErrorDetail(err)})
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
 		files, ok := mb.exporter.LastFiles(rec.ID)
 		if !ok {
 			files = mb.exporter.PredictFiles(saved)
@@ -395,6 +416,8 @@ func selectRenewTargets(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfi
 		derived := deriveCertID(domains, ips)
 		if rec, err := mgr.Get(ctx, derived); err == nil {
 			return []fastcert.CertificateRecord{rec}, nil
+		} else if !errors.Is(err, fastcert.ErrNotFound) {
+			return nil, err
 		}
 		all, err := mgr.List(ctx)
 		if err != nil {

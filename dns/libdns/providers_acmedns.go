@@ -8,15 +8,15 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "acmedns",
 		DisplayName: "acme-dns",
 		Aliases:     []string{"acme_dns"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "username", Label: "Username", Required: true, EnvFallback: "ACME_DNS_USERNAME"},
+			{Key: "username", Aliases: []string{"user"}, Label: "Username", Required: true, EnvFallback: "ACME_DNS_USERNAME"},
 			{Key: "password", Label: "Password", Secret: true, Required: true, EnvFallback: "ACME_DNS_PASSWORD"},
 			{Key: "subdomain", Label: "Subdomain", Required: true, EnvFallback: "ACME_DNS_SUBDOMAIN"},
-			{Key: "server_url", Label: "Server URL", Required: true, EnvFallback: "ACME_DNS_API_BASE"},
+			{Key: "server_url", Aliases: []string{"endpoint"}, Label: "Server URL", Required: true, EnvFallback: "ACME_DNS_API_BASE"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&acmedns.Provider{

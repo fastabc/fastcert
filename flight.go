@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/cryptox"
 )
 
@@ -98,7 +101,7 @@ func (run *flight) beginIssue(ctx context.Context, certID string, opts IssueOpti
 	if err != nil {
 		return nil, nil, err
 	}
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancel := context.WithTimeout(ctx, operationTTL)
 	if err := m.broker.registerRun(certID, runID, cancel); err != nil {
 		cancel()
 		return nil, nil, err
@@ -108,18 +111,24 @@ func (run *flight) beginIssue(ctx context.Context, certID string, opts IssueOpti
 		m.broker.unregisterRun(certID, runID)
 	}
 
-	run.settings, err = m.GetSettings(runCtx)
-	if err == nil {
-		err = m.store.WithTx(runCtx, func(tx Tx) error {
-			return run.accept(runCtx, tx, certID, runID, opts)
-		})
-	}
-	if err != nil {
-		done()
-		if run.op.OperationID == runID {
-			run.op = Operation{} // The store failed to commit acceptance.
+	err = m.store.WithTx(runCtx, func(tx Tx) error {
+		var err error
+		run.settings, err = readSettings(runCtx, tx)
+		if err != nil {
+			return err
 		}
-		return nil, nil, err
+		return run.accept(runCtx, tx, certID, runID, opts)
+	})
+	if err != nil {
+		// A durable store can report an uncertain commit after deciding it.
+		// Only a fenced reread of the exact accepted operation permits launch.
+		if run.op.OperationID != runID || run.assertOwnership(runCtx) != nil {
+			done()
+			if run.op.OperationID == runID {
+				run.op = Operation{}
+			}
+			return nil, nil, err
+		}
 	}
 	run.publish("accepted", "Issuance accepted")
 	return runCtx, done, nil
@@ -134,24 +143,55 @@ func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts
 	if err := getJSON(ctx, tx, CollCerts, certID, &rec); err != nil {
 		return err
 	}
-	domains, ips, err := NormalizeTargets(rec.Domains, rec.IPs)
+	rec = versionedRecord(rec)
+	normalized, domains, ips, err := normalizeCertificateSpec(rec, run.settings.DefaultCA)
 	if err != nil {
 		return err
+	}
+	if err := run.manager.checkDirectoryPolicy(normalized); err != nil {
+		return err
+	}
+	if normalized.CA != CASelfSigned && normalized.ChallengeType == ChallengeTLSALPN01 && !run.manager.tlsALPNEnabled {
+		return ErrChallengeUnavailable
+	}
+	if !validEAB(normalized.EAB) {
+		return fmt.Errorf("%w: incomplete EAB credentials", ErrValidation)
 	}
 	now := run.manager.now()
 	var prev Operation
 	if rec.LastRunID != "" {
 		err := getJSON(ctx, tx, CollOperations, rec.LastRunID, &prev)
-		if err != nil && !errors.Is(err, ErrNotFound) {
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return fmt.Errorf("%w: latest operation unavailable; reconcile ledger", ErrConflict)
+			}
 			return err
+		}
+		if prev.CertID != rec.ID {
+			return ErrConflict
 		}
 		if isActiveOperationState(prev.State) && now.Before(prev.Deadline) {
 			return ErrConflict
 		}
-		if prev.Order.Ordering && prev.Order.Location == "" && !opts.Force {
+		if prev.State == StateUnknown || rec.Status == StateUnknown || prev.Order.Ordering && prev.Order.Location == "" {
 			run.op = prev
-			return ErrOrderUnconfirmed
+			return ErrOrderUnconfirmed // explicit ResetRun, not Force, acknowledges unknown outcome
 		}
+		if now.Before(prev.RetryAt) {
+			return fmt.Errorf("%w: CA retry backoff is active", ErrConflict)
+		}
+	}
+	if opts.Automatic {
+		decision, err := run.manager.renewalDecision(rec, prev, RenewalOptions{Automatic: true, Force: opts.Force, Lead: opts.RenewBefore}, now)
+		if err != nil {
+			return err
+		}
+		if !decision.Due {
+			return ErrRenewalNotDue
+		}
+	}
+	if rec.CurrentGeneration == ^uint64(0) || prev.Dispatch == ^uint64(0) {
+		return fmt.Errorf("%w: operation generation exhausted", ErrConflict)
 	}
 
 	trigger := opts.Trigger
@@ -166,24 +206,24 @@ func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts
 			purpose = "issue"
 		}
 	}
-	challenge := rec.ChallengeType
+	challenge := normalized.ChallengeType
 	if challenge == "" {
 		challenge = ChallengeHTTP01
 	}
 
-	run.cert, run.domains, run.ips = rec, domains, ips
+	run.cert, run.domains, run.ips = normalized, domains, ips
 	for _, ip := range ips {
 		run.ipStrs = append(run.ipStrs, ip.String())
 	}
 	op := Operation{
 		OperationID:   runID,
 		CertID:        rec.ID,
-		Owner:         "manager",
+		Owner:         runID,
 		Dispatch:      prev.Dispatch + 1,
-		Deadline:      now.Add(15 * time.Minute),
+		Deadline:      now.Add(operationTTL),
 		Trigger:       trigger,
 		Purpose:       purpose,
-		CA:            rec.CA,
+		CA:            normalized.CA,
 		ChallengeType: challenge,
 		State:         StateAccepted,
 		Stage:         "accepted",
@@ -191,9 +231,34 @@ func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts
 		UpdatedAt:     now,
 		Generation:    rec.CurrentGeneration + 1,
 	}
-	if (prev.State == StateDeployFailed || isActiveOperationState(prev.State)) &&
-		prev.Candidate != nil && candidateCoversTargets(prev.Candidate.Info, domains, ips) {
-		op.Candidate = prev.Candidate
+	op.CandidateSpec = run.specID()
+	run.op = op // candidate validation uses the proposed generation
+	if isActiveOperationState(prev.State) {
+		prev = interruptOperation(prev, now)
+		if err := putJSON(ctx, tx, CollOperations, prev.OperationID, prev); err != nil {
+			return err
+		}
+	}
+	if prev.Candidate != nil {
+		if prev.State != StateDeployFailed || prev.CandidateSpec == "" || prev.CandidateSpec != op.CandidateSpec ||
+			prev.Candidate.Generation != op.Generation {
+			return ErrCandidateNeedsReview
+		}
+		candidate := *prev.Candidate
+		if err := run.validateCandidate(&candidate, now); err != nil {
+			return ErrCandidateNeedsReview
+		}
+		op.Candidate = &candidate
+		op.ReconcileRequired = prev.ReconcileRequired
+		// Transfer, not duplicate, recovery material. The original failed
+		// outcome is unchanged; the new operation owns the surviving candidate.
+		prev.Candidate = nil
+		prev.CandidateSpec = ""
+		prev.CandidateReleasedBy = runID
+		prev.ReconcileRequired = false
+		if err := putJSON(ctx, tx, CollOperations, prev.OperationID, prev); err != nil {
+			return err
+		}
 	}
 	if err := putJSON(ctx, tx, CollOperations, runID, op); err != nil {
 		return err
@@ -241,22 +306,24 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		if err := run.step(ctx, "domain_proof", ""); err != nil {
 			return err
 		}
-		proofs, err := m.domainProof.Check(ctx, run.domains, run.ipStrs)
-		if err != nil {
-			return run.failIssue(ctx, "domain_proof_failed", err)
+		if err := run.assertOwnership(ctx); err != nil {
+			return err
 		}
-		for _, p := range proofs {
-			if !p.Verified {
-				return run.failIssue(ctx, "domain_proof_denied", &DiagnosticError{
-					Detail: "identifier ownership verification failed for " + p.Identifier,
-				})
-			}
+		if err := m.checkDomainProof(ctx, run.domains, run.ipStrs); err != nil {
+			return run.failIssue(ctx, "domain_proof_denied", err)
 		}
 	}
 
 	var bundle CertificateBundle
 	if run.op.Candidate != nil {
 		bundle = *run.op.Candidate
+		if err := run.validateCandidate(&bundle, m.now()); err != nil {
+			return run.failDeploy(ctx, "candidate_needs_review", ErrCandidateNeedsReview)
+		}
+		run.op.State = StateCandidate
+		if err := run.step(ctx, "candidate", ""); err != nil {
+			return err
+		}
 		run.publish("candidate", "Reusing previous candidate bundle for deploy retry")
 	} else {
 		run.op.State = StateIssuing
@@ -265,7 +332,7 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		}
 		var err error
 		if run.cert.CA == CASelfSigned {
-			bundle, err = GenerateSelfSigned(run.domains, run.ips, run.cert.KeyType, 365, "")
+			bundle, err = generateSelfSignedAt(run.domains, run.ips, run.cert.KeyType, 365, "", m.now())
 			if err != nil {
 				return run.failIssue(ctx, "selfsigned_failed", err)
 			}
@@ -279,6 +346,9 @@ func (run *flight) execute(ctx context.Context) (err error) {
 			}
 		}
 		bundle.Generation = run.op.Generation
+		if err := run.validateCandidate(&bundle, m.now()); err != nil {
+			return run.failIssue(ctx, "candidate_invalid", err)
+		}
 		run.op.Candidate = &bundle
 		run.op.State = StateCandidate
 		if err := run.step(ctx, "candidate", ""); err != nil {
@@ -289,7 +359,11 @@ func (run *flight) execute(ctx context.Context) (err error) {
 
 	if m.deployHook != nil {
 		run.op.State = StateDeploying
+		run.op.ReconcileRequired = true
 		if err := run.step(ctx, "deploying", ""); err != nil {
+			return err
+		}
+		if err := run.assertOwnership(ctx); err != nil {
 			return err
 		}
 		receipt, err := m.deployHook(ctx, DeployRequest{
@@ -320,20 +394,23 @@ func (run *flight) execute(ctx context.Context) (err error) {
 	adopted.FinishedAt = now
 	adopted.UpdatedAt = now
 	adopted.Candidate = nil
+	adopted.ReconcileRequired = false
 	adopted.Order.KeyPEM = nil
+	adopted.Order.CSRDERR = nil
 
 	if err := m.store.WithTx(ctx, func(tx Tx) error {
-		if err := tx.Fence(ctx, "cert:"+run.cert.ID); err != nil {
+		latest, saved, err := run.loadOwned(ctx, tx)
+		if err != nil {
 			return err
 		}
-		var latest CertificateRecord
-		if err := getJSON(ctx, tx, CollCerts, run.cert.ID, &latest); err != nil {
-			return err
-		}
-		if latest.LastRunID != run.op.OperationID {
+		if !allowedFlightTransition(saved.State, StateAdopted) {
 			return ErrConflict
 		}
+		if err := run.validateCandidate(&bundle, m.now()); err != nil {
+			return ErrCandidateNeedsReview
+		}
 		latest.CurrentGeneration = bundle.Generation
+		latest.AdoptedSpec = certificateIdentity(run.cert)
 		latest.CurrentInfo = bundle.Info
 		latest.Status = StateAdopted
 		latest.LastError = ""
@@ -351,7 +428,7 @@ func (run *flight) execute(ctx context.Context) (err error) {
 
 	run.op = adopted
 	run.terminalRecorded = true
-	_ = m.Refresh(ctx)
+	m.refreshAfterCommit(ctx)
 	run.publish("adopted", "Certificate adopted")
 	_ = m.emitAudit(ctx, AuditEvent{
 		Action:  "certificate.adopt",
@@ -371,12 +448,78 @@ func (run *flight) step(ctx context.Context, stage, san string) error {
 	return run.checkpoint(ctx)
 }
 
-func (run *flight) checkpoint(ctx context.Context) error {
-	run.op.UpdatedAt = run.manager.now()
+// loadOwned holds the certificate fence and re-reads authoritative state.
+// Every external effect and state write passes this predicate; a stale executor
+// cannot overwrite a terminal operation, another generation or an edited spec.
+func (run *flight) loadOwned(ctx context.Context, tx Tx) (CertificateRecord, Operation, error) {
+	var rec CertificateRecord
+	var saved Operation
+	if err := tx.Fence(ctx, "cert:"+run.cert.ID); err != nil {
+		return rec, saved, err
+	}
+	if err := getJSON(ctx, tx, CollCerts, run.cert.ID, &rec); err != nil {
+		return rec, saved, err
+	}
+	if err := getJSON(ctx, tx, CollOperations, run.op.OperationID, &saved); err != nil {
+		return rec, saved, err
+	}
+	rec = versionedRecord(rec)
+	normalized, _, _, normErr := normalizeCertificateSpec(rec, run.settings.DefaultCA)
+	if normErr != nil {
+		return rec, saved, ErrConflict
+	}
+	if rec.LastRunID != run.op.OperationID || saved.OperationID != run.op.OperationID ||
+		saved.CertID != rec.ID || saved.Dispatch != run.op.Dispatch || saved.Owner != run.op.Owner ||
+		saved.Generation != run.op.Generation || rec.CurrentGeneration == ^uint64(0) ||
+		saved.Generation != rec.CurrentGeneration+1 || !isActiveOperationState(saved.State) ||
+		!run.manager.now().Before(saved.Deadline) || saved.CandidateSpec != run.op.CandidateSpec ||
+		rec.IssuanceVersion != run.cert.IssuanceVersion || !sameOperationalSpec(normalized, run.cert) {
+		return rec, saved, ErrConflict
+	}
+	return rec, saved, nil
+}
+
+func (run *flight) assertOwnership(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return run.manager.store.WithTx(ctx, func(tx Tx) error {
-		if err := tx.Fence(ctx, "cert:"+run.cert.ID); err != nil {
+		_, _, err := run.loadOwned(ctx, tx)
+		return err
+	})
+}
+
+func allowedFlightTransition(from, to string) bool {
+	if from == to {
+		return isActiveOperationState(from)
+	}
+	switch from {
+	case StateAccepted:
+		return to == StateIssuing || to == StateCandidate
+	case StateIssuing:
+		return to == StateCandidate
+	case StateCandidate:
+		return to == StateDeploying || to == StateAdopted
+	case StateDeploying:
+		return to == StateAdopted
+	}
+	return false
+}
+
+func (run *flight) checkpoint(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return run.manager.store.WithTx(ctx, func(tx Tx) error {
+		_, saved, err := run.loadOwned(ctx, tx)
+		if err != nil {
 			return err
 		}
+		if !allowedFlightTransition(saved.State, run.op.State) {
+			return ErrConflict
+		}
+		run.op.Deadline = saved.Deadline
+		run.op.UpdatedAt = run.manager.now()
 		return putJSON(ctx, tx, CollOperations, run.op.OperationID, run.op)
 	})
 }
@@ -423,6 +566,7 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	var result Operation
+	var alreadyTerminal bool
 	err := run.manager.store.WithTx(persistCtx, func(tx Tx) error {
 		if err := tx.Fence(persistCtx, "cert:"+run.cert.ID); err != nil {
 			return err
@@ -432,21 +576,34 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 			return err
 		}
 		if saved.CertID != proposed.CertID || saved.Dispatch != proposed.Dispatch ||
-			saved.Generation != proposed.Generation {
+			saved.Generation != proposed.Generation || saved.Owner != proposed.Owner || saved.OperationID != proposed.OperationID {
 			return ErrConflict
 		}
 		if !isActiveOperationState(saved.State) {
 			// Adoption or another terminal transition may have committed
 			// even when its caller lost the transaction result.
 			result = saved
+			alreadyTerminal = true
 			return nil
 		}
 		var latest CertificateRecord
 		if err := getJSON(persistCtx, tx, CollCerts, run.cert.ID, &latest); err != nil {
 			return err
 		}
-		if latest.LastRunID != proposed.OperationID {
+		latest = versionedRecord(latest)
+		normalized, _, _, normErr := normalizeCertificateSpec(latest, run.settings.DefaultCA)
+		if normErr != nil {
 			return ErrConflict
+		}
+		if latest.LastRunID != proposed.OperationID || latest.CurrentGeneration == ^uint64(0) ||
+			latest.CurrentGeneration+1 != saved.Generation || latest.IssuanceVersion != run.cert.IssuanceVersion ||
+			!sameOperationalSpec(normalized, run.cert) {
+			return ErrConflict
+		}
+		if !run.manager.now().Before(saved.Deadline) {
+			// Lease expiry is a recovery transition based on persisted facts,
+			// never a late execution result.
+			proposed = interruptOperation(saved, run.manager.now())
 		}
 		if proposed.Candidate == nil && saved.Candidate != nil {
 			proposed.Candidate = saved.Candidate
@@ -478,7 +635,10 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 	run.op = result
 	run.terminalRecorded = true
 	if result.State == StateAdopted {
-		_ = run.manager.Refresh(persistCtx)
+		run.manager.refreshAfterCommit(persistCtx)
+	} else if alreadyTerminal {
+		// Recovery already owned and published this terminal transition.
+		return ErrConflict
 	}
 	run.publish(result.State, result.ErrorDetail)
 	return nil
@@ -552,15 +712,85 @@ func candidateCoversTargets(info CertInfo, domains []string, ips []netip.Addr) b
 	if !info.Present || !info.Valid {
 		return false
 	}
-	for _, d := range domains {
-		if !info.MatchesHost(d) {
-			return false
-		}
+	haveDomains, haveIPs, err := NormalizeTargets(info.DNSNames, info.IPs)
+	return err == nil && slices.Equal(haveDomains, domains) && slices.Equal(haveIPs, ips) &&
+		len(info.DNSNames) == len(domains) && len(info.IPs) == len(ips)
+}
+
+func certificateIdentity(rec CertificateRecord) string {
+	// Only public certificate/signing-policy identity; no credentials.
+	// Normalization represents absent SAN families with empty slices; a JSON
+	// record round trip with omitempty returns nil. Hash both as the same [];
+	// otherwise DNS-only and IP-only records would renew every scheduler tick.
+	if rec.Domains == nil {
+		rec.Domains = []string{}
 	}
-	for _, ip := range ips {
-		if !info.MatchesHost(ip.String()) {
-			return false
-		}
+	if rec.IPs == nil {
+		rec.IPs = []string{}
 	}
-	return true
+	v := struct {
+		Domains, IPs                []string
+		CA, Directory, Key, Profile string
+	}{rec.Domains, rec.IPs, rec.CA, rec.CustomDirectoryURL, rec.KeyType, rec.Profile}
+	raw, _ := json.Marshal(v)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+func (run *flight) specID() string {
+	// Preserve valid retries across unrelated settings updates (e.g. history
+	// retention, repeated CLI defaults). Account identity, not secret bytes,
+	// participates in the candidate binding. Certificate-local secret changes
+	// rotate IssuanceVersion without exposing a secret-derived hash.
+	email := strings.TrimSpace(run.cert.Email)
+	if email == "" {
+		email = strings.TrimSpace(run.settings.DefaultEmail)
+	}
+	eab := run.cert.EAB
+	if eab.KID == "" && eab.HMACKey == "" {
+		eab = run.settings.DefaultEAB
+	}
+	fields := []string{run.cert.IssuanceVersion, strings.ToLower(email), strings.TrimSpace(eab.KID), string(run.manager.effectiveStack(run.settings)), certificateIdentity(run.cert)}
+	raw, _ := json.Marshal(fields)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (run *flight) validateCandidate(b *CertificateBundle, now time.Time) error {
+	if b == nil || b.Generation != run.op.Generation {
+		return ErrCandidateNeedsReview
+	}
+	pair, err := tlsstore.ParseKeyPairStrict(b.FullchainPEM, b.KeyPEM)
+	if err != nil {
+		return ErrCandidateNeedsReview
+	}
+	if _, _, err := tlsstore.PresentedValidity(&pair, now); err != nil {
+		return ErrCandidateNeedsReview
+	}
+	info, err := InspectPEMBytes(b.FullchainPEM, now)
+	if err != nil || !candidateCoversTargets(info, run.domains, run.ips) ||
+		!strings.EqualFold(info.SHA256Fingerprint, b.Info.SHA256Fingerprint) {
+		return ErrCandidateNeedsReview
+	}
+	if run.cert.CA == CASelfSigned && !info.IsSelfSigned || run.cert.CA != CASelfSigned && info.IsSelfSigned {
+		return ErrCandidateNeedsReview
+	}
+	switch run.cert.KeyType {
+	case "", KeyTypeEC256:
+		if info.KeyType != "ECDSA P-256" {
+			return ErrCandidateNeedsReview
+		}
+	case KeyTypeEC384:
+		if info.KeyType != "ECDSA P-384" {
+			return ErrCandidateNeedsReview
+		}
+	case KeyTypeRSA2048:
+		if info.KeyType != "RSA 2048" {
+			return ErrCandidateNeedsReview
+		}
+	default:
+		return ErrCandidateNeedsReview
+	}
+	b.Info = info
+	b.LeafPEM, b.ChainPEM = SplitPEMChain(b.FullchainPEM)
+	return nil
 }

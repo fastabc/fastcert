@@ -10,7 +10,7 @@
 | `files` | Application | Shared SAN pair or explicitly mapped certificate groups, continuously verified and atomically reloaded |
 | `acme` | Application | Optional built-in issuance/renewal; independent persisted certificate per DNS name and one CA account |
 
-Ordinary builds use the HTTPS runtime and `tlsstore` without a CA client, DNS adapter or provider driver. Build with `-tags fastcert_acme` for ACME or `-tags fastcert_acme,dns_cloudflare,dns_tencentcloud` when both supported DNS drivers are needed. Tagged dependency requirements can still appear in the module graph; import/binary dependency isolation is the actual boundary. The FastCert root stays independent of this module.
+Ordinary builds use the HTTPS runtime and `tlsstore` without a CA client, DNS adapter or provider driver. ACME-only builds without a supported DNS tag exclude both the DNS adapter and propagation checker. Build with `-tags fastcert_acme` for ACME or `-tags fastcert_acme,dns_cloudflare,dns_tencentcloud` when both supported DNS drivers are needed. Tagged dependency requirements can still appear in the module graph; import/binary dependency isolation is the actual boundary. The FastCert root stays independent of this module.
 
 ## Embed it
 
@@ -44,11 +44,11 @@ These are `https.Config` JSON objects. The host passes its listener and immutabl
   "cert_file": "/var/lib/app/tls/current/fullchain.pem",
   "key_file": "/var/lib/app/tls/current/privkey.pem",
   "root_dir": "/var/lib/app/tls",
-  "reload_interval": "5s"
+  "reload_interval": "10m"
 }
 ```
 
-The top-level pair is a shared SAN pair; it must verify for **every** configured host, and rotation adopts the verified generation as one shared bundle. The pair must be distinct, absolute, same-directory regular files. Point `root_dir` to a stable trusted non-symlink, non-root directory for atomic version switches; paths to the pair may traverse a `current` link inside it. Keep the directory tree operator-controlled and publish the complete new generation before switching the link. Unix key modes 0400/0600 or trusted-group 0440/0640 are accepted; do not grant other users key access. Default polling is every 5s (100ms–1h allowed).
+The top-level pair is a shared SAN pair; it must verify for **every** configured host, and rotation adopts the verified generation as one shared bundle. The pair must be distinct, absolute, same-directory regular files. Point `root_dir` to a stable trusted non-symlink, non-root directory for atomic version switches; paths to the pair may traverse a `current` link inside it. Keep the directory tree operator-controlled and publish the complete new generation before switching the link. Unix key modes 0400/0600 or trusted-group 0440/0640 are accepted; do not grant other users key access. Opening the source reads the initial pair immediately. Background polling defaults to **10 minutes**; set `reload_interval` to override it (100ms–1h), or set `disable_reload: true` without an interval for a static pair. A validated rotation is used for new handshakes; existing TLS connections are not interrupted.
 
 Verify SAN, serverAuth and the whole certificate path against system roots or a provided absolute `ca_file` (replacement trust roots, not client mTLS). Any explicit trust file must be regular, not a symlink, and its immediate parent and file must not be group/other writable. The client still needs corresponding CA trust. Missing/invalid initial files prevent serving; a rejected generation keeps the last validated chain only until its verified path expires. This mode is suitable for multiple replicas consuming centrally published certificates.
 
@@ -57,7 +57,7 @@ For independent certificates, replace the top-level `cert_file`, `key_file`, `ro
 ```json
 {
   "mode": "files",
-  "reload_interval": "5s",
+  "reload_interval": "10m",
   "certificates": [
     {"hosts":["console.example.com"],"cert_file":"/var/lib/app/console/current/fullchain.pem","key_file":"/var/lib/app/console/current/privkey.pem","root_dir":"/var/lib/app/console"},
     {"hosts":["ops.example.com"],"cert_file":"/var/lib/app/ops/current/fullchain.pem","key_file":"/var/lib/app/ops/current/privkey.pem","root_dir":"/var/lib/app/ops"}
@@ -95,6 +95,6 @@ For DNS-01 the credential file is a strict JSON object with string fields. Canon
 
 ## Verification and release qualification
 
-From FastCert root, `make check-zero-deps test-https test-https-consumer` verifies the unchanged core graph, default and optional feature imports/tests, and an independent application module built with the public API, harmless config checks, and true loopback two-origin proxy/TLS requests with a temporary private CA and unknown-SNI/Host-mismatch rejection. Local consumer proof uses explicit sibling-source replacements and the current dependency cache; it is not a published-module test and does not contact a public CA/DNS provider.
+From FastCert root, `make check-root-deps test-https test-https-consumer` verifies the unchanged core graph, default and optional feature imports/tests, and an independent application module built with the public API, harmless config checks, and true loopback two-origin proxy/TLS requests with a temporary private CA and unknown-SNI/Host-mismatch rejection. Local consumer proof uses explicit sibling-source replacements and the current dependency cache. `make test-source-consumers` separately verifies five temporary candidate source archives without replaces in fresh caches; neither is a published-module test and does not contact a public CA/DNS provider.
 
-For an independent source release, pin approved, reachable versions in dependency order: FastKit, FastCert root (including TLS store), `issuer/xacme` / `dns/prop` / `dns/libdns`, then this `https` module. Nested Go modules require directory-prefixed Git tags (e.g. `https/vX.Y.Z`; root tag alone is insufficient). Run `make https-release-check` before publishing: it rejects local replaces, exclusions, placeholder and test-release versions in this source closure. Once the approved HTTPS tag is reachable, run `make https-release-consumer-check HTTPS_RELEASE=vX.Y.Z` with the actual version and normal checksum policy. This builds the same example against a fresh module cache, without overrides, in default/ACME/dual-DNS variants. Existing CLI packaging from one checkout is distinct from an independent source-module release. No tag or release is created by these gates.
+For an independent source release, pin approved, reachable versions in dependency order: FastKit, FastCert root (including TLS store), `issuer/xacme` / `dns/prop` / `dns/libdns`, then this `https` module. Nested Go modules require directory-prefixed Git tags (e.g. `https/vX.Y.Z`; root tag alone is insufficient). Run `make https-release-check` before publishing: it rejects local replaces, exclusions, placeholder and test-release versions in this source closure. Once the approved HTTPS tag is reachable, run `make https-release-consumer-check HTTPS_RELEASE=vX.Y.Z` with the actual version and normal checksum policy. This builds the same example against a fresh module cache, without overrides, in default, ACME-only, Cloudflare-only, TencentCloud-only and dual-DNS variants. Existing CLI archive packaging from one checkout is distinct from a source-module release; the [source and CLI release qualification](../docs/releasing.md) describes the actual tag order and publication gates. No tag or release is created by these gates.

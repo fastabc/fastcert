@@ -7,7 +7,9 @@ import (
 )
 
 func TestRoute53Construct(t *testing.T) {
-	route53.Register()
+	if err := route53.Register(); err != nil {
+		t.Fatal(err)
+	}
 	if route53.Descriptor().Name != "route53" {
 		t.Fatal("unexpected descriptor name")
 	}

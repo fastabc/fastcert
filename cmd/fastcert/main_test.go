@@ -9,12 +9,12 @@ import (
 
 	"github.com/fastabc/fastcert/cmd/fastcert/internal/cli"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
-	libdnsall "github.com/fastabc/fastcert/dns/libdns/all"
 )
 
 func TestRegisteredLibdnsProviders(t *testing.T) {
-	libdnsall.Register()
-	registerCloudProviders()
+	if err := registerProviders(); err != nil {
+		t.Fatal(err)
+	}
 
 	names := clibdns.ProviderNames()
 	for _, light := range []string{"cloudflare", "alidns", "tencentcloud", "huaweicloud", "volcengine", "porkbun", "rfc2136"} {

@@ -157,6 +157,9 @@ func (s *MemoryStore) WithTx(ctx context.Context, fn func(tx Tx) error) error {
 	if err := fn(tx); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.data = tx.data
 	s.revSeq = tx.revSeq
 	return nil

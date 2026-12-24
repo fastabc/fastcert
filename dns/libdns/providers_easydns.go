@@ -8,11 +8,11 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "easydns",
 		DisplayName: "easyDNS",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_token", Label: "API Token", Secret: true, Required: true, EnvFallback: "EASYDNS_TOKEN"},
+			{Key: "api_token", Aliases: []string{"token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "EASYDNS_TOKEN"},
 			{Key: "api_key", Label: "API Key", Secret: true, Required: true, EnvFallback: "EASYDNS_KEY"},
 			{Key: "api_url", Label: "API URL", EnvFallback: "EASYDNS_ENDPOINT"},
 		},

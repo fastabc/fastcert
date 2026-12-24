@@ -9,13 +9,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+
+	"github.com/fastabc/fastcert/publisher"
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/webapi"
 )
 
 func main() {
-	m, err := fastcert.New(fastcert.WithDeployHook(func(ctx context.Context, r fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
+	m, err := fastcert.New(fastcert.WithIssuer(offlineIssuer{}), fastcert.WithDeployHook(func(ctx context.Context, r fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
 		if r.CertID == "contract-failed" {
 			return fastcert.DeployReceipt{}, fmt.Errorf("fixture refused")
 		}
@@ -24,15 +27,95 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err = m.RegisterDNSDescriptor(fastcert.DNSProviderDescriptor{Name: "offline", DisplayName: "Offline fixture", Fields: []fastcert.DNSCredentialField{{Key: "token", Label: "Token", Secret: true, Required: true}}}); err != nil {
+	if err = m.RegisterDNSProvider("offline", func(map[string]string) (fastcert.DNSProvider, error) { return offlineDNS{}, nil }); err != nil {
+		log.Fatal(err)
+	}
+	if err = m.RegisterDNSDescriptor(fastcert.DNSProviderDescriptor{Name: "offline", DisplayName: "Offline fixture", Fields: []fastcert.DNSCredentialField{
+		{Key: "token", Label: "Token", EnvFallback: "OFFLINE_DNS_TOKEN", Secret: true, Required: true, Aliases: []string{"api_token"}, Description: "Offline synthetic credential"},
+		{Key: "ttl", Label: "TTL", Type: "integer", Default: "600", Required: true, Description: "Record TTL in seconds"},
+		{Key: "enabled", Label: "Enabled", Type: "boolean", Default: "true"},
+		{Key: "timeout", Label: "Timeout", Type: "duration", Default: "30s"},
+		{Key: "region", Label: "Region", Type: "string", Placeholder: "example-zone"},
+	}}); err != nil {
 		log.Fatal(err)
 	}
 	_, err = m.Configure(context.Background(), fastcert.CertificateRecord{ID: "contract-failed", CA: fastcert.CASelfSigned, Domains: []string{"failed.example"}, Enabled: true})
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := httptest.NewServer(http.StripPrefix("/api/v1/certs", webapi.NewHandler(webapi.Config{Manager: m})))
+	root := os.Getenv("FASTCERT_CONTRACT_PUBLISH_ROOT")
+	if root == "" {
+		root, err = os.MkdirTemp("", "fastcert-contract-")
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer os.RemoveAll(root)
+	}
+	var targets []webapi.PublishTarget
+	for _, id := range []string{"fixture-public", "fixture-key", "fixture-denied"} {
+		dir := filepath.Join(root, id)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			log.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		key := id == "fixture-key"
+		pub, err := publisher.NewVersionedPublisher([]string{dir}, key, nil)
+		if err != nil {
+			log.Fatal(err)
+		}
+		targets = append(targets, webapi.PublishTarget{ID: id, Name: id, Node: "fixture-node", Layout: "versioned", IncludeKey: key,
+			Authorize: func(*http.Request, string) error {
+				if id == "fixture-denied" {
+					return fastcert.ErrForbidden
+				}
+				return nil
+			},
+			Publish: func(ctx context.Context, certID string, b fastcert.CertificateBundle) (webapi.PublishedReceipt, error) {
+				if !key && len(b.KeyPEM) != 0 {
+					return webapi.PublishedReceipt{}, fastcert.ErrForbidden
+				}
+				_, err := pub.Publish(ctx, dir, certID, b, "")
+				if err != nil {
+					return webapi.PublishedReceipt{}, err
+				}
+				files := []string{certID + "/current/cert.pem", certID + "/current/fullchain.pem"}
+				if len(b.ChainPEM) > 0 {
+					files = append(files, certID+"/current/chain.pem")
+				}
+				if key {
+					files = append(files, certID+"/current/privkey.pem")
+				}
+				return webapi.PublishedReceipt{Generation: b.Generation, SHA256Fingerprint: b.Info.SHA256Fingerprint, Files: files}, nil
+			},
+		})
+	}
+	srv := httptest.NewServer(http.StripPrefix("/api/v1/certs", webapi.NewHandler(webapi.Config{Manager: m, PublishTargets: targets, StepUpHook: func(r *http.Request, _ string) error {
+		if r.Header.Get("X-FastUI-Step-Up") == "" {
+			return webapi.ErrStepUpRequired
+		}
+		if r.Header.Get("X-FastUI-Step-Up") != "fixture-step-up" {
+			return fastcert.ErrForbidden
+		}
+		return nil
+	}})))
 	defer srv.Close()
 	fmt.Println(srv.URL)
 	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+// Offline provider only allows construction and never issues a network request.
+type offlineDNS struct{}
+
+func (offlineDNS) Present(context.Context, fastcert.DNSTarget) error {
+	return fastcert.ErrDNSUnavailable
+}
+func (offlineDNS) CleanUp(context.Context, fastcert.DNSTarget) error {
+	return fastcert.ErrDNSUnavailable
+}
+
+// Preflight can verify the issuer is wired; accidental issue attempts stay offline.
+type offlineIssuer struct{}
+
+func (offlineIssuer) Open(context.Context, fastcert.AccountInput, *http.Client) (fastcert.Session, error) {
+	return nil, fmt.Errorf("fixture issuer is offline")
 }

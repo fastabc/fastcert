@@ -57,32 +57,24 @@ func (a *api) allowEAB(w http.ResponseWriter, r *http.Request, certID, action st
 	return true
 }
 
-type eabStatus struct {
-	KID        string `json:"kid,omitempty"`
-	Configured bool   `json:"configured"`
-}
-
-func publicEAB(e fastcert.EABConfig) eabStatus { return eabStatus{e.KID, e.HMACKey != ""} }
-
 type certificateSpec struct {
-	ID                 string                `json:"id"`
-	Name               string                `json:"name,omitempty"`
-	Domains            []string              `json:"domains,omitempty"`
-	IPs                []string              `json:"ips,omitempty"`
-	CA                 string                `json:"ca,omitempty"`
-	CustomDirectoryURL string                `json:"custom_directory_url,omitempty"`
-	Email              string                `json:"email,omitempty"`
-	ChallengeType      string                `json:"challenge_type,omitempty"`
-	KeyType            string                `json:"key_type,omitempty"`
-	Profile            string                `json:"profile,omitempty"`
-	DNSProvider        string                `json:"dns_provider,omitempty"`
-	DNSCredentialID    string                `json:"dns_credential_id,omitempty"`
-	DNSZone            string                `json:"dns_zone,omitempty"`
-	DNSCNAMETarget     string                `json:"dns_cname_target,omitempty"`
-	AutoRenew          bool                  `json:"auto_renew"`
-	RenewBeforeSeconds int64                 `json:"renew_before_seconds,omitempty"`
-	Deploy             fastcert.DeployConfig `json:"deploy,omitempty"`
-	Enabled            bool                  `json:"enabled"`
+	ID                 string   `json:"id"`
+	Name               string   `json:"name,omitempty"`
+	Domains            []string `json:"domains,omitempty"`
+	IPs                []string `json:"ips,omitempty"`
+	CA                 string   `json:"ca,omitempty"`
+	CustomDirectoryURL string   `json:"custom_directory_url,omitempty"`
+	Email              string   `json:"email,omitempty"`
+	ChallengeType      string   `json:"challenge_type,omitempty"`
+	KeyType            string   `json:"key_type,omitempty"`
+	Profile            string   `json:"profile,omitempty"`
+	DNSProvider        string   `json:"dns_provider,omitempty"`
+	DNSCredentialID    string   `json:"dns_credential_id,omitempty"`
+	DNSZone            string   `json:"dns_zone,omitempty"`
+	DNSCNAMETarget     string   `json:"dns_cname_target,omitempty"`
+	AutoRenew          bool     `json:"auto_renew"`
+	RenewBeforeSeconds int64    `json:"renew_before_seconds,omitempty"`
+	Enabled            bool     `json:"enabled"`
 }
 type certificateInput struct {
 	certificateSpec
@@ -107,25 +99,12 @@ func (d certificateSpec) model() fastcert.CertificateRecord {
 		DNSCNAMETarget:     d.DNSCNAMETarget,
 		AutoRenew:          d.AutoRenew,
 		RenewBeforeSeconds: d.RenewBeforeSeconds,
-		Deploy:             d.Deploy,
 		Enabled:            d.Enabled,
 	}
 }
 
-type certificateView struct {
-	certificateSpec
-	EAB               eabStatus         `json:"eab"`
-	CurrentGeneration uint64            `json:"current_generation"`
-	CurrentInfo       fastcert.CertInfo `json:"current_info,omitempty"`
-	Status            string            `json:"status,omitempty"`
-	LastError         string            `json:"last_error,omitempty"`
-	LastRunID         string            `json:"last_run_id,omitempty"`
-	CreatedAt         time.Time         `json:"created_at,omitempty"`
-	UpdatedAt         time.Time         `json:"updated_at,omitempty"`
-}
-
-func publicCertificateRecord(r fastcert.CertificateRecord) certificateView {
-	return certificateView{certificateSpec: certificateSpec{
+func certificateInputFrom(r fastcert.CertificateRecord) certificateInput {
+	return certificateInput{certificateSpec: certificateSpec{
 		ID:                 r.ID,
 		Name:               r.Name,
 		Domains:            r.Domains,
@@ -142,17 +121,8 @@ func publicCertificateRecord(r fastcert.CertificateRecord) certificateView {
 		DNSCNAMETarget:     r.DNSCNAMETarget,
 		AutoRenew:          r.AutoRenew,
 		RenewBeforeSeconds: r.RenewBeforeSeconds,
-		Deploy:             r.Deploy,
 		Enabled:            r.Enabled,
-	}, EAB: publicEAB(r.EAB),
-		CurrentGeneration: r.CurrentGeneration,
-		CurrentInfo:       r.CurrentInfo,
-		Status:            r.Status,
-		LastError:         r.LastError,
-		LastRunID:         r.LastRunID,
-		CreatedAt:         r.CreatedAt,
-		UpdatedAt:         r.UpdatedAt,
-	}
+	}}
 }
 
 type settingsSpec struct {
@@ -185,14 +155,8 @@ func (d settingsSpec) model() fastcert.Settings {
 	}
 }
 
-type settingsView struct {
-	settingsSpec
-	DefaultEAB          eabStatus `json:"default_eab"`
-	SupportedChallenges []string  `json:"supported_challenges"`
-}
-
-func publicSettings(r fastcert.Settings, challenges []string) settingsView {
-	return settingsView{settingsSpec: settingsSpec{
+func settingsInputFrom(r fastcert.Settings) settingsInput {
+	return settingsInput{settingsSpec: settingsSpec{
 		DefaultCA:                 r.DefaultCA,
 		DefaultEmail:              r.DefaultEmail,
 		NetworkStack:              r.NetworkStack,
@@ -202,50 +166,5 @@ func publicSettings(r fastcert.Settings, challenges []string) settingsView {
 		PropagationDelaySeconds:   r.PropagationDelaySeconds,
 		RecursiveNameservers:      r.RecursiveNameservers,
 		History:                   r.History,
-	}, DefaultEAB: publicEAB(r.DefaultEAB), SupportedChallenges: challenges,
-	}
-}
-
-type operationView struct {
-	OperationID   string    `json:"operation_id"`
-	CertID        string    `json:"cert_id"`
-	Dispatch      uint64    `json:"dispatch"`
-	Deadline      time.Time `json:"deadline,omitempty"`
-	Trigger       string    `json:"trigger,omitempty"`
-	Purpose       string    `json:"purpose,omitempty"`
-	CA            string    `json:"ca,omitempty"`
-	ChallengeType string    `json:"challenge_type,omitempty"`
-	State         string    `json:"state"`
-	Stage         string    `json:"stage,omitempty"`
-	SAN           string    `json:"san,omitempty"`
-	ErrorCode     string    `json:"error_code,omitempty"`
-	ErrorDetail   string    `json:"error_detail,omitempty"`
-	RetryAt       time.Time `json:"retry_at,omitempty"`
-	Generation    uint64    `json:"generation,omitempty"`
-	StartedAt     time.Time `json:"started_at,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at,omitempty"`
-	FinishedAt    time.Time `json:"finished_at,omitempty"`
-}
-
-func publicOperation(r fastcert.Operation) operationView {
-	return operationView{
-		OperationID:   r.OperationID,
-		CertID:        r.CertID,
-		Dispatch:      r.Dispatch,
-		Deadline:      r.Deadline,
-		Trigger:       r.Trigger,
-		Purpose:       r.Purpose,
-		CA:            r.CA,
-		ChallengeType: r.ChallengeType,
-		State:         r.State,
-		Stage:         r.Stage,
-		SAN:           r.SAN,
-		ErrorCode:     r.ErrorCode,
-		ErrorDetail:   r.ErrorDetail,
-		RetryAt:       r.RetryAt,
-		Generation:    r.Generation,
-		StartedAt:     r.StartedAt,
-		UpdatedAt:     r.UpdatedAt,
-		FinishedAt:    r.FinishedAt,
-	}
+	}}
 }

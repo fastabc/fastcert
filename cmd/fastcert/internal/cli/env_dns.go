@@ -1,12 +1,17 @@
 package cli
 
 import (
-	"fmt"
+	"context"
+	"errors"
 	"os"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastconf/confmap"
+	"github.com/fastabc/fastconf/contracts"
 	"github.com/fastabc/fastconf/providers/env"
 )
 
@@ -98,6 +103,9 @@ func buildDNSEnvIndex(descs []fastcert.DNSProviderDescriptor) *dnsEnvIndex {
 	for _, d := range descs {
 		pname := strings.ToLower(strings.TrimSpace(d.Name))
 		idx.providerDescs[pname] = d
+		for _, alias := range d.Aliases {
+			idx.providerDescs[strings.ToLower(alias)] = d
+		}
 		pUpper := strings.ToUpper(strings.ReplaceAll(pname, "-", "_"))
 		for _, f := range d.Fields {
 			if f.Secret {
@@ -132,8 +140,73 @@ func buildDNSEnvIndex(descs []fastcert.DNSProviderDescriptor) *dnsEnvIndex {
 // DNS provider env vars to "<provider>.<field_key>" and ignores unrelated vars.
 func (idx *dnsEnvIndex) KeyReplacer() env.KeyReplacer {
 	return env.KeyReplacerFunc(func(raw string) string {
-		return idx.envToPath[strings.ToUpper(strings.TrimSpace(raw))]
+		name := strings.ToUpper(strings.TrimSpace(raw))
+		path, ok := idx.envToPath[name]
+		if !ok {
+			return ""
+		}
+		// Keep the original name until this source is normalized: two names
+		// mapping to the same credential must not silently depend on env order.
+		provider, _, _ := strings.Cut(path, ".")
+		return provider + "." + name
 	})
+}
+
+// Normalize provider and field names in each source before FastConf merges
+// it. Values (including unresolved interpolation) and source priorities survive.
+type dnsCredentialSource struct {
+	contracts.Provider
+	idx *dnsEnvIndex
+}
+
+func (p dnsCredentialSource) Describe() contracts.ProviderInfo { return contracts.Describe(p.Provider) }
+func (p dnsCredentialSource) Load(ctx context.Context) (contracts.Snapshot, error) {
+	s, err := p.Provider.Load(ctx)
+	if err != nil {
+		return s, err
+	}
+	tree, ok := s.Map["dns_creds"].(map[string]any)
+	if !ok {
+		return s, nil
+	}
+	normalized := make(map[string]any, len(tree))
+	for name, value := range tree {
+		fields, ok := value.(map[string]any)
+		if !ok {
+			return contracts.Snapshot{}, errors.New("invalid DNS credential configuration")
+		}
+		desc, known := p.idx.providerDescs[strings.ToLower(name)]
+		if known {
+			name = desc.Name
+		}
+		merged, _ := normalized[name].(map[string]any)
+		if merged == nil {
+			merged = make(map[string]any)
+			normalized[name] = merged
+		}
+		for key, v := range fields {
+			if path, ok := p.idx.envToPath[key]; ok && strings.HasPrefix(path, name+".") {
+				key = strings.TrimPrefix(path, name+".")
+			} else {
+				for _, f := range desc.Fields {
+					if slices.Contains(f.Aliases, key) {
+						key = f.Key
+						break
+					}
+				}
+			}
+			if previous, ok := merged[key]; ok && !reflect.DeepEqual(previous, v) {
+				return contracts.Snapshot{}, errors.New("conflicting DNS credential aliases in one configuration source")
+			}
+			merged[key] = v
+		}
+	}
+	if !s.Owned {
+		s.Map = confmap.DeepClone(s.Map)
+		s.Owned = true
+	}
+	s.Map["dns_creds"] = normalized
+	return s, nil
 }
 
 func (idx *dnsEnvIndex) AliasesFor(provider, fieldKey string) []string {
@@ -169,28 +242,12 @@ func wrapDNSFactory(
 	cliCreds map[string]string,
 ) fastcert.DNSProviderFactory {
 	return func(storeCreds map[string]string) (fastcert.DNSProvider, error) {
-		merged := make(map[string]string, len(envCreds)+len(storeCreds)+len(cliCreds))
-		for k, v := range envCreds {
-			if strings.TrimSpace(v) != "" {
-				merged[k] = v
-			}
-		}
-		// Stored credential record (selected explicitly via --dns.cred-id) overrides env defaults.
-		for k, v := range storeCreds {
-			if strings.TrimSpace(v) != "" {
-				merged[k] = v
-			}
-		}
-		// Explicit CLI --dns.cred k=v has highest priority.
-		for k, v := range cliCreds {
-			if strings.TrimSpace(v) != "" {
-				merged[k] = v
-			}
-		}
-		if err := normalizeProviderCreds(desc.Name, merged); err != nil {
+		// Normalize aliases within each source before applying precedence.
+		merged, err := fastcert.NormalizeDNSCredentialLayers(&desc, envCreds, storeCreds, cliCreds)
+		if err != nil {
 			return nil, err
 		}
-		if err := validateRequiredCreds(desc, merged); err != nil {
+		if err := normalizeProviderCreds(desc.Name, merged); err != nil {
 			return nil, err
 		}
 		return base(merged)
@@ -209,29 +266,8 @@ func normalizeProviderCreds(provider string, creds map[string]string) error {
 	}
 	data, err := os.ReadFile(v)
 	if err != nil {
-		return fmt.Errorf("read googleclouddns service account file %q: %w", v, err)
+		return errors.New("cannot read Google Cloud DNS service-account file; check credentials and file permissions")
 	}
 	creds["service_account_json"] = string(data)
-	return nil
-}
-
-func validateRequiredCreds(desc fastcert.DNSProviderDescriptor, creds map[string]string) error {
-	var missing []string
-	for _, f := range desc.Fields {
-		if !f.Required {
-			continue
-		}
-		if strings.TrimSpace(creds[f.Key]) != "" {
-			continue
-		}
-		hint := "--dns.cred " + f.Key + "=..."
-		if f.EnvFallback != "" {
-			hint = f.EnvFallback + " or " + hint
-		}
-		missing = append(missing, fmt.Sprintf("%s (%s)", f.Key, hint))
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("missing required DNS credentials for %q: %s", desc.Name, strings.Join(missing, ", "))
-	}
 	return nil
 }

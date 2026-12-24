@@ -11,11 +11,11 @@ import (
 	"github.com/fastabc/fastcert/dns/libdns/route53"
 )
 
-func registerCloudProviders() {
-	azure.Register()
-	googleclouddns.Register()
-	linode.Register()
-	netlify.Register()
-	oraclecloud.Register()
-	route53.Register()
+func registerCloudProviders() error {
+	for _, register := range []func() error{azure.Register, googleclouddns.Register, linode.Register, netlify.Register, oraclecloud.Register, route53.Register} {
+		if err := register(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

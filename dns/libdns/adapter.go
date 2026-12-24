@@ -6,7 +6,6 @@ package libdns
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -16,12 +15,14 @@ import (
 
 // Provider implements fastcert.DNSProvider atop a stateless libdns driver.
 type Provider struct {
-	appender libdns.RecordAppender
-	deleter  libdns.RecordDeleter
-	zone     string
+	appender     libdns.RecordAppender
+	deleter      libdns.RecordDeleter
+	zone         string
+	exactCleanup bool
 }
 
 var _ fastcert.DNSProvider = (*Provider)(nil)
+var _ fastcert.DNSCleanupProvider = (*Provider)(nil)
 
 // Option configures a Provider adapter.
 type Option func(*Provider)
@@ -31,6 +32,24 @@ func WithZone(zone string) Option {
 	return func(p *Provider) {
 		p.zone = normalizeZone(zone)
 	}
+}
+
+// WithExactCleanup opts a verified driver into restart recovery. Use only
+// when its deletion is exact and idempotent and errors are reliably reported.
+func WithExactCleanup() Option { return func(p *Provider) { p.exactCleanup = true } }
+
+// ExactCleanup reports an explicit host guarantee, not a guess about SDK state.
+func (p *Provider) ExactCleanup() bool { return p.exactCleanup }
+
+// PrepareTarget resolves the actual configured zone before the write
+// checkpoint. Do not guess the zone from the last two domain labels.
+func (p *Provider) PrepareTarget(target fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+	zone, _, err := splitZoneAndName(target, p.zone)
+	if err != nil {
+		return fastcert.DNSTarget{}, err
+	}
+	target.Zone = strings.TrimSuffix(zone, ".")
+	return target, nil
 }
 
 // NewProvider wraps any value implementing both libdns.RecordAppender and libdns.RecordDeleter.
@@ -62,6 +81,9 @@ func (p *Provider) Present(ctx context.Context, target fastcert.DNSTarget) error
 	if ttl <= 0 {
 		ttl = 60 * time.Second
 	}
+	if target.Value == "" {
+		return errors.New("libdns: DNS TXT value is required")
+	}
 	_, err = p.appender.AppendRecords(ctx, zone, []libdns.Record{
 		libdns.TXT{
 			Name: relName,
@@ -78,12 +100,15 @@ func (p *Provider) CleanUp(ctx context.Context, target fastcert.DNSTarget) error
 	if err != nil {
 		return err
 	}
-	_, err = p.deleter.DeleteRecords(ctx, zone, []libdns.Record{
-		libdns.TXT{
-			Name: relName,
-			Text: target.Value,
-		},
+	if target.Value == "" {
+		return errors.New("libdns: exact DNS TXT value is required")
+	}
+	deleted, err := p.deleter.DeleteRecords(ctx, zone, []libdns.Record{
+		libdns.TXT{Name: relName, Text: target.Value},
 	})
+	if err == nil && len(deleted) == 0 && !p.exactCleanup {
+		return errors.New("libdns: cleanup result unconfirmed")
+	}
 	return err
 }
 
@@ -114,14 +139,10 @@ func splitZoneAndName(target fastcert.DNSTarget, defaultZone string) (zone, relN
 		zone = defaultZone
 	}
 	if zone == "" {
-		// Derive apex fallback as last two labels when caller omitted zone.
-		cleanDom := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(target.Domain)), "*."), ".")
-		parts := strings.Split(cleanDom, ".")
-		if len(parts) >= 2 {
-			zone = strings.Join(parts[len(parts)-2:], ".") + "."
-		} else {
-			return "", "", fmt.Errorf("libdns: unable to determine zone for %q", fqdn)
-		}
+		return "", "", errors.New("libdns: explicit DNS zone is required")
+	}
+	if fqdn != zone && !strings.HasSuffix(fqdn, "."+zone) {
+		return "", "", errors.New("libdns: challenge owner is outside configured DNS zone")
 	}
 	relName = libdns.RelativeName(fqdn, zone)
 	if relName == "" {

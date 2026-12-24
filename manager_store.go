@@ -8,8 +8,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/fastabc/fastkit/cryptox"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/fastabc/fastcert/tlsstore"
 )
@@ -19,78 +22,124 @@ func (m *Manager) Configure(ctx context.Context, in CertificateRecord) (Certific
 	return m.ConfigureWithEAB(ctx, in, &in.EAB)
 }
 
-// ConfigureWithEAB stores the spec, preserving the existing EAB credentials when eab is nil.
-// A non-nil empty value explicitly removes them.
+// ConfigureWithEAB is the explicit SDK upsert. Nil retains existing credentials.
 func (m *Manager) ConfigureWithEAB(ctx context.Context, in CertificateRecord, eab *EABConfig) (CertificateRecord, error) {
+	return m.configure(ctx, in, eab, false, nil)
+}
+
+// CreateCertificate creates only an absent certificate ID.
+func (m *Manager) CreateCertificate(ctx context.Context, in CertificateRecord, eab *EABConfig) (CertificateRecord, error) {
+	return m.configure(ctx, in, eab, true, nil)
+}
+
+// UpdateCertificate updates only an existing certificate at the expected configuration version.
+func (m *Manager) UpdateCertificate(ctx context.Context, in CertificateRecord, eab *EABConfig, expectedVersion string) (CertificateRecord, error) {
+	return m.configure(ctx, in, eab, false, &expectedVersion)
+}
+
+// Version tokens for legacy records are stable on read, without writing during GET.
+// Newly created records and all configuration commits receive independently random versions.
+func versionedRecord(rec CertificateRecord) CertificateRecord {
+	if rec.ConfigVersion == "" {
+		sum := sha256.Sum256([]byte("fastcert/legacy-config/" + rec.ID + "/" + rec.CreatedAt.UTC().Format(time.RFC3339Nano)))
+		rec.ConfigVersion = "legacy_" + hex.EncodeToString(sum[:16])
+	}
+	if rec.IssuanceVersion == "" {
+		rec.IssuanceVersion = rec.ConfigVersion
+	}
+	return rec
+}
+
+func sameIssuanceSpec(a, b CertificateRecord) bool {
+	return slices.Equal(a.Domains, b.Domains) && slices.Equal(a.IPs, b.IPs) &&
+		a.CA == b.CA && a.CustomDirectoryURL == b.CustomDirectoryURL && a.Email == b.Email &&
+		a.ChallengeType == b.ChallengeType && a.KeyType == b.KeyType && a.Profile == b.Profile &&
+		a.DNSProvider == b.DNSProvider && a.DNSCredentialID == b.DNSCredentialID &&
+		a.DNSZone == b.DNSZone && a.DNSCNAMETarget == b.DNSCNAMETarget && a.EAB == b.EAB
+}
+
+func sameOperationalSpec(a, b CertificateRecord) bool {
+	return sameIssuanceSpec(a, b) && a.Deploy == b.Deploy && a.Enabled == b.Enabled
+}
+
+func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABConfig, createOnly bool, expected *string) (CertificateRecord, error) {
 	if !isSafeID(in.ID) {
-		return CertificateRecord{}, fmt.Errorf("%w: invalid certificate id %q", ErrValidation, in.ID)
+		return CertificateRecord{}, fmt.Errorf("%w: invalid certificate id", ErrValidation)
 	}
-	if in.Deploy.ReloadCmd != "" {
-		return CertificateRecord{}, fmt.Errorf("%w: reload_cmd is forbidden; use DeployHook instead", ErrValidation)
-	}
-	domains, ips, err := NormalizeTargets(in.Domains, in.IPs)
+	settings, err := m.GetSettings(ctx)
 	if err != nil {
 		return CertificateRecord{}, err
 	}
-	if len(domains) == 0 && len(ips) == 0 {
-		return CertificateRecord{}, fmt.Errorf("%w: at least one domain or IP is required", ErrValidation)
+	in, _, _, err = normalizeCertificateSpec(in, settings.DefaultCA)
+	if err != nil {
+		return CertificateRecord{}, err
 	}
-	in.Domains = domains
-	ipStrs := make([]string, len(ips))
-	for i, ip := range ips {
-		ipStrs[i] = ip.String()
+	if err := m.checkDirectoryPolicy(in); err != nil {
+		return CertificateRecord{}, err
 	}
-	in.IPs = ipStrs
-
-	if in.CA == "" {
-		settings, _ := m.GetSettings(ctx)
-		if settings.DefaultCA != "" {
-			in.CA = settings.DefaultCA
-		} else {
-			in.CA = CALetsEncrypt
-		}
+	version, err := cryptox.RandomID("cfg_")
+	if err != nil {
+		return CertificateRecord{}, err
 	}
-	if in.CA == CACustom && strings.TrimSpace(in.CustomDirectoryURL) == "" {
-		return CertificateRecord{}, fmt.Errorf("%w: custom_directory_url is required for custom CA", ErrValidation)
-	}
-	if in.ChallengeType == "" {
-		in.ChallengeType = ChallengeHTTP01
-	}
-	if in.KeyType == "" {
-		in.KeyType = KeyTypeEC256
-	}
-	if in.Profile == "" {
-		in.Profile = ProfileAuto
-	}
-	in.DNSProvider = normalizeProviderName(in.DNSProvider)
-
 	now := m.now()
 	var saved CertificateRecord
+	var refresh bool
 	err = m.store.WithTx(ctx, func(tx Tx) error {
 		if err := tx.Fence(ctx, "cert:"+in.ID); err != nil {
 			return err
 		}
-		var prev CertificateRecord
-		existsErr := getJSON(ctx, tx, CollCerts, in.ID, &prev)
-		if existsErr != nil && !errors.Is(existsErr, ErrNotFound) {
-			return existsErr
+		var previous CertificateRecord
+		err := getJSON(ctx, tx, CollCerts, in.ID, &previous)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
 		}
-		in.EAB = prev.EAB
+		exists := err == nil
+		if createOnly && exists {
+			return ErrConflict
+		}
+		if expected != nil {
+			if !exists {
+				return ErrNotFound
+			}
+			if *expected == "" || versionedRecord(previous).ConfigVersion != *expected {
+				return ErrPreconditionFailed
+			}
+		}
+		previous = versionedRecord(previous)
+		in.EAB = previous.EAB
 		if eab != nil {
 			in.EAB = *eab
 		}
-		if existsErr == nil {
-			in.CurrentGeneration = prev.CurrentGeneration
-			in.CurrentInfo = prev.CurrentInfo
-			in.Status = prev.Status
-			in.LastError = prev.LastError
-			in.LastRunID = prev.LastRunID
-			in.CreatedAt = prev.CreatedAt
-		} else {
-			in.CreatedAt = now
-			if in.Status == "" {
-				in.Status = StatePending
+		if !validEAB(in.EAB) {
+			return fmt.Errorf("%w: incomplete EAB credentials", ErrValidation)
+		}
+		// All lifecycle fields are server-owned, including on create.
+		in.ConfigVersion = version
+		in.IssuanceVersion = version
+		in.AdoptedSpec = ""
+		in.CurrentGeneration = 0
+		in.CurrentInfo = CertInfo{}
+		in.Status = StatePending
+		in.LastError = ""
+		in.LastRunID = ""
+		in.CreatedAt = now
+		if exists {
+			if !sameOperationalSpec(previous, in) {
+				if err := requireInactive(ctx, tx, previous); err != nil {
+					return err
+				}
 			}
+			if sameIssuanceSpec(previous, in) {
+				in.IssuanceVersion = previous.IssuanceVersion
+			}
+			in.CurrentGeneration = previous.CurrentGeneration
+			in.CurrentInfo = previous.CurrentInfo
+			in.Status = previous.Status
+			in.LastError = previous.LastError
+			in.LastRunID = previous.LastRunID
+			in.CreatedAt = previous.CreatedAt
+			in.AdoptedSpec = previous.AdoptedSpec
+			refresh = previous.Enabled != in.Enabled
 		}
 		in.UpdatedAt = now
 		saved = in
@@ -99,12 +148,33 @@ func (m *Manager) ConfigureWithEAB(ctx context.Context, in CertificateRecord, ea
 	if err != nil {
 		return CertificateRecord{}, err
 	}
-	_ = m.emitAudit(ctx, AuditEvent{
-		Action:  "certificate.configure",
-		CertID:  saved.ID,
-		Outcome: "ok",
-	})
+	if refresh {
+		if !saved.Enabled {
+			m.removeServingID(saved.ID)
+		}
+		m.refreshAfterCommit(ctx)
+	}
+	_ = m.emitAudit(ctx, AuditEvent{Action: "certificate.configure", CertID: saved.ID, Outcome: "ok"})
 	return saved, nil
+}
+
+func requireInactive(ctx context.Context, tx Tx, rec CertificateRecord) error {
+	if rec.LastRunID == "" {
+		return nil
+	}
+	var op Operation
+	if err := getJSON(ctx, tx, CollOperations, rec.LastRunID, &op); err != nil {
+		// A missing last operation cannot prove the certificate has no active
+		// writer (adopted status can coexist with a renewal). Fail closed.
+		if errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("%w: latest operation unavailable; reconcile ledger", ErrConflict)
+		}
+		return err
+	}
+	if op.CertID != rec.ID || isActiveOperationState(op.State) {
+		return ErrConflict
+	}
+	return nil
 }
 
 // Get returns the metadata record for certID.
@@ -113,12 +183,16 @@ func (m *Manager) Get(ctx context.Context, certID string) (CertificateRecord, er
 	if err := getJSON(ctx, m.store, CollCerts, certID, &rec); err != nil {
 		return CertificateRecord{}, err
 	}
-	return rec, nil
+	return versionedRecord(rec), nil
 }
 
 // List returns all managed certificate records sorted by ID.
 func (m *Manager) List(ctx context.Context) ([]CertificateRecord, error) {
-	rows, err := m.store.List(ctx, CollCerts)
+	return listCertificateRecords(ctx, m.store)
+}
+
+func listCertificateRecords(ctx context.Context, store Store) ([]CertificateRecord, error) {
+	rows, err := store.List(ctx, CollCerts)
 	if err != nil {
 		return nil, err
 	}
@@ -128,20 +202,62 @@ func (m *Manager) List(ctx context.Context) ([]CertificateRecord, error) {
 		if err := unmarshalJSON(r.Data, &rec); err != nil {
 			return nil, err
 		}
-		out = append(out, rec)
+		out = append(out, versionedRecord(rec))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
-// Delete removes a certificate record and its active bundle, then refreshes the SNI store.
+// Delete removes a certificate and its adopted bundle. Active runs conflict.
 func (m *Manager) Delete(ctx context.Context, certID string) error {
+	return m.deleteCertificate(ctx, certID, nil)
+}
+
+// DeleteCertificate atomically deletes only the expected certificate version.
+func (m *Manager) DeleteCertificate(ctx context.Context, certID, expectedVersion string) error {
+	return m.deleteCertificate(ctx, certID, &expectedVersion)
+}
+func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected *string) error {
 	if !isSafeID(certID) {
-		return fmt.Errorf("%w: invalid certificate id %q", ErrValidation, certID)
+		return fmt.Errorf("%w: invalid certificate id", ErrValidation)
 	}
 	err := m.store.WithTx(ctx, func(tx Tx) error {
 		if err := tx.Fence(ctx, "cert:"+certID); err != nil {
 			return err
+		}
+		var rec CertificateRecord
+		if err := getJSON(ctx, tx, CollCerts, certID, &rec); err != nil {
+			return err
+		}
+		if expected != nil && (*expected == "" || versionedRecord(rec).ConfigVersion != *expected) {
+			return ErrPreconditionFailed
+		}
+		if err := requireInactive(ctx, tx, rec); err != nil {
+			return err
+		}
+		// A removed certificate cannot reuse historical candidate key material.
+		// Pending DNS cleanup and ambiguous orders remain independently protected.
+		rows, err := tx.List(ctx, CollOperations)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var op Operation
+			if err := unmarshalJSON(row.Data, &op); err != nil {
+				return err
+			}
+			if op.CertID != certID || op.Candidate == nil {
+				continue
+			}
+			if isActiveOperationState(op.State) {
+				return ErrConflict
+			}
+			op.Candidate = nil
+			op.CandidateSpec = ""
+			op.CandidateReleasedBy = "delete"
+			if err := putJSON(ctx, tx, CollOperations, op.OperationID, op); err != nil {
+				return err
+			}
 		}
 		if err := tx.Delete(ctx, CollCerts, certID); err != nil {
 			return err
@@ -151,18 +267,24 @@ func (m *Manager) Delete(ctx context.Context, certID string) error {
 	if err != nil {
 		return err
 	}
-	_ = m.Refresh(ctx)
-	_ = m.emitAudit(ctx, AuditEvent{
-		Action:  "certificate.delete",
-		CertID:  certID,
-		Outcome: "ok",
-	})
+	m.removeServingID(certID)
+	m.refreshAfterCommit(ctx)
+	_ = m.emitAudit(ctx, AuditEvent{Action: "certificate.delete", CertID: certID, Outcome: "ok"})
 	return nil
 }
 
-// Reset clears an unconfirmed or failed last-run marker so a fresh order may be attempted.
+// Reset explicitly abandons the latest failed/unconfirmed operation (SDK/CLI).
 func (m *Manager) Reset(ctx context.Context, certID string) error {
-	return m.store.WithTx(ctx, func(tx Tx) error {
+	return m.resetRun(ctx, certID, "", false)
+}
+
+// ResetRun abandons only the exact latest failed/unconfirmed operation.
+func (m *Manager) ResetRun(ctx context.Context, certID, operationID string) error {
+	return m.resetRun(ctx, certID, operationID, true)
+}
+func (m *Manager) resetRun(ctx context.Context, certID, operationID string, conditional bool) error {
+	var abandoned string
+	err := m.store.WithTx(ctx, func(tx Tx) error {
 		if err := tx.Fence(ctx, "cert:"+certID); err != nil {
 			return err
 		}
@@ -170,28 +292,50 @@ func (m *Manager) Reset(ctx context.Context, certID string) error {
 		if err := getJSON(ctx, tx, CollCerts, certID, &rec); err != nil {
 			return err
 		}
-		if rec.LastRunID != "" {
-			var op Operation
-			if err := getJSON(ctx, tx, CollOperations, rec.LastRunID, &op); err == nil {
-				if op.State == StateUnknown || op.State == StateIssueFailed || op.State == StateDeployFailed {
-					op.State = StateSuperseded
-					op.Order = OrderCheckpoint{}
-					op.FinishedAt = m.now()
-					op.UpdatedAt = op.FinishedAt
-					if err := putJSON(ctx, tx, CollOperations, op.OperationID, op); err != nil {
-						return err
-					}
-				}
-			}
+		if rec.LastRunID == "" || (conditional && (operationID == "" || operationID != rec.LastRunID)) {
+			return ErrConflict
+		}
+		var op Operation
+		if err := getJSON(ctx, tx, CollOperations, rec.LastRunID, &op); err != nil {
+			return err
+		}
+		if op.CertID != rec.ID {
+			return ErrConflict
+		}
+		switch op.State {
+		case StateUnknown, StateIssueFailed, StateDeployFailed:
+		default:
+			return ErrConflict
+		}
+		now := m.now()
+		op.State = StateSuperseded
+		op.Order = OrderCheckpoint{}
+		op.Candidate = nil
+		op.CandidateSpec = ""
+		op.CandidateReleasedBy = "reset"
+		op.UpdatedAt = now
+		if op.FinishedAt.IsZero() {
+			op.FinishedAt = now
+		}
+		if err := putJSON(ctx, tx, CollOperations, op.OperationID, op); err != nil {
+			return err
 		}
 		rec.Status = StatePending
 		if rec.CurrentGeneration > 0 {
 			rec.Status = StateAdopted
 		}
 		rec.LastError = ""
-		rec.UpdatedAt = m.now()
-		return putJSON(ctx, tx, CollCerts, certID, rec)
+		rec.UpdatedAt = now
+		if err := putJSON(ctx, tx, CollCerts, certID, rec); err != nil {
+			return err
+		}
+		abandoned = op.OperationID
+		return nil
 	})
+	if err == nil {
+		_ = m.emitAudit(ctx, AuditEvent{Action: "certificate.reset", CertID: certID, Outcome: "ok", Metadata: map[string]string{"operation_id": abandoned}})
+	}
+	return err
 }
 
 // GetBundle returns the adopted certificate bundle for certID.
@@ -224,51 +368,202 @@ func (m *Manager) ExportKey(ctx context.Context, certID, actor string) ([]byte, 
 	return append([]byte(nil), b.KeyPEM...), nil
 }
 
-// Refresh reloads all adopted bundles from Store and atomically swaps the lock-free SNI snapshot.
-func (m *Manager) Refresh(ctx context.Context) error {
-	digest, err := m.computeMetaDigest(ctx)
-	if err != nil {
-		return err
+// WithPublishedBundle fences an explicit local publication against concurrent
+// adoption, deletion and reset. The callback must not reenter Manager/Store.
+// Its own external file writes must be idempotent and independently atomic.
+func (m *Manager) WithPublishedBundle(ctx context.Context, id string, expectedGeneration uint64, expectedFingerprint string, includeKey bool, actor string, fn func(context.Context, CertificateBundle) error) error {
+	if expectedGeneration == 0 || expectedFingerprint == "" || fn == nil {
+		return ErrValidation
 	}
-	certs, err := m.List(ctx)
-	if err != nil {
-		return err
-	}
-	entries := make([]tlsstore.Entry, 0, len(certs))
-	var defaultSlot *tlsstore.Slot
-	for _, rec := range certs {
-		if !rec.Enabled || rec.CurrentGeneration == 0 {
-			continue
-		}
-		var b CertificateBundle
-		if err := getJSON(ctx, m.store, CollBundles, rec.ID, &b); err != nil {
-			if errors.Is(err, ErrNotFound) {
-				continue
-			}
+	if includeKey {
+		if err := m.emitAudit(ctx, AuditEvent{Action: "certificate.export_key", CertID: id, Actor: actor, Outcome: "requested", Metadata: map[string]string{"fingerprint": expectedFingerprint}}); err != nil {
 			return err
 		}
-		pair, err := tls.X509KeyPair(b.FullchainPEM, b.KeyPEM)
-		if err != nil {
-			continue
+	}
+	return m.store.WithTx(ctx, func(tx Tx) error {
+		if err := tx.Fence(ctx, "cert:"+id); err != nil {
+			return err
 		}
-		slot, err := tlsstore.NewSlot(&pair, tlsstore.SlotOptions{Now: m.now})
-		if err != nil {
-			continue
+		var rec CertificateRecord
+		if err := getJSON(ctx, tx, CollCerts, id, &rec); err != nil {
+			return err
 		}
+		if rec.CurrentGeneration != expectedGeneration || !strings.EqualFold(rec.CurrentInfo.SHA256Fingerprint, expectedFingerprint) {
+			return ErrPreconditionFailed
+		}
+		var bundle CertificateBundle
+		if err := getJSON(ctx, tx, CollBundles, id, &bundle); err != nil {
+			return err
+		}
+		if _, info, _, err := validateAdoptedBundle(rec, bundle, m.now()); err != nil {
+			return err
+		} else {
+			bundle.Info = info
+		}
+		if !includeKey {
+			bundle.KeyPEM = nil
+		}
+		return fn(ctx, bundle)
+	})
+}
+
+type servingRecord struct {
+	generation  uint64
+	fingerprint string
+	entry       tlsstore.Entry
+}
+
+// servingWindow is derived from a structurally verified bundle, not its
+// persisted dates. Identity ties it to that exact adopted generation.
+type servingWindow struct {
+	generation  uint64
+	fingerprint string
+	begin, end  time.Time
+}
+
+func validateAdoptedBundle(rec CertificateRecord, b CertificateBundle, now time.Time) (*tls.Certificate, CertInfo, servingWindow, error) {
+	if rec.CurrentGeneration == 0 || b.Generation != rec.CurrentGeneration {
+		return nil, CertInfo{}, servingWindow{}, fmt.Errorf("%w: adopted bundle generation mismatch", ErrConflict)
+	}
+	pair, err := tlsstore.ParseKeyPairStrict(b.FullchainPEM, b.KeyPEM)
+	if err != nil {
+		return nil, CertInfo{}, servingWindow{}, errors.New("fastcert: invalid adopted certificate pair")
+	}
+	begin, end, chainErr := tlsstore.PresentedValidity(&pair, now)
+	if chainErr != nil && !errors.Is(chainErr, tlsstore.ErrPresentedValidityWindow) {
+		return nil, CertInfo{}, servingWindow{}, errors.New("fastcert: invalid adopted certificate chain")
+	}
+	info, err := InspectPEMBytes(b.FullchainPEM, now)
+	if err != nil || !info.Present || info.SHA256Fingerprint == "" ||
+		!strings.EqualFold(info.SHA256Fingerprint, b.Info.SHA256Fingerprint) ||
+		!strings.EqualFold(info.SHA256Fingerprint, rec.CurrentInfo.SHA256Fingerprint) {
+		return nil, CertInfo{}, servingWindow{}, errors.New("fastcert: adopted certificate fingerprint mismatch")
+	}
+	w := servingWindow{generation: rec.CurrentGeneration, fingerprint: info.SHA256Fingerprint, begin: begin, end: end}
+	if chainErr != nil {
+		return nil, info, w, chainErr
+	}
+	return &pair, info, w, nil
+}
+
+// Refresh reads one consistent metadata/bundle view and atomically publishes
+// validated SNI entries. Known deletes/disabled records are always omitted;
+// only a still-valid last-good slot for the same adopted generation is retained
+// if its persisted bundle is unreadable. An incomplete refresh returns error
+// and leaves the watermark dirty so a later sync retries it.
+func (m *Manager) Refresh(ctx context.Context) error {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	next := make(map[string]servingRecord)
+	windows := make(map[string]servingWindow)
+	var nextValidityChange time.Time
+	now := m.now()
+	var digest string
+	var invalid error
+	err := m.store.WithTx(ctx, func(tx Tx) error {
+		before, err := computeMetaDigestFrom(ctx, tx)
+		if err != nil {
+			return err
+		}
+		certs, err := listCertificateRecords(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, rec := range certs {
+			if !rec.Enabled || rec.CurrentGeneration == 0 {
+				continue
+			}
+			var b CertificateBundle
+			err := getJSON(ctx, tx, CollBundles, rec.ID, &b)
+			var info CertInfo
+			var slot *tlsstore.Slot
+			if err == nil {
+				var pair *tls.Certificate
+				var w servingWindow
+				pair, info, w, err = validateAdoptedBundle(rec, b, now)
+				if !w.end.IsZero() {
+					windows[rec.ID] = w
+					if errors.Is(err, tlsstore.ErrPresentedValidityWindow) {
+						// Correctly persisted but currently unusable. Do not publish or
+						// retain this slot; keep healthy siblings and renewal operational.
+						if now.Before(w.begin) && (nextValidityChange.IsZero() || w.begin.Before(nextValidityChange)) {
+							nextValidityChange = w.begin
+						}
+						continue
+					}
+				}
+				if err == nil {
+					slot, err = tlsstore.NewSlot(pair, tlsstore.SlotOptions{StrictVerify: true, Now: m.now})
+				}
+			}
+			if err != nil {
+				invalid = errors.Join(invalid, fmt.Errorf("fastcert: refresh certificate %q: adopted bundle unavailable or invalid", rec.ID))
+				if old, ok := m.serving[rec.ID]; ok && old.generation == rec.CurrentGeneration &&
+					strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) && old.entry.Slot.Load() != nil {
+					next[rec.ID] = old
+				}
+				continue
+			}
+			next[rec.ID] = servingRecord{generation: rec.CurrentGeneration, fingerprint: info.SHA256Fingerprint,
+				entry: tlsstore.Entry{DNSNames: info.DNSNames, IPs: info.IPs, Slot: slot}}
+		}
+		digest, err = computeMetaDigestFrom(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if before != digest {
+			return fmt.Errorf("%w: certificate snapshot changed during refresh", ErrConflict)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	m.serving = next
+	m.publishServingLocked()
+	m.mu.Lock()
+	m.servingWindows, m.nextValidityChange = windows, nextValidityChange
+	if invalid == nil {
+		m.metaDigest = digest
+	} else {
+		m.metaDigest = ""
+	}
+	m.mu.Unlock()
+	return invalid
+}
+
+func (m *Manager) publishServingLocked() {
+	ids := make([]string, 0, len(m.serving))
+	for id := range m.serving {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	entries := make([]tlsstore.Entry, 0, len(ids))
+	var defaultSlot *tlsstore.Slot
+	for _, id := range ids {
+		entry := m.serving[id].entry
 		if defaultSlot == nil {
-			defaultSlot = slot
+			defaultSlot = entry.Slot
 		}
-		entries = append(entries, tlsstore.Entry{
-			DNSNames: b.Info.DNSNames,
-			IPs:      b.Info.IPs,
-			Slot:     slot,
-		})
+		entries = append(entries, entry)
 	}
 	m.sniStore.Replace(entries, defaultSlot)
+}
+func (m *Manager) removeServingID(id string) {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	delete(m.serving, id)
+	m.publishServingLocked()
 	m.mu.Lock()
-	m.metaDigest = digest
+	m.metaDigest = ""
 	m.mu.Unlock()
-	return nil
+}
+func (m *Manager) refreshAfterCommit(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := m.Refresh(ctx); err != nil {
+		m.logger.Warn("fastcert: committed state refresh failed", "err", FailureDetail(err))
+	}
 }
 
 // SyncIfChanged checks lightweight ListMeta digests and returns without reading
@@ -279,18 +574,22 @@ func (m *Manager) SyncIfChanged(ctx context.Context) error {
 		return err
 	}
 	m.mu.RLock()
-	prev := m.metaDigest
+	prev, nextChange := m.metaDigest, m.nextValidityChange
 	m.mu.RUnlock()
-	if prev != "" && digest == prev {
+	if prev != "" && digest == prev && (nextChange.IsZero() || m.now().Before(nextChange)) {
 		return nil
 	}
 	return m.Refresh(ctx)
 }
 
 func (m *Manager) computeMetaDigest(ctx context.Context) (string, error) {
+	return computeMetaDigestFrom(ctx, m.store)
+}
+
+func computeMetaDigestFrom(ctx context.Context, store Store) (string, error) {
 	var all []RecordMeta
 	for _, col := range []string{CollCerts, CollBundles} {
-		metas, err := m.store.ListMeta(ctx, col)
+		metas, err := store.ListMeta(ctx, col)
 		if err != nil {
 			return "", err
 		}

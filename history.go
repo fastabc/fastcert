@@ -2,6 +2,9 @@ package fastcert
 
 import (
 	"context"
+	"errors"
+	"math"
+	"slices"
 	"sort"
 	"time"
 )
@@ -49,6 +52,13 @@ func (m *Manager) GetRun(ctx context.Context, runID string) (Operation, error) {
 func sanitizeOperationForRead(op Operation) Operation {
 	// Never expose raw private keys via operation history APIs.
 	op.Order.KeyPEM = nil
+	op.Order.CSRDERR = nil
+	op.DNSRecords = slices.Clone(op.DNSRecords)
+	for i := range op.DNSRecords {
+		op.DNSRecords[i].Value = ""
+		op.DNSRecords[i].CleanupClaim = ""
+		op.DNSRecords[i].Metadata = nil
+	}
 	if op.Candidate != nil {
 		cp := *op.Candidate
 		cp.KeyPEM = nil
@@ -62,6 +72,9 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if int64(settings.History.RetainDays) > math.MaxInt64/int64(24*time.Hour) {
+		return ErrValidation
+	}
 	retain := time.Duration(settings.History.RetainDays) * 24 * time.Hour
 	maxRuns := settings.History.MaxRuns
 	rows, err := m.store.List(ctx, CollOperations)
@@ -72,7 +85,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 	for _, row := range rows {
 		var op Operation
 		if err := unmarshalJSON(row.Data, &op); err != nil {
-			continue
+			return err
 		}
 		// Never prune active or unconfirmed/candidate operations needed for recovery.
 		if isProtectedOperation(op) {
@@ -85,7 +98,33 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 		sort.Slice(ops, func(i, j int) bool { return ops[i].StartedAt.After(ops[j].StartedAt) })
 		for i, op := range ops {
 			if (maxRuns > 0 && i >= maxRuns) || (retain > 0 && !op.FinishedAt.IsZero() && op.FinishedAt.Before(cutoff)) {
-				_ = m.store.Delete(ctx, CollOperations, op.OperationID)
+				if err := m.store.WithTx(ctx, func(tx Tx) error {
+					if err := tx.Fence(ctx, "cert:"+op.CertID); err != nil {
+						return err
+					}
+					var latest Operation
+					err := getJSON(ctx, tx, CollOperations, op.OperationID, &latest)
+					if errors.Is(err, ErrNotFound) {
+						return nil
+					}
+					if err != nil {
+						return err
+					}
+					if latest.CertID != op.CertID || latest.Dispatch != op.Dispatch || isProtectedOperation(latest) {
+						return nil
+					}
+					var rec CertificateRecord
+					err = getJSON(ctx, tx, CollCerts, op.CertID, &rec)
+					if err != nil && !errors.Is(err, ErrNotFound) {
+						return err
+					}
+					if err == nil && rec.LastRunID == op.OperationID {
+						return nil
+					}
+					return tx.Delete(ctx, CollOperations, op.OperationID)
+				}); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -93,7 +132,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 }
 
 func isProtectedOperation(op Operation) bool {
-	if isActiveOperationState(op.State) || op.State == StatePending || op.State == StateDeployFailed || op.State == StateUnknown {
+	if isActiveOperationState(op.State) || op.State == StatePending || op.Candidate != nil || op.State == StateUnknown || op.ReconcileRequired || op.Order.Ordering && op.Order.Location == "" {
 		return true
 	}
 	for _, r := range op.DNSRecords {

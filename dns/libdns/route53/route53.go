@@ -19,12 +19,16 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		DisplayName: "AWS Route 53",
 		Aliases:     []string{"aws_route53"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "access_key_id", Label: "Access Key ID", EnvFallback: "AWS_ACCESS_KEY_ID"},
-			{Key: "secret_access_key", Label: "Secret Access Key", Secret: true, EnvFallback: "AWS_SECRET_ACCESS_KEY"},
-			{Key: "session_token", Label: "Session Token", Secret: true, EnvFallback: "AWS_SESSION_TOKEN"},
+			{Key: "access_key_id", Aliases: []string{"accessKeyID", "accessKeyId"}, Label: "Access Key ID", EnvFallback: "AWS_ACCESS_KEY_ID"},
+			{Key: "secret_access_key", Aliases: []string{"secretAccessKey"}, Label: "Secret Access Key", Secret: true, EnvFallback: "AWS_SECRET_ACCESS_KEY"},
+			{Key: "session_token", Aliases: []string{"token"}, Label: "Session Token", Secret: true, EnvFallback: "AWS_SESSION_TOKEN"},
 			{Key: "region", Label: "Region", EnvFallback: "AWS_REGION"},
 			{Key: "profile", Label: "AWS Profile", EnvFallback: "AWS_PROFILE"},
-			{Key: "hosted_zone_id", Label: "Hosted Zone ID", EnvFallback: "AWS_HOSTED_ZONE_ID"},
+			{Key: "max_retries", Type: "integer", Description: "Optional SDK retry count.", Label: "Maximum Retries", EnvFallback: "AWS_MAX_RETRIES"},
+			{Key: "route53_max_wait", Type: "duration", Description: "Optional Go duration, for example 30s.", Label: "Maximum Wait", EnvFallback: "AWS_ROUTE53_MAX_WAIT"},
+			{Key: "wait_for_route53_sync", Type: "boolean", Label: "Wait for Sync", EnvFallback: "AWS_WAIT_FOR_ROUTE53_SYNC"},
+			{Key: "skip_route53_sync_on_delete", Type: "boolean", Label: "Skip Sync on Delete", EnvFallback: "AWS_SKIP_ROUTE53_SYNC_ON_DELETE"},
+			{Key: "hosted_zone_id", Aliases: []string{"zone_id"}, Label: "Hosted Zone ID", EnvFallback: "AWS_HOSTED_ZONE_ID"},
 		},
 	}
 }
@@ -48,8 +52,8 @@ func New(creds map[string]string) (fastcert.DNSProvider, error) {
 }
 
 // Register adds Route 53 to the dns/libdns registry.
-func Register() {
-	clibdns.Register(Descriptor(), New)
+func Register() error {
+	return clibdns.Register(Descriptor(), New)
 }
 
 func cred(creds map[string]string, keys ...string) string {

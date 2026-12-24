@@ -100,3 +100,49 @@ func TestSQLiteLedgerAADCompatibilityAndLease(t *testing.T) {
 		t.Fatalf("expected l2 acquire after release: ok=%v err=%v", ok2, err)
 	}
 }
+
+func TestLeaseAcquisitionIdentity(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "lease.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	l, err := sqlstore.NewLeaser(db, sqlstore.WithLeaseOwner("same-owner"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	one, ok, err := l.Acquire(ctx, "renew", time.Minute)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	if _, ok, err = l.Acquire(ctx, "renew", time.Minute); err != nil || ok {
+		t.Fatal("same-owner duplicate admitted")
+	}
+	// Advance the fixture lease in SQL rather than sleep.
+	if _, err = db.ExecContext(ctx, "UPDATE fastcert_ledger_leases SET expires_at_ms = 0 WHERE name = ?", "renew"); err != nil {
+		t.Fatal(err)
+	}
+	two, ok, err := l.Acquire(ctx, "renew", time.Minute)
+	if err != nil || !ok || two.Owner() != one.Owner() {
+		t.Fatal("expired lease not acquired independently", err)
+	}
+	if err = one.Renew(ctx, time.Minute); err != fastcert.ErrConflict {
+		t.Fatal("stale holder renewed", err)
+	}
+	if err = one.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = two.Renew(ctx, time.Minute); err != nil {
+		t.Fatal("stale release removed current lease", err)
+	}
+	if err = two.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err = l.Acquire(ctx, "renew", time.Minute); err != nil || !ok {
+		t.Fatal("current release did not free lease", err)
+	}
+}

@@ -1,17 +1,18 @@
-//go:build fastcert_acme
+//go:build fastcert_acme && (dns_cloudflare || dns_tencentcloud || all_dns)
 
 package https
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/dns/libdns"
+	"github.com/fastabc/fastcert/dns/prop"
 )
 
 func (a ACMEConfig) dnsDriver() (fastcert.DNSProvider, error) {
@@ -51,18 +52,6 @@ func (a ACMEConfig) dnsDriver() (fastcert.DNSProvider, error) {
 		if desc.Name != a.DNSProvider {
 			continue
 		}
-		known := map[string]bool{}
-		for _, f := range desc.Fields {
-			known[f.Key] = true
-			if f.Required && creds[f.Key] == "" {
-				return nil, errors.New("https: missing required DNS credential")
-			}
-		}
-		for k := range creds {
-			if !known[k] {
-				return nil, errors.New("https: unknown DNS credential field")
-			}
-		}
 		driver, e := libdns.New(a.DNSProvider, creds)
 		if e != nil {
 			return nil, errors.New("https: invalid DNS credential settings")
@@ -71,21 +60,7 @@ func (a ACMEConfig) dnsDriver() (fastcert.DNSProvider, error) {
 	}
 	return nil, errors.New("https: DNS provider not compiled")
 }
-func supportedServingDNS(name string) bool { return name == "cloudflare" || name == "tencentcloud" }
-
-// Both supported libdns drivers are stateless. Return no provider diagnostics that might include auth/requests.
-type servingDNSDriver struct{ fastcert.DNSProvider }
-
-func (d servingDNSDriver) Present(ctx context.Context, t fastcert.DNSTarget) error {
-	t.TTL = 600 // supported on basic DNSPod plans; do not depend on premium sub-minute TTL.
-	if err := d.DNSProvider.Present(ctx, t); err != nil {
-		return errors.New("https: DNS challenge publication failed")
-	}
-	return nil
+func supportedServingDNS(name string) bool {
+	return (name == "cloudflare" || name == "tencentcloud") && slices.Contains(libdns.ProviderNames(), name)
 }
-func (d servingDNSDriver) CleanUp(ctx context.Context, t fastcert.DNSTarget) error {
-	if err := d.DNSProvider.CleanUp(ctx, t); err != nil {
-		return errors.New("https: DNS challenge cleanup failed")
-	}
-	return nil
-}
+func dnsPropagator() fastcert.DNSPropagator { return prop.New() }

@@ -54,8 +54,8 @@ func New(creds map[string]string) (fastcert.DNSProvider, error) {
 }
 
 // Register adds Oracle Cloud DNS to the dns/libdns registry.
-func Register() {
-	clibdns.Register(Descriptor(), New)
+func Register() error {
+	return clibdns.Register(Descriptor(), New)
 }
 
 func cred(creds map[string]string, keys ...string) string {

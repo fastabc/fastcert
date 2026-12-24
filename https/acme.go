@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/dns/prop"
 	"github.com/fastabc/fastcert/issuer/xacme"
 	"github.com/fastabc/fastkit/fsx"
 )
@@ -57,13 +56,18 @@ func newACME(c Config, origins Origins, serving bool) (*acmeSource, error) {
 	if e != nil {
 		return nil, errors.New("https: cannot initialize sealed storage")
 	}
-	stg, e := fastcert.NewFileStore(cfg.StateDir, src.sealer)
+	var stg *fastcert.FileStore
+	if serving {
+		stg, e = fastcert.NewFileStore(cfg.StateDir, src.sealer)
+	} else {
+		stg, e = fastcert.NewReadOnlyFileStore(cfg.StateDir, src.sealer)
+	}
 	if e != nil {
 		return nil, errors.New("https: cannot open ACME state")
 	}
 	opts := []fastcert.Option{fastcert.WithStore(stg), fastcert.WithIssuer(xacme.NewIssuer()), fastcert.WithDeployHook(src.deploy), fastcert.WithTrustedRoots(inputs.directoryRoots), fastcert.WithAllowLoopbackCA(cfg.localCA()), fastcert.WithTLSALPNEnabled(cfg.challenge() == fastcert.ChallengeTLSALPN01), fastcert.WithRenewInterval(5 * time.Minute)}
 	if cfg.challenge() == fastcert.ChallengeDNS01 {
-		opts = append(opts, fastcert.WithDNSPropagator(prop.New()))
+		opts = append(opts, fastcert.WithDNSPropagator(dnsPropagator()))
 	}
 	src.m, e = fastcert.New(opts...)
 	if e != nil {

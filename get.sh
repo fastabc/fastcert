@@ -24,7 +24,7 @@ Usage:
 Options:
   --full                Install full CLI with all 32 built-in libdns providers (default)
   --lite                Install lite CLI with 26 lightweight libdns providers (no cloud SDKs)
-  --version <tag>       Release tag to install (default: latest, e.g. v0.1.0)
+  --version <tag>       CLI Release tag (default: latest; cmd/fastcert/vX.Y.Z or legacy v0.1.0)
   --dir <path>          Destination directory (default: /usr/local/bin if writable, else ~/.local/bin)
   --repo <owner/repo>   GitHub repository (default: fastabc/fastcert)
   --base-url <url>      Custom mirror base URL hosting release archives and SHA256SUMS
@@ -152,7 +152,8 @@ resolve_latest_tag() {
     final_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$latest_url" 2>/dev/null || true)"
     case "$final_url" in
       */releases/tag/*)
-        tag="${final_url##*/releases/tag/}"
+        # GitHub can URL-encode the slash-separated nested module tag.
+        tag="$(printf '%s' "${final_url##*/releases/tag/}" | sed 's/%2[Ff]/\//g')"
         ;;
     esac
   fi

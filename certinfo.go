@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/domainmatch"
 )
 
@@ -59,27 +60,19 @@ func (info CertInfo) MatchesHost(host string) bool {
 	return false
 }
 
-// InspectPEMBytes parses the first CERTIFICATE block in pemBytes and computes metadata.
+// InspectPEMBytes strictly parses the bounded PEM chain and computes actual leaf metadata.
 func InspectPEMBytes(pemBytes []byte, now time.Time) (CertInfo, error) {
+	certs, err := tlsstore.ParseCertificatePEM(pemBytes)
+	if err != nil {
+		return CertInfo{}, err
+	}
+	return certInfoFromLeaf(certs[0], now), nil
+}
+
+func certInfoFromLeaf(cert *x509.Certificate, now time.Time) CertInfo {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	var block *pem.Block
-	rest := pemBytes
-	for {
-		block, rest = pem.Decode(rest)
-		if block == nil || block.Type == "CERTIFICATE" {
-			break
-		}
-	}
-	if block == nil {
-		return CertInfo{}, errors.New("fastcert: no CERTIFICATE PEM block found")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return CertInfo{}, fmt.Errorf("fastcert: parse x509 certificate: %w", err)
-	}
-
 	dnsNames := make([]string, 0, len(cert.DNSNames))
 	for _, d := range cert.DNSNames {
 		if s := domainmatch.NormalizeDomain(d); s != "" {
@@ -111,7 +104,7 @@ func InspectPEMBytes(pemBytes []byte, now time.Time) (CertInfo, error) {
 
 	sum := sha256.Sum256(cert.Raw)
 	rem := int64(cert.NotAfter.Sub(now) / time.Second)
-	isSelfSigned := cert.CheckSignatureFrom(cert) == nil
+	isSelfSigned := bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil
 
 	return CertInfo{
 		DNSNames:          dnsNames,
@@ -129,7 +122,7 @@ func InspectPEMBytes(pemBytes []byte, now time.Time) (CertInfo, error) {
 		Valid:             !now.Before(cert.NotBefore) && now.Before(cert.NotAfter),
 		Serial:            cert.SerialNumber.Text(16),
 		SHA256Fingerprint: strings.ToUpper(hex.EncodeToString(sum[:])),
-	}, nil
+	}
 }
 
 // NeedsRenewal determines whether an existing certificate should be renewed due to
@@ -203,6 +196,10 @@ func renewalLead(info CertInfo, renewBefore time.Duration) time.Duration {
 
 // GenerateSelfSigned creates a self-signed X.509 certificate covering domains and ips.
 func GenerateSelfSigned(domains []string, ips []netip.Addr, keyType string, validityDays int, orgName string) (CertificateBundle, error) {
+	return generateSelfSignedAt(domains, ips, keyType, validityDays, orgName, time.Now().UTC())
+}
+
+func generateSelfSignedAt(domains []string, ips []netip.Addr, keyType string, validityDays int, orgName string, now time.Time) (CertificateBundle, error) {
 	if len(domains) == 0 && len(ips) == 0 {
 		return CertificateBundle{}, errors.New("fastcert: at least one domain or IP is required for self-signed certificate")
 	}
@@ -224,7 +221,6 @@ func GenerateSelfSigned(domains []string, ips []netip.Addr, keyType string, vali
 		return CertificateBundle{}, err
 	}
 
-	now := time.Now().UTC()
 	cn := ""
 	if len(domains) > 0 {
 		cn = domains[0]
@@ -245,10 +241,10 @@ func GenerateSelfSigned(domains []string, ips []netip.Addr, keyType string, vali
 		},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(time.Duration(validityDays) * 24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
-		IsCA:                  true,
+		IsCA:                  false,
 		DNSNames:              append([]string(nil), domains...),
 		IPAddresses:           netIPs,
 	}
@@ -272,30 +268,41 @@ func GenerateSelfSigned(domains []string, ips []netip.Addr, keyType string, vali
 
 // SplitPEMChain splits a PEM certificate bundle into its leaf certificate and remaining chain.
 func SplitPEMChain(fullchainPEM []byte) (leafPEM, chainPEM []byte) {
-	rest := fullchainPEM
-	first := true
-	var chain bytes.Buffer
-	for {
-		block, next := pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		rest = next
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		enc := pem.EncodeToMemory(block)
-		if first {
-			leafPEM = enc
-			first = false
-		} else {
-			chain.Write(enc)
-		}
+	certs, err := tlsstore.ParseCertificatePEM(fullchainPEM)
+	if err != nil {
+		return nil, nil
 	}
-	if chain.Len() > 0 {
-		chainPEM = chain.Bytes()
+	return encodePEMChain(certs)
+}
+
+func encodePEMChain(certs []*x509.Certificate) (leafPEM, chainPEM []byte) {
+	leafPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certs[0].Raw})
+	for _, cert := range certs[1:] {
+		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
 	}
 	return leafPEM, chainPEM
+}
+
+// parseIssuedBundle uses one strict certificate decode for metadata, key
+// identity and canonical leaf/issuer PEM extraction. The flight still checks
+// candidate SANs, algorithm, validity and full chain before adoption.
+func parseIssuedBundle(fullchainPEM, keyPEM []byte, now time.Time) (CertificateBundle, error) {
+	certs, err := tlsstore.ParseCertificatePEM(fullchainPEM)
+	if err != nil {
+		return CertificateBundle{}, err
+	}
+	signer, err := ParsePrivateKey(keyPEM)
+	if err != nil {
+		return CertificateBundle{}, err
+	}
+	if err := verifyParsedLeafMatchesSigner(certs[0], signer); err != nil {
+		return CertificateBundle{}, err
+	}
+	leafPEM, chainPEM := encodePEMChain(certs)
+	return CertificateBundle{
+		LeafPEM: leafPEM, ChainPEM: chainPEM, FullchainPEM: fullchainPEM,
+		KeyPEM: keyPEM, Info: certInfoFromLeaf(certs[0], now),
+	}, nil
 }
 
 // GeneratePrivateKey creates a new leaf private key and its PEM encoding.
@@ -387,6 +394,10 @@ func VerifyLeafMatchesSigner(leafDER []byte, signer crypto.Signer) error {
 	if err != nil {
 		return err
 	}
+	return verifyParsedLeafMatchesSigner(cert, signer)
+}
+
+func verifyParsedLeafMatchesSigner(cert *x509.Certificate, signer crypto.Signer) error {
 	type equalPub interface {
 		Equal(crypto.PublicKey) bool
 	}

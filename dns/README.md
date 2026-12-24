@@ -14,6 +14,8 @@ This document lists the DNS-01 providers and propagation helpers supported acros
 | `dns/libdns/<cloud>` | `go 1.25.5` / `1.26.0` | **6 isolated heavy submodules** (`oraclecloud`, `linode`, `netlify`, `azure`, `route53`, `googleclouddns`) | **`+1.46 MiB ~ +8.46 MiB`** each | Physically isolated per `go.mod` |
 | `dns/lego` | `go 1.26.0` | Adapter-only by default (zero vendor SDKs); **8 curated** (`-tags lego_dns_curated`) + **252 extended** (`-tags "lego_dnslight lego_dns_<name>"`) | Single isolated: **`+0.84 MiB ~ +2.70 MiB`**<br>All 8 curated: **`+5.04 MiB`** | 539 modules in [`lego/v5`](https://github.com/go-acme/lego) graph |
 
+The binary-size and import-count tables below are historical isolated-provider measurements; they compare the dependency families, not an exact v0.2.0 binary size guarantee.
+
 ## Head-to-Head: `dns/libdns` vs `dns/lego` (Overlapping Providers)
 
 | Provider | `dns/libdns` Delta | `dns/lego` Single-Driver Delta | Savings with `libdns` |
@@ -32,12 +34,12 @@ This document lists the DNS-01 providers and propagation helpers supported acros
 The root module (`github.com/fastabc/fastcert`) ships **no** built-in DNS vendor SDKs (`+0 KB`). It defines the provider interfaces and helpers:
 
 - `fastcert.DNSProvider` (`Present`, `CleanUp`)
-- Optional extensions: `DNSStatefulProvider`, `DNSPropagationProvider`, `DNSConnectivityTester`, `DNSPropagator`
-- Registry & helpers: `Manager.RegisterDNSProvider`, `Manager.RegisterDNSDescriptor`, `BuildDNSTarget`, `DNS01Value`
+- Optional extensions: `DNSCleanupProvider`, `DNSStatefulProvider`, `DNSPropagationProvider`, `DNSConnectivityTester`, `DNSPropagator`
+- Registry & helpers: `Manager.RegisterDNSDefinition` (atomic factory + descriptor), `Manager.RegisterDNSProvider`, `Manager.RegisterDNSDescriptor`, `BuildDNSTarget`, `DNS01Value`
 
 Use this directly when you already maintain a custom DNS HTTP client and want zero external DNS dependencies.
 
-`Manager.Recover` skips active local runs and unexpired remote operations to protect TXT records during propagation. After an interruption, the first eligible recovery attempts to clean up `pending` records. Stateful-only providers and unsuccessful cleanups leave records marked `cleanup_pending`.
+`Manager.Recover` skips active local runs and unexpired remote operations to protect TXT records during propagation. The ledger writes pending before Present and records `cleanup_pending` or `cleaned` afterward. Only an explicitly verified exact, idempotent deleter can retry across restarts, with an unchanged provider/credential revision and identity, the saved effective FQDN/zone/value, a conditional claim and bounded retry backoff. Process-bound, legacy, incomplete or replaced credential records remain visible for manual cleanup. Challenge token/key authorization is not persisted merely to reconstruct provider calls. No built-in vendor earns restart-cleanup authorization solely by implementing a standard RecordDeleter.
 
 ---
 
@@ -45,7 +47,7 @@ Use this directly when you already maintain a custom DNS HTTP client and want ze
 
 Import module: `github.com/fastabc/fastcert/dns/libdns` (`go 1.25.5`).  
 Build tags: `-tags dns_<name>` for a single provider, or `-tags all_dns` for all 26 (`+1.82 MiB` combined).  
-All adapters are **stateless** (`RecordAppender` / `RecordDeleter`), preserving sibling TXT records under the same `_acme-challenge` owner name.
+Adapters use `RecordAppender` / `RecordDeleter` to target one exact TXT value, not the sibling record set. Supply the actual authoritative zone explicitly (`dns_zone` / CLI `--dns.zone`, or adapter `WithZone`); no last-two-label guess. Only the RFC 2136 constructor currently opts into verified restart cleanup: its pinned implementation deletes the exact TXT value, confirmed against a private, TSIG-authenticated authoritative fixture. Do not assume that Cloudflare, TencentCloud or other drivers have that capability. A host may use `WithExactCleanup()` only when it has verified the driver's exact, idempotent deletion and error reporting.
 
 | # | Provider | Build Tag | Version | Size Delta | 3p Pkgs | Aliases |
 | ---: | :--- | :--- | :--- | ---: | ---: | :--- |
@@ -84,7 +86,7 @@ All adapters are **stateless** (`RecordAppender` / `RecordDeleter`), preserving 
 
 ## 3. `dns/libdns/*` — 6 Isolated Heavy Submodules
 
-Each submodule has its own `go.mod` so heavy cloud SDKs or OpenAPI trees never enter `dns/libdns` or lightweight builds. Call `<pkg>.Register()` followed by `clibdns.RegisterAll(mgr)`.
+Each submodule has its own `go.mod` so heavy cloud SDKs or OpenAPI trees never enter `dns/libdns` or lightweight builds. Register each selected cloud definition with its helper, then call `clibdns.RegisterAll(mgr)` and propagate errors. For the aggregate light registry, `dns/libdns/all.Register()` returns an error; its definitions are generated from the same tagged definitions and checked by `go -C dns/libdns run ./internal/genall -check`.
 
 | Submodule | Upstream Version | Go Directive | Size Delta | 3p Pkgs | Aliases | Primary Dependency |
 | :--- | :--- | :--- | ---: | ---: | :--- | :--- |
@@ -107,16 +109,16 @@ FastCert exposes three build modes:
 1. **Default (no tags):** adapter-only (`WrapChallengeProvider`), pulling **zero** vendor SDKs; `StandardDNSFactories()` returns an empty map.
 2. **8 curated factories** via `-tags lego_dns_curated` (single-driver deltas measured in isolation, without the other 7 drivers):
 
-| Provider | Single-Driver Delta | StatefulOnly | Notes |
+| Provider | Single-Driver Delta | Process-bound cleanup | Notes |
 | :--- | ---: | :---: | :--- |
-| [`baiducloud`](https://github.com/go-acme/lego/tree/master/providers/dns/baiducloud) | `+0.84 MiB` (`+862.4 KB`) | No | Baidu Cloud DNS (not yet in `libdns`) |
-| [`godaddyv3`](https://github.com/go-acme/lego/tree/master/providers/dns/godaddyv3) | `+1.04 MiB` (`+1,060.6 KB`) | No | Prefer `dns/libdns` (`+16.6 KB`) for new builds |
-| [`cloudflare`](https://github.com/go-acme/lego/tree/master/providers/dns/cloudflare) | `+1.05 MiB` (`+1,077.7 KB`) | **Yes** | Prefer `dns/libdns` (`+83.2 KB`, stateless) |
-| [`tencentcloud`](https://github.com/go-acme/lego/tree/master/providers/dns/tencentcloud) | `+1.21 MiB` (`+1,237.8 KB`) | No | Prefer `dns/libdns` (`+33.0 KB`) |
-| [`vultr`](https://github.com/go-acme/lego/tree/master/providers/dns/vultr) | `+1.39 MiB` (`+1,423.2 KB`) | No | Vultr DNS (`libdns/vultr` lacks a `v1.x` tag) |
-| [`namecheap`](https://github.com/go-acme/lego/tree/master/providers/dns/namecheap) | `+1.40 MiB` (`+1,437.4 KB`) | No | Prefer `dns/libdns` (`+168.6 KB`) |
-| [`ibmcloud`](https://github.com/go-acme/lego/tree/master/providers/dns/ibmcloud) | `+2.31 MiB` (`+2,361.9 KB`) | No | IBM Cloud Internet Services DNS |
-| [`alidns`](https://github.com/go-acme/lego/tree/master/providers/dns/alidns) | `+2.70 MiB` (`+2,762.5 KB`) | No | Prefer `dns/libdns` (`+82.1 KB`) |
+| [`baiducloud`](https://github.com/go-acme/lego/tree/master/providers/dns/baiducloud) | `+0.84 MiB` (`+862.4 KB`) | Yes | Baidu Cloud DNS (not yet in `libdns`) |
+| [`godaddyv3`](https://github.com/go-acme/lego/tree/master/providers/dns/godaddyv3) | `+1.04 MiB` (`+1,060.6 KB`) | Yes | Prefer `dns/libdns` (`+16.6 KB`) for new builds |
+| [`cloudflare`](https://github.com/go-acme/lego/tree/master/providers/dns/cloudflare) | `+1.05 MiB` (`+1,077.7 KB`) | Yes | Prefer `dns/libdns` (`+83.2 KB`, stateless) |
+| [`tencentcloud`](https://github.com/go-acme/lego/tree/master/providers/dns/tencentcloud) | `+1.21 MiB` (`+1,237.8 KB`) | Yes | Prefer `dns/libdns` (`+33.0 KB`) |
+| [`vultr`](https://github.com/go-acme/lego/tree/master/providers/dns/vultr) | `+1.39 MiB` (`+1,423.2 KB`) | Yes | Vultr DNS (`libdns/vultr` lacks a `v1.x` tag) |
+| [`namecheap`](https://github.com/go-acme/lego/tree/master/providers/dns/namecheap) | `+1.40 MiB` (`+1,437.4 KB`) | Yes | Prefer `dns/libdns` (`+168.6 KB`) |
+| [`ibmcloud`](https://github.com/go-acme/lego/tree/master/providers/dns/ibmcloud) | `+2.31 MiB` (`+2,361.9 KB`) | Yes | IBM Cloud Internet Services DNS |
+| [`alidns`](https://github.com/go-acme/lego/tree/master/providers/dns/alidns) | `+2.70 MiB` (`+2,762.5 KB`) | Yes | Prefer `dns/libdns` (`+82.1 KB`) |
 | **All 8 curated (`-tags lego_dns_curated`)** | **`+5.04 MiB`** (`+5,163.2 KB`) | — | 539 modules in `go.mod` graph |
 
 3. **Extended 252 providers** via `-tags "lego_dnslight lego_dns_<provider>"` (or wrap any single `github.com/go-acme/lego/v5/providers/dns/<name>` driver directly with `dnslego.WrapChallengeProvider`).
@@ -125,9 +127,11 @@ FastCert exposes three build modes:
 
 ## Selection Guide
 
-- **Default choice (smallest binary, stateless multi-SAN safety):** use **`dns/libdns`** with `-tags dns_<name>` (or `-tags all_dns` for all 26 providers at `+1.82 MiB`).
+- **Default choice (smallest binary, exact-value multi-SAN operations):** use **`dns/libdns`** with `-tags dns_<name>` (or `-tags all_dns` for all 26 providers at `+1.82 MiB`).
 - **AWS / GCP / Azure / OCI / Linode / Netlify:** import only the specific isolated **`dns/libdns/<cloud>`** submodule you need.
 - **Long-tail providers not yet in `libdns v1.x` (e.g. `baiducloud`, `ibmcloud`, `vultr`, or any of the 252 `lego/v5` drivers):** use **`dns/lego`** (`WrapChallengeProvider` or `-tags "lego_dnslight lego_dns_<name>"`).
 - **Ultra-constrained or proprietary environments:** implement **`fastcert.DNSProvider`** directly on the root module (`+0 KB`).
 
 See the root [README.md](../README.md#adding-custom--unbundled-dns-01-providers) for copy-paste registration examples for both `libdns` and `lego`.
+
+Native management `GET /dns/providers` returns only registered descriptors, their availability/schema-known flags and safe field metadata. Custom definitions become selectable without front-end code changes; no actual secrets appear in descriptors. `RegisterDNSDefinition` publishes metadata and factory together, and credential validation uses that same schema. Factory-only integrations explicitly expose generic key/value inputs. Lego wrappers are process-bound for crash recovery, even if an upstream SDK calls itself stateless.

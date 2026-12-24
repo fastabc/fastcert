@@ -9,7 +9,7 @@ require (
 )
 
 require (
-	github.com/fastabc/fastkit v0.1.0-alpha.2 // indirect
+	github.com/fastabc/fastkit v0.2.0 // indirect
 	github.com/go-resty/resty/v2 v2.16.5 // indirect
 	github.com/google/go-querystring v1.1.0 // indirect
 	github.com/libdns/acmedns v0.5.0 // indirect

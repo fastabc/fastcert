@@ -10,15 +10,15 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "volcengine",
 		DisplayName: "Volcengine DNS",
 		Aliases:     []string{"volc", "volc_engine", "bytedance"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "access_key_id", Label: "Access Key ID", Required: true, EnvFallback: "VOLC_ACCESSKEY"},
-			{Key: "access_key_secret", Label: "Access Key Secret", Secret: true, Required: true, EnvFallback: "VOLC_SECRETKEY"},
-			{Key: "region_id", Label: "Region ID", EnvFallback: "VOLC_REGION"},
-			{Key: "zid", Label: "Zone ID (ZID)", EnvFallback: "VOLC_ZID"},
+			{Key: "access_key_id", Aliases: []string{"accessKeyID", "accessKeyId"}, Label: "Access Key ID", Required: true, EnvFallback: "VOLC_ACCESSKEY"},
+			{Key: "access_key_secret", Aliases: []string{"accessKeySecret", "secret_access_key"}, Label: "Access Key Secret", Secret: true, Required: true, EnvFallback: "VOLC_SECRETKEY"},
+			{Key: "region_id", Aliases: []string{"region", "regionID"}, Label: "Region ID", EnvFallback: "VOLC_REGION"},
+			{Key: "zid", Type: "integer", Description: "Optional numeric zone ID.", Label: "Zone ID (ZID)", EnvFallback: "VOLC_ZID"},
 			{Key: "zone", Label: "Zone", EnvFallback: "VOLC_ZONE"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {

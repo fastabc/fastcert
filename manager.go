@@ -21,6 +21,7 @@ const (
 	maintenanceLeaseTTL  = 2 * time.Minute
 	defaultPollInterval  = 500 * time.Millisecond
 	maxTLSLookups        = 16
+	operationTTL         = 15 * time.Minute
 )
 
 // Option configures a Manager.
@@ -166,14 +167,20 @@ type Manager struct {
 	broker     *RunBroker
 	tlsLookups chan struct{}
 
-	mu         sync.RWMutex
-	metaDigest string
-	started    bool
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
+	mu                 sync.RWMutex
+	metaDigest         string
+	servingWindows     map[string]servingWindow
+	nextValidityChange time.Time
+	state              managerState
+	startDone          chan struct{}
+	shutdownDone       chan struct{}
+	cancel             context.CancelFunc
+	wg                 sync.WaitGroup
+	maintenanceMu      sync.Mutex
 
-	dnsFactories   map[string]DNSProviderFactory
-	dnsDescriptors map[string]DNSProviderDescriptor
+	refreshMu   sync.Mutex
+	serving     map[string]servingRecord
+	dnsRegistry DNSRegistry
 }
 
 var _ TLSProvider = (*Manager)(nil)
@@ -181,18 +188,17 @@ var _ TLSProvider = (*Manager)(nil)
 // New constructs a Manager with sensible defaults.
 func New(opts ...Option) (*Manager, error) {
 	m := &Manager{
-		store:          NewMemoryStore(),
-		leaser:         NoopLeaser{},
-		nowFn:          func() time.Time { return time.Now().UTC() },
-		syncInterval:   defaultSyncInterval,
-		renewInterval:  defaultRenewInterval,
-		pollInterval:   defaultPollInterval,
-		logger:         slog.Default(),
-		sniStore:       tlsstore.NewStore(),
-		broker:         NewRunBroker(),
-		tlsLookups:     make(chan struct{}, maxTLSLookups),
-		dnsFactories:   make(map[string]DNSProviderFactory),
-		dnsDescriptors: make(map[string]DNSProviderDescriptor),
+		store:         NewMemoryStore(),
+		leaser:        NoopLeaser{},
+		nowFn:         func() time.Time { return time.Now().UTC() },
+		syncInterval:  defaultSyncInterval,
+		renewInterval: defaultRenewInterval,
+		pollInterval:  defaultPollInterval,
+		logger:        slog.Default(),
+		sniStore:      tlsstore.NewStore(),
+		broker:        NewRunBroker(),
+		tlsLookups:    make(chan struct{}, maxTLSLookups),
+		serving:       make(map[string]servingRecord),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -236,79 +242,158 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 	return m.sniStore.GetCertificate(hello)
 }
 
-// Start loads adopted certificates, runs optional bootstrap and crash recovery,
-// and starts background sync and renewal loops (or registers them with TaskDispatcher).
-func (m *Manager) Start(ctx context.Context) error {
-	m.mu.Lock()
-	if m.started {
-		m.mu.Unlock()
-		return nil
-	}
-	m.started = true
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	m.cancel = cancel
-	m.mu.Unlock()
+type managerState uint8
 
+const (
+	managerIdle managerState = iota
+	managerStarting
+	managerRunning
+	managerClosed
+)
+
+// Start loads adopted certificates, runs optional bootstrap and crash recovery,
+// and starts background loops or registers both external jobs. A failed start
+// leaves any partially registered callbacks inert. A closed Manager is terminal.
+func (m *Manager) Start(ctx context.Context) error {
+	var runCtx context.Context
+	var cancel context.CancelFunc
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		switch m.state {
+		case managerClosed:
+			m.mu.Unlock()
+			return ErrManagerClosed
+		case managerRunning:
+			m.mu.Unlock()
+			return nil
+		case managerStarting:
+			done := m.startDone
+			m.mu.Unlock()
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		default:
+			m.state = managerStarting
+			m.startDone = make(chan struct{})
+			runCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+			m.cancel = cancel
+			m.wg.Add(1)
+			m.mu.Unlock()
+		}
+		break
+	}
+	defer m.wg.Done()
+	initCtx, cancelInit := context.WithCancel(ctx)
+	stop := context.AfterFunc(runCtx, cancelInit)
+	defer func() { stop(); cancelInit() }()
+	err := m.initialize(initCtx, runCtx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer close(m.startDone)
+	if m.state == managerClosed {
+		cancel()
+		return ErrManagerClosed
+	}
+	if err == nil {
+		err = initCtx.Err()
+	}
+	if err != nil {
+		cancel()
+		m.cancel = nil
+		m.state = managerIdle
+		return err
+	}
+	m.state = managerRunning
+	if m.dispatcher == nil {
+		m.wg.Add(2)
+		go m.syncLoop(runCtx)
+		go m.renewLoop(runCtx)
+	}
+	return nil
+}
+
+func (m *Manager) initialize(ctx, runCtx context.Context) error {
 	if m.bootstrapSelf {
 		if err := m.ensureBootstrapSelfSigned(ctx); err != nil {
-			m.stopCancel()
 			return err
 		}
 	}
 	if err := m.Refresh(ctx); err != nil {
-		m.stopCancel()
 		return err
 	}
 	if err := m.Recover(ctx); err != nil {
-		m.logger.Warn("fastcert: initial recovery returned error", "err", FailureDetail(err))
+		return fmt.Errorf("fastcert: initial recovery: %w", err)
 	}
-
-	if m.dispatcher != nil {
-		_ = m.dispatcher.RegisterPeriodic(PeriodicSpec{
-			Name:     "fastcert.sync",
-			Interval: m.syncInterval,
-			Run:      m.SyncIfChanged,
-		})
-		_ = m.dispatcher.RegisterPeriodic(PeriodicSpec{
-			Name:     "fastcert.renew",
-			Interval: m.renewInterval,
-			Run:      m.runMaintenanceLeader,
-		})
+	if m.dispatcher == nil {
 		return nil
 	}
-
-	m.wg.Add(2)
-	go m.syncLoop(runCtx)
-	go m.renewLoop(runCtx)
-	return nil
-}
-
-// Shutdown stops background loops and closes the run broker cleanly.
-func (m *Manager) Shutdown(ctx context.Context) error {
-	m.stopCancel()
-	m.broker.Close()
-	done := make(chan struct{})
-	go func() {
-		m.wg.Wait()
-		m.broker.runs.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return ctx.Err()
+	for _, spec := range []PeriodicSpec{
+		{Name: "fastcert.sync", Interval: m.syncInterval, Run: m.SyncIfChanged},
+		{Name: "fastcert.renew", Interval: m.renewInterval, Run: m.runMaintenanceLeader},
+	} {
+		spec.Run = m.bindMaintenance(runCtx, spec.Run)
+		if err := m.dispatcher.RegisterPeriodic(spec); err != nil {
+			return fmt.Errorf("fastcert: register %s: %w", spec.Name, err)
+		}
 	}
 	return nil
 }
 
-func (m *Manager) stopCancel() {
+// Bind callbacks to this successful start attempt. A dispatcher without
+// unregister support may retain callbacks, but failed/closed attempts do no work.
+func (m *Manager) bindMaintenance(runCtx context.Context, fn func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		m.mu.Lock()
+		if m.state != managerRunning || runCtx.Err() != nil {
+			m.mu.Unlock()
+			return nil
+		}
+		m.wg.Add(1)
+		m.mu.Unlock()
+		defer m.wg.Done()
+		ctx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(runCtx, cancel)
+		defer func() { stop(); cancel() }()
+		if runCtx.Err() != nil || ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fn(ctx)
+	}
+}
+
+// Shutdown permanently closes the Manager, cancels active runs/callbacks and
+// awaits the same cleanup on repeated calls. Create a new Manager to restart.
+func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
-	cancel := m.cancel
-	m.cancel = nil
-	m.started = false
+	if m.shutdownDone == nil {
+		m.state = managerClosed
+		if m.cancel != nil {
+			m.cancel()
+			m.cancel = nil
+		}
+		m.broker.Close()
+		m.shutdownDone = make(chan struct{})
+		done := m.shutdownDone
+		go func() { m.wg.Wait(); m.broker.runs.Wait(); close(done) }()
+	}
+	done := m.shutdownDone
 	m.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -344,7 +429,11 @@ func (m *Manager) renewLoop(ctx context.Context) {
 	}
 }
 
-func (m *Manager) runMaintenanceLeader(ctx context.Context) error {
+func (m *Manager) runMaintenanceLeader(ctx context.Context) (retErr error) {
+	if !m.maintenanceMu.TryLock() {
+		return nil
+	}
+	defer m.maintenanceMu.Unlock()
 	lease, ok, err := m.leaser.Acquire(ctx, "fastcert:maintenance", maintenanceLeaseTTL)
 	if err != nil || !ok {
 		return err
@@ -378,14 +467,19 @@ func (m *Manager) runMaintenanceLeader(ctx context.Context) error {
 		<-done
 		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = lease.Release(relCtx)
+		if err := lease.Release(relCtx); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("fastcert: release maintenance lease: %w", err))
+		}
 	}()
 	if err := m.Recover(ctx); err != nil {
-		m.logger.Warn("fastcert: recover error", "err", FailureDetail(err))
+		return err
 	}
-	_ = m.pruneHTTP01Tokens(ctx)
-	_ = m.pruneTLSALPNChallenges(ctx)
-	_ = m.pruneRuns(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := errors.Join(m.pruneHTTP01Tokens(ctx), m.pruneTLSALPNChallenges(ctx), m.pruneRuns(ctx)); err != nil {
+		return err
+	}
 	_, err = m.RenewDue(ctx)
 	return err
 }

@@ -22,11 +22,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/domainmatch"
 )
 
 // ACMEProtocol is the RFC 8737 ALPN token used for TLS-ALPN-01 validation.
-const ACMEProtocol = "acme-tls/1"
+const ACMEProtocol = tlsstore.ACMEALPNProtocol
 
 // OIDACMEIdentifier is the RFC 8737 critical extension OID (1.3.6.1.5.5.7.1.31).
 var OIDACMEIdentifier = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 31}

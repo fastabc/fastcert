@@ -40,14 +40,52 @@ jobs:
           check-latest: true
           cache-dependency-path: "**/go.sum"
 
-      - name: Root module (zero-deps + vet + race)
+      - name: Root module (root dependency allowlist + vet + race)
         run: make test-root
 
       - name: All submodules (including CLI full & lite)
         run: make test-submodules test-https-consumer
+
+      - name: Offline no-replace candidate source consumption
+        run: |
+          for mod in . issuer/xacme dns/prop dns/libdns https; do
+            go -C "$mod" mod download all
+          done
+          make test-source-consumers
 
       - name: Pebble E2E suite (core + CLI)
         run: make test-pebble
 
       - name: Build CLI binary
         run: make build-cli && ./bin/fastcert version
+
+  root-minimum:
+    name: root / Go 1.25.0 / native and cross compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25.0"
+          cache-dependency-path: go.sum
+      - name: Root minimum and six compile-only platform targets
+        run: make test-root check-root-platforms
+
+
+  module-minimum:
+    name: submodules / minimum Go ${{ matrix.go }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.25.5", "1.26.0"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: "**/go.sum"
+      - name: Vet and race-test matching modules at their declared Go version
+        run: make check-module-minimum

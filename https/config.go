@@ -27,6 +27,7 @@ type Config struct {
 	CAFile         string            `json:"ca_file,omitempty"`
 	RootDir        string            `json:"root_dir,omitempty"`
 	ReloadInterval string            `json:"reload_interval,omitempty"`
+	DisableReload  bool              `json:"disable_reload,omitempty"`
 	ACME           *ACMEConfig       `json:"acme,omitempty"`
 	Certificates   []FileCertificate `json:"certificates,omitempty"`
 }
@@ -51,13 +52,16 @@ func validateConfig(c Config, origins Origins) error {
 			}
 		}
 	}
-	fileOptions := c.CertFile != "" || c.KeyFile != "" || c.RootDir != "" || c.ReloadInterval != "" || c.Certificates != nil
+	fileOptions := c.CertFile != "" || c.KeyFile != "" || c.RootDir != "" || c.ReloadInterval != "" || c.DisableReload || c.Certificates != nil
 	switch c.EffectiveMode() {
 	case ModeProxy:
 		if c.ACME != nil || c.CAFile != "" || fileOptions {
 			return errors.New("https: proxy mode does not accept certificates or ACME settings")
 		}
 	case ModeFiles:
+		if c.DisableReload && c.ReloadInterval != "" {
+			return errors.New("https: tls.reload_interval is unused when tls.disable_reload is true")
+		}
 		if c.ACME != nil {
 			return errors.New("https: files mode does not accept ACME settings")
 		}

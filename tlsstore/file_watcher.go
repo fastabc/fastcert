@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -21,7 +22,7 @@ type fileFingerprint struct {
 type FileWatcherOptions struct {
 	CertPath string
 	KeyPath  string
-	Interval time.Duration
+	Interval time.Duration // zero uses DefaultServingFileReloadInterval
 	Roots    *fsx.Roots
 	SlotOpts SlotOptions
 	OnReload func(cert *tls.Certificate)
@@ -43,7 +44,7 @@ type FileWatcher struct {
 // NewFileWatcher eagerly loads and validates the initial certificate pair.
 func NewFileWatcher(opts FileWatcherOptions) (*FileWatcher, error) {
 	if opts.Interval <= 0 {
-		opts.Interval = 5 * time.Second
+		opts.Interval = DefaultServingFileReloadInterval
 	}
 	cert, fp, err := loadPair(opts.CertPath, opts.KeyPath, opts.Roots)
 	if err != nil {
@@ -197,15 +198,16 @@ func loadPair(certPath, keyPath string, roots *fsx.Roots) (*tls.Certificate, fil
 	if err != nil {
 		return nil, fileFingerprint{}, err
 	}
-	certPEM, err := os.ReadFile(certPath)
+	certPEM, err := fsx.ReadFileWithin(filepath.Dir(certPath), filepath.Base(certPath), MaxCertificatePEMBytes)
 	if err != nil {
 		return nil, fileFingerprint{}, err
 	}
-	keyPEM, err := os.ReadFile(keyPath)
+	keyPEM, err := fsx.ReadFileWithin(filepath.Dir(keyPath), filepath.Base(keyPath), MaxPrivateKeyPEMBytes)
 	if err != nil {
 		return nil, fileFingerprint{}, err
 	}
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	defer clear(keyPEM)
+	pair, err := ParseKeyPairStrict(certPEM, keyPEM)
 	if err != nil {
 		return nil, fileFingerprint{}, err
 	}

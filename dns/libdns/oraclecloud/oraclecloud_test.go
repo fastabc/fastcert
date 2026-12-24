@@ -7,7 +7,9 @@ import (
 )
 
 func TestOracleCloudConstruct(t *testing.T) {
-	oraclecloud.Register()
+	if err := oraclecloud.Register(); err != nil {
+		t.Fatal(err)
+	}
 	if oraclecloud.Descriptor().Name != "oraclecloud" {
 		t.Fatal("unexpected descriptor name")
 	}

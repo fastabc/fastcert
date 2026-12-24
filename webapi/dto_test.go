@@ -1,6 +1,7 @@
 package webapi_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,7 +24,25 @@ func TestWriteOnlyEAB(t *testing.T) {
 	call := func(method, path, body string, status int) string {
 		t.Helper()
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if method == "PUT" {
+			var version string
+			if path == "/settings" {
+				settings, err := m.GetSettings(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				version = settings.ConfigVersion
+			} else {
+				rec, err := m.Get(t.Context(), "item")
+				if err != nil {
+					t.Fatal(err)
+				}
+				version = rec.ConfigVersion
+			}
+			r.Header.Set("If-Match", `"`+version+`"`)
+		}
+		h.ServeHTTP(w, r)
 		if w.Code != status {
 			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body.String())
 		}
@@ -109,7 +128,7 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: "leaf", CA: fastcert.CASelfSigned, Domains: []string{"offline.example"}})
+	_, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: "leaf", CA: fastcert.CASelfSigned, Domains: []string{"offline.example"}, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,6 +207,11 @@ func TestEABMutationHasIndependentAuthority(t *testing.T) {
 	}})
 	request := func(body string) int {
 		r := httptest.NewRequest("PUT", "/settings", strings.NewReader(body))
+		current, err := m.GetSettings(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("If-Match", `"`+current.ConfigVersion+`"`)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w.Code
@@ -228,7 +252,7 @@ func TestCancellationAfterDeployReceiptEndsSSEWithDurableFailure(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	_, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: "leaf", Domains: []string{"fixture.example"}, CA: fastcert.CASelfSigned})
+	_, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: "leaf", Domains: []string{"fixture.example"}, CA: fastcert.CASelfSigned, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,5 +280,128 @@ func TestCancellationAfterDeployReceiptEndsSSEWithDurableFailure(t *testing.T) {
 	op, err := m.GetRun(t.Context(), accepted.ID)
 	if err != nil || op.State != fastcert.StateDeployFailed || op.Candidate == nil {
 		t.Fatal("no persisted failed candidate", err)
+	}
+}
+
+// On a different replica there is no local broker history. The first snapshot
+// and subsequent committed phase changes must be visible without a terminal event.
+func TestRemoteDurableSSEProgress(t *testing.T) {
+	store := fastcert.NewMemoryStore()
+	reader, err := fastcert.New(fastcert.WithStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(webapi.NewHandler(webapi.Config{Manager: reader}))
+	defer srv.Close()
+	set := func(state, stage string) {
+		t.Helper()
+		raw, err := json.Marshal(fastcert.Operation{OperationID: "remote-run", CertID: "remote-cert", State: state, Stage: stage, UpdatedAt: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Put(t.Context(), fastcert.CollOperations, "remote-run", raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(fastcert.StateAccepted, "accepted")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/certificates/remote-cert/runs/remote-run/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	scan := bufio.NewScanner(resp.Body)
+	readPhase := func(state, stage string) {
+		t.Helper()
+		for scan.Scan() {
+			raw, ok := strings.CutPrefix(scan.Text(), "data: ")
+			if !ok {
+				continue
+			}
+			var e fastcert.RunEvent
+			if err := json.Unmarshal([]byte(raw), &e); err != nil {
+				t.Fatal(err)
+			}
+			if e.RunID != "remote-run" || e.CertID != "remote-cert" || e.State != state || e.Stage != stage {
+				t.Fatalf("unexpected remote phase %s/%s", e.State, e.Stage)
+			}
+			return
+		}
+		t.Fatalf("missing phase %s/%s: %v", state, stage, scan.Err())
+	}
+	readPhase(fastcert.StateAccepted, "accepted")
+	set(fastcert.StateIssuing, "dns_present")
+	readPhase(fastcert.StateIssuing, "dns_present")
+	set(fastcert.StateIssueFailed, "validation")
+	readPhase(fastcert.StateIssueFailed, "validation")
+	for scan.Scan() {
+		if strings.HasPrefix(scan.Text(), "data:") {
+			t.Fatal("duplicate terminal phase")
+		}
+	}
+	if err := scan.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunShowsCleanupSummaryWithoutRecordMaterial(t *testing.T) {
+	store := fastcert.NewMemoryStore()
+	m, err := fastcert.New(fastcert.WithStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := webapi.NewHandler(webapi.Config{Manager: m})
+	due := time.Date(2026, 12, 24, 13, 45, 0, 0, time.UTC)
+	rec := fastcert.Operation{OperationID: "cleanup", CertID: "leaf", State: fastcert.StateAdopted, ReconcileRequired: true,
+		DNSRecords: []fastcert.PendingDNSRecord{
+			{CleanupStatus: "cleanup_pending", CleanupMode: "manual", CleanupAttempts: 4, CleanupClaim: "safe-fixture-hidden-claim", Value: "safe-fixture-hidden-txt", CleanupError: "safe-fixture-hidden-error", Metadata: map[string]string{"id": "safe-fixture-hidden-id"}},
+			{CleanupStatus: "pending", CleanupMode: "exact", CleanupNextAt: due, Provider: "safe-fixture-hidden-provider", CredentialID: "safe-fixture-hidden-credentials"},
+			{CleanupStatus: "pending", CleanupMode: "process"},
+			{CleanupStatus: "cleaned", CleanupMode: "manual", CleanupAttempts: 8},
+		}}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(t.Context(), fastcert.CollOperations, rec.OperationID, raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/certificates/leaf/runs", "/certificates/leaf/runs/cleanup"} {
+		w := request(h, "GET", path, "", "")
+		if w.Code != 200 || strings.Contains(w.Body.String(), "safe-fixture-hidden") {
+			t.Fatal("unsafe or unreadable run summary", w.Code)
+		}
+		data := w.Body.Bytes()
+		if path == "/certificates/leaf/runs" {
+			var items []json.RawMessage
+			if err := json.Unmarshal(data, &items); err != nil || len(items) != 1 {
+				t.Fatal("invalid history")
+			}
+			data = items[0]
+		}
+		var summary struct {
+			State             string `json:"state"`
+			ReconcileRequired bool   `json:"reconcile_required"`
+			Cleanup           struct {
+				Pending  int       `json:"pending"`
+				Manual   int       `json:"manual_required"`
+				Exact    int       `json:"exact"`
+				Process  int       `json:"process_only"`
+				Attempts int       `json:"max_attempts"`
+				Retry    time.Time `json:"next_retry_at"`
+			} `json:"dns_cleanup"`
+		}
+		if err := json.Unmarshal(data, &summary); err != nil {
+			t.Fatal(err)
+		}
+		c := summary.Cleanup
+		if summary.State != fastcert.StateAdopted || !summary.ReconcileRequired || c.Pending != 3 || c.Manual != 1 || c.Exact != 1 || c.Process != 1 || c.Attempts != 4 || !c.Retry.Equal(due) {
+			t.Fatal("incorrect cleanup or issuance state", summary)
+		}
 	}
 }

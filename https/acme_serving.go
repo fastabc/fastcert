@@ -117,7 +117,7 @@ func (a *acmeSource) configureTLS(base *tls.Config) *tls.Config {
 	return out
 }
 func (a *acmeSource) checkBundle(host string, b fastcert.CertificateBundle) (*verifiedBundle, error) {
-	pair, e := tls.X509KeyPair(b.FullchainPEM, b.KeyPEM)
+	pair, e := tlsstore.ParseKeyPairStrict(b.FullchainPEM, b.KeyPEM)
 	if e != nil {
 		return nil, errors.New("https: invalid certificate key pair")
 	}

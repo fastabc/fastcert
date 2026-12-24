@@ -6,12 +6,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"strconv"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastkit/httpx"
 	xacme "golang.org/x/crypto/acme"
 )
 
@@ -26,6 +27,7 @@ type session struct {
 }
 
 var _ fastcert.Session = (*session)(nil)
+var _ fastcert.OrderPreparer = (*session)(nil)
 
 func (s *session) EnsureAccount(ctx context.Context) (string, error) {
 	acct := &xacme.Account{}
@@ -67,6 +69,14 @@ func (s *session) EnsureAccount(ctx context.Context) (string, error) {
 		return reg.URI, nil
 	}
 	return string(s.client.KID), nil
+}
+
+func (s *session) PrepareOrder(req fastcert.OrderRequest) error {
+	_, _, err := resolveOrderProfile(req.Profile, len(req.IPs) > 0, s.dir)
+	if err != nil {
+		return &fastcert.DiagnosticError{Detail: err.Error(), Err: fastcert.ErrValidation}
+	}
+	return nil
 }
 
 func (s *session) NewOrder(ctx context.Context, req fastcert.OrderRequest) (fastcert.Order, error) {
@@ -244,13 +254,16 @@ func translateProblem(ae *xacme.Error) *fastcert.CAProblem {
 	if ae == nil {
 		return nil
 	}
+	return translateProblemAt(ae, time.Now())
+}
+
+func translateProblemAt(ae *xacme.Error, now time.Time) *fastcert.CAProblem {
+	if ae == nil {
+		return nil
+	}
 	var retryAfter time.Duration
-	if ae.Header != nil {
-		if raw := strings.TrimSpace(ae.Header.Get("Retry-After")); raw != "" {
-			if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
-				retryAfter = time.Duration(secs) * time.Second
-			}
-		}
+	if values := ae.Header.Values(http.CanonicalHeaderKey("Retry-After")); len(values) == 1 {
+		retryAfter, _ = httpx.ParseRetryAfter(values[0], now)
 	}
 	kind := strings.TrimPrefix(ae.ProblemType, "urn:ietf:params:acme:error:")
 	kind = strings.TrimPrefix(kind, "urn:acme:error:")

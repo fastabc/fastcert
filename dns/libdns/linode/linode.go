@@ -17,7 +17,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		DisplayName: "Linode (Akamai Cloud)",
 		Aliases:     []string{"akamai_linode"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "api_token", Label: "API Token", Secret: true, Required: true, EnvFallback: "LINODE_TOKEN"},
+			{Key: "api_token", Aliases: []string{"token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "LINODE_TOKEN"},
 			{Key: "api_url", Label: "API URL", EnvFallback: "LINODE_API_URL"},
 			{Key: "api_version", Label: "API Version", EnvFallback: "LINODE_API_VERSION"},
 		},
@@ -34,8 +34,8 @@ func New(creds map[string]string) (fastcert.DNSProvider, error) {
 }
 
 // Register adds Linode DNS to the dns/libdns registry.
-func Register() {
-	clibdns.Register(Descriptor(), New)
+func Register() error {
+	return clibdns.Register(Descriptor(), New)
 }
 
 func cred(creds map[string]string, keys ...string) string {

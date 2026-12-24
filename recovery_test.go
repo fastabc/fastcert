@@ -9,7 +9,9 @@ import (
 
 type cleanupCounter struct{ calls int }
 
-func (*cleanupCounter) Present(context.Context, DNSTarget) error { return nil }
+func (*cleanupCounter) Present(context.Context, DNSTarget) error     { return nil }
+func (*cleanupCounter) ExactCleanup() bool                           { return true }
+func (*cleanupCounter) PrepareTarget(t DNSTarget) (DNSTarget, error) { return t, nil }
 func (p *cleanupCounter) CleanUp(context.Context, DNSTarget) error {
 	p.calls++
 	return nil
@@ -23,10 +25,15 @@ func TestRecoverProtectsLiveRunsAndCleansInterruptedDNS(t *testing.T) {
 	if err := m.RegisterDNSProvider("test", func(map[string]string) (DNSProvider, error) { return dns, nil }); err != nil {
 		t.Fatal(err)
 	}
+	target := BuildDNSTarget("app.example.test", "synthetic.thumb", "example.test", "", 60)
+	pending, _, err := prepareDNSRecord(resolvedDNSProvider{provider: dns, name: "test"}, "", target)
+	if err != nil {
+		t.Fatal(err)
+	}
 	op := Operation{
 		CertID: "dns", OperationID: "run", State: StateIssuing, Deadline: now.Add(time.Minute),
 		Order:      OrderCheckpoint{KeyPEM: []byte("unused")},
-		DNSRecords: []PendingDNSRecord{{Provider: "test", CleanupStatus: "pending"}},
+		DNSRecords: []PendingDNSRecord{pending},
 	}
 	rec := CertificateRecord{ID: op.CertID, LastRunID: op.OperationID, Status: StatePending}
 	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
@@ -49,14 +56,14 @@ func TestRecoverProtectsLiveRunsAndCleansInterruptedDNS(t *testing.T) {
 	if got := recoverRun(); got.State != StateIssuing || dns.calls != 0 || got.DNSRecords[0].CleanupStatus != "pending" {
 		t.Fatal("recovery modified an unexpired remote run")
 	}
-	now = op.Deadline
 	if err := m.broker.registerRun(op.CertID, op.OperationID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := recoverRun(); got.State != StateIssuing || dns.calls != 0 {
-		t.Fatal("recovery modified an active local run after its deadline")
+		t.Fatal("recovery modified an unexpired local run")
 	}
 	m.broker.unregisterRun(op.CertID, op.OperationID)
+	now = op.Deadline
 	got := recoverRun()
 	if got.State != StateIssueFailed || got.ErrorCode != "interrupted" || !got.FinishedAt.Equal(now) || len(got.Order.KeyPEM) != 0 {
 		t.Fatalf("interrupted run not finalized: state=%q code=%q", got.State, got.ErrorCode)
@@ -108,8 +115,17 @@ func TestRecoverInterruptedDeploymentReusesCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle.Generation = 1
-	op := Operation{OperationID: "deploy", CertID: "retry", State: StateDeploying, Candidate: &bundle}
-	rec := CertificateRecord{ID: op.CertID, Domains: domains, CA: CALetsEncrypt, Enabled: true, LastRunID: op.OperationID}
+	rec, err := m.Configure(ctx, CertificateRecord{ID: "retry", Domains: domains, CA: CASelfSigned, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := m.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := flight{manager: m, cert: rec, settings: settings}
+	op := Operation{OperationID: "deploy", CertID: rec.ID, State: StateDeploying, Candidate: &bundle, Generation: 1, CandidateSpec: f.specID()}
+	rec.LastRunID = op.OperationID
 	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}

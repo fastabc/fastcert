@@ -122,13 +122,13 @@ func cmdDNSCred(ctx context.Context, lc *loadedConfig, args []string, rt Runtime
 	if len(args) == 0 {
 		return errors.New("usage: fastcert dns cred <set|list|rm>")
 	}
-	mb, err := openManager(ctx, lc, rt, false)
+	action := strings.ToLower(strings.TrimSpace(args[0]))
+	mb, err := openManager(ctx, lc, rt, false, action == "list" || action == "ls")
 	if err != nil {
 		return err
 	}
 	defer mb.Close()
 
-	action := strings.ToLower(strings.TrimSpace(args[0]))
 	rest := args[1:]
 	switch action {
 	case "list", "ls":
@@ -163,18 +163,8 @@ func cmdDNSCred(ctx context.Context, lc *loadedConfig, args []string, rt Runtime
 		if !ok {
 			return fmt.Errorf("unknown DNS provider %q", providerName)
 		}
-		fields := make(map[string]string)
-		for k, v := range lc.Cfg.DNSCreds[canonical] {
-			if strings.TrimSpace(v) != "" {
-				fields[k] = v
-			}
-		}
-		for k, v := range lc.CLICreds {
-			if strings.TrimSpace(v) != "" {
-				fields[k] = v
-			}
-		}
-		if err := validateRequiredCreds(desc, fields); err != nil {
+		fields, err := fastcert.NormalizeDNSCredentialLayers(&desc, lc.Cfg.DNSCreds[canonical], lc.CLICreds)
+		if err != nil {
 			return err
 		}
 		saved, err := mb.mgr.SaveDNSCredential(ctx, fastcert.DNSCredentialRecord{

@@ -8,12 +8,12 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "gandi",
 		DisplayName: "Gandi LiveDNS",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "bearer_token", Label: "Bearer Token", Secret: true, Required: true, EnvFallback: "GANDI_BEARER_TOKEN"},
-			{Key: "sharing_id", Label: "Sharing ID", EnvFallback: "GANDI_SHARING_ID"},
+			{Key: "bearer_token", Aliases: []string{"api_token", "token"}, Label: "Bearer Token", Secret: true, Required: true, EnvFallback: "GANDI_BEARER_TOKEN"},
+			{Key: "sharing_id", Aliases: []string{"sharingId"}, Label: "Sharing ID", EnvFallback: "GANDI_SHARING_ID"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&gandi.Provider{

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastcert/publisher"
 	"github.com/fastabc/fastkit/domainmatch"
 	"github.com/fastabc/fastkit/fsx"
@@ -152,7 +153,7 @@ func (e *certExporter) exportLego(certID, primary string, b fastcert.Certificate
 	meta := legoCertMeta{
 		Domain:            primary,
 		CertID:            certID,
-		CertURL:           b.CertURL,
+		CertURL:           presentation.DisplayURL(b.CertURL),
 		Generation:        b.Generation,
 		SANs:              b.Info.SANs,
 		IPs:               b.Info.IPs,

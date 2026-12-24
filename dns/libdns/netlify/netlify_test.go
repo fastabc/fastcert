@@ -7,7 +7,9 @@ import (
 )
 
 func TestNetlifyConstruct(t *testing.T) {
-	netlify.Register()
+	if err := netlify.Register(); err != nil {
+		t.Fatal(err)
+	}
 	if netlify.Descriptor().Name != "netlify" {
 		t.Fatal("unexpected descriptor name")
 	}

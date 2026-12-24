@@ -16,7 +16,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		Name:        "netlify",
 		DisplayName: "Netlify DNS",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "personal_access_token", Label: "Personal Access Token", Secret: true, Required: true, EnvFallback: "NETLIFY_TOKEN"},
+			{Key: "personal_access_token", Aliases: []string{"api_token", "token"}, Label: "Personal Access Token", Secret: true, Required: true, EnvFallback: "NETLIFY_TOKEN"},
 		},
 	}
 }
@@ -29,8 +29,8 @@ func New(creds map[string]string) (fastcert.DNSProvider, error) {
 }
 
 // Register adds Netlify DNS to the dns/libdns registry.
-func Register() {
-	clibdns.Register(Descriptor(), New)
+func Register() error {
+	return clibdns.Register(Descriptor(), New)
 }
 
 func cred(creds map[string]string, keys ...string) string {

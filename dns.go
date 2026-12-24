@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/domainmatch"
 )
 
@@ -19,6 +21,7 @@ type DNSCredentialRecord struct {
 	Name      string            `json:"name,omitempty"`
 	Provider  string            `json:"provider"`
 	Fields    map[string]string `json:"fields,omitempty"`
+	Version   string            `json:"version,omitempty"`
 	CreatedAt time.Time         `json:"created_at,omitempty"`
 	UpdatedAt time.Time         `json:"updated_at,omitempty"`
 }
@@ -29,6 +32,7 @@ type RedactedDNSCredential struct {
 	Name       string    `json:"name,omitempty"`
 	Provider   string    `json:"provider"`
 	FieldNames []string  `json:"field_names,omitempty"`
+	Version    string    `json:"version"`
 	CreatedAt  time.Time `json:"created_at,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at,omitempty"`
 }
@@ -71,108 +75,181 @@ func normalizeProviderName(name string) string {
 
 // RegisterDNSProvider registers a DNS-01 provider factory on m.
 func (m *Manager) RegisterDNSProvider(name string, factory DNSProviderFactory) error {
-	key := normalizeProviderName(name)
-	if key == "" || factory == nil {
-		return fmt.Errorf("%w: provider name and factory are required", ErrValidation)
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.dnsFactories[key] = factory
-	return nil
+	return m.dnsRegistry.RegisterProvider(name, factory)
 }
 
 // RegisterDNSDescriptor registers metadata describing a DNS-01 provider.
 func (m *Manager) RegisterDNSDescriptor(desc DNSProviderDescriptor) error {
-	key := normalizeProviderName(desc.Name)
-	if key == "" {
-		return fmt.Errorf("%w: descriptor name is required", ErrValidation)
-	}
-	desc.Name = key
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.dnsDescriptors[key] = desc
-	for _, alias := range desc.Aliases {
-		if ak := normalizeProviderName(alias); ak != "" {
-			if _, exists := m.dnsFactories[ak]; !exists {
-				if f, ok := m.dnsFactories[key]; ok {
-					m.dnsFactories[ak] = f
-				}
-			}
-		}
-	}
-	return nil
+	return m.dnsRegistry.RegisterDescriptor(desc)
+}
+
+// RegisterDNSDefinition atomically registers provider metadata and factory.
+func (m *Manager) RegisterDNSDefinition(desc DNSProviderDescriptor, factory DNSProviderFactory) error {
+	return m.dnsRegistry.Register(desc, factory)
 }
 
 // DNSProviders returns all registered provider descriptors sorted by name.
 func (m *Manager) DNSProviders() []DNSProviderDescriptor {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]DNSProviderDescriptor, 0, len(m.dnsDescriptors))
-	for _, d := range m.dnsDescriptors {
-		out = append(out, d)
-	}
-	slices.SortFunc(out, func(a, b DNSProviderDescriptor) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	return out
+	return m.dnsRegistry.Descriptors()
+}
+
+type resolvedDNSProvider struct {
+	provider           DNSProvider
+	name               string
+	credentialRevision uint64
+	credentialVersion  string
+	stateful           bool
 }
 
 func (m *Manager) resolveDNSProvider(ctx context.Context, providerName, credentialID string) (DNSProvider, bool, error) {
-	key := normalizeProviderName(providerName)
+	r, err := m.resolveDNSProviderDetails(ctx, providerName, credentialID)
+	return r.provider, r.stateful, err
+}
+
+func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, credentialID string) (resolvedDNSProvider, error) {
+	key, factory, desc := m.dnsRegistry.Resolve(providerName)
 	creds := map[string]string{}
+	var revision uint64
+	var version string
 	if credentialID != "" {
+		row, err := m.store.Get(ctx, CollDNSCreds, credentialID)
+		if errors.Is(err, ErrNotFound) {
+			return resolvedDNSProvider{}, ErrDNSUnavailable
+		}
+		if err != nil {
+			return resolvedDNSProvider{}, err
+		}
 		var rec DNSCredentialRecord
-		if err := getJSON(ctx, m.store, CollDNSCreds, credentialID, &rec); err != nil {
-			if errors.Is(err, ErrNotFound) {
-				return nil, false, ErrDNSUnavailable
-			}
-			return nil, false, err
+		if err := unmarshalJSON(row.Data, &rec); err != nil {
+			return resolvedDNSProvider{}, err
 		}
+		canonical, cf, cd := m.dnsRegistry.Resolve(rec.Provider)
 		if key == "" {
-			key = normalizeProviderName(rec.Provider)
+			key, factory, desc = canonical, cf, cd
 		}
-		for k, v := range rec.Fields {
-			creds[k] = v
+		if key != canonical {
+			return resolvedDNSProvider{}, fmt.Errorf("%w: DNS credential belongs to a different provider", ErrValidation)
 		}
+		creds, err = NormalizeDNSCredentials(desc, rec.Fields)
+		if err != nil {
+			return resolvedDNSProvider{}, err
+		}
+		revision = row.Revision
+		version = rec.Version
 	}
-	if key == "" {
-		return nil, false, ErrDNSUnavailable
-	}
-	m.mu.RLock()
-	factory := m.dnsFactories[key]
-	m.mu.RUnlock()
-	if factory == nil {
-		return nil, false, fmt.Errorf("%w: %s", ErrDNSUnavailable, key)
+	if key == "" || factory == nil {
+		return resolvedDNSProvider{}, ErrDNSUnavailable
 	}
 	prov, err := factory(creds)
 	if err != nil {
-		return nil, false, err
+		return resolvedDNSProvider{}, err
+	}
+	if prov == nil {
+		return resolvedDNSProvider{}, ErrDNSUnavailable
 	}
 	stateful := false
 	if sp, ok := prov.(DNSStatefulProvider); ok {
 		stateful = sp.StatefulOnly()
 	}
-	return prov, stateful, nil
+	return resolvedDNSProvider{provider: prov, name: key, credentialRevision: revision, credentialVersion: version, stateful: stateful}, nil
 }
 
-// SaveDNSCredential creates or updates a DNS provider credential record in the store.
+// SaveDNSCredential creates or fully replaces fields in an existing profile.
+// Provider identity is immutable. The server owns timestamps and version.
 func (m *Manager) SaveDNSCredential(ctx context.Context, rec DNSCredentialRecord) (RedactedDNSCredential, error) {
+	return m.writeDNSCredential(ctx, rec, "", false, false)
+}
+
+// CreateDNSCredential rejects existing profile IDs.
+func (m *Manager) CreateDNSCredential(ctx context.Context, rec DNSCredentialRecord) (RedactedDNSCredential, error) {
+	return m.writeDNSCredential(ctx, rec, "", true, false)
+}
+
+// UpdateDNSCredential merges only submitted fields into the existing profile,
+// atomically checks its version and rejects provider changes. Omitted fields
+// retain their prior values; an explicit empty value clears a nonrequired field.
+func (m *Manager) UpdateDNSCredential(ctx context.Context, rec DNSCredentialRecord, expectedVersion string) (RedactedDNSCredential, error) {
+	if expectedVersion == "" {
+		return RedactedDNSCredential{}, ErrPreconditionFailed
+	}
+	return m.writeDNSCredential(ctx, rec, expectedVersion, false, true)
+}
+
+func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecord, expected string, createOnly, patch bool) (RedactedDNSCredential, error) {
 	if !isSafeID(rec.ID) {
-		return RedactedDNSCredential{}, fmt.Errorf("%w: invalid credential id %q", ErrValidation, rec.ID)
+		return RedactedDNSCredential{}, fmt.Errorf("%w: invalid credential id", ErrValidation)
 	}
-	rec.Provider = normalizeProviderName(rec.Provider)
-	if rec.Provider == "" {
-		return RedactedDNSCredential{}, fmt.Errorf("%w: credential provider is required", ErrValidation)
+	key, factory, desc := m.dnsRegistry.Resolve(rec.Provider)
+	if (!patch || rec.Provider != "") && (key == "" || (factory == nil && desc == nil)) {
+		return RedactedDNSCredential{}, ErrDNSUnavailable
 	}
-	now := m.now()
-	if rec.CreatedAt.IsZero() {
+	version, err := cryptox.RandomID("dnsc_")
+	if err != nil {
+		return RedactedDNSCredential{}, err
+	}
+	err = m.store.WithTx(ctx, func(tx Tx) error {
+		if err := tx.Fence(ctx, "dns_credential:"+rec.ID); err != nil {
+			return err
+		}
+		var previous DNSCredentialRecord
+		row, err := tx.Get(ctx, CollDNSCreds, rec.ID)
+		exists := err == nil
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if exists {
+			if createOnly {
+				return ErrConflict
+			}
+			if err := unmarshalJSON(row.Data, &previous); err != nil {
+				return err
+			}
+			old, oldFactory, oldDesc := m.dnsRegistry.Resolve(previous.Provider)
+			if patch && rec.Provider == "" {
+				key, factory, desc = old, oldFactory, oldDesc
+			}
+			if key == "" || (factory == nil && desc == nil) {
+				return ErrDNSUnavailable
+			}
+			if patch && rec.Name == "" {
+				rec.Name = previous.Name
+			}
+			if old != key {
+				return fmt.Errorf("%w: credential provider cannot be changed", ErrConflict)
+			}
+			if patch && expected != credentialVersion(previous, row.Revision) {
+				return ErrPreconditionFailed
+			}
+		} else if patch {
+			return ErrNotFound
+		}
+		layers := []map[string]string{rec.Fields}
+		if patch {
+			layers = []map[string]string{previous.Fields, rec.Fields}
+		}
+		fields, err := NormalizeDNSCredentialLayers(desc, layers...)
+		if err != nil {
+			return err
+		}
+		now := m.now()
+		rec.Provider, rec.Fields, rec.Version = key, fields, version
 		rec.CreatedAt = now
-	}
-	rec.UpdatedAt = now
-	if err := putJSON(ctx, m.store, CollDNSCreds, rec.ID, rec); err != nil {
+		if exists && !previous.CreatedAt.IsZero() {
+			rec.CreatedAt = previous.CreatedAt
+		}
+		rec.UpdatedAt = now
+		return putJSON(ctx, tx, CollDNSCreds, rec.ID, rec)
+	})
+	if err != nil {
 		return RedactedDNSCredential{}, err
 	}
 	return redactDNSCredential(rec), nil
+}
+func credentialVersion(rec DNSCredentialRecord, revision uint64) string {
+	if rec.Version != "" {
+		return rec.Version
+	}
+	return "legacy-" + strconv.FormatUint(revision, 10)
 }
 
 // ListDNSCredentials returns all DNS credentials with secret values stripped.
@@ -187,23 +264,56 @@ func (m *Manager) ListDNSCredentials(ctx context.Context) ([]RedactedDNSCredenti
 		if err := unmarshalJSON(r.Data, &rec); err != nil {
 			return nil, err
 		}
+		rec.Version = credentialVersion(rec, r.Revision)
 		out = append(out, redactDNSCredential(rec))
 	}
 	return out, nil
 }
 
-// DeleteDNSCredential deletes a stored DNS provider credential record.
+// DeleteDNSCredential unconditionally deletes a stored profile.
 func (m *Manager) DeleteDNSCredential(ctx context.Context, id string) error {
-	if !isSafeID(id) {
-		return fmt.Errorf("%w: invalid credential id %q", ErrValidation, id)
+	return m.deleteDNSCredential(ctx, id, "", false)
+}
+
+// DeleteDNSCredentialVersion rejects stale deletes, including IDs recreated
+// with new profile versions.
+func (m *Manager) DeleteDNSCredentialVersion(ctx context.Context, id, expectedVersion string) error {
+	if expectedVersion == "" {
+		return ErrPreconditionFailed
 	}
-	return m.store.Delete(ctx, CollDNSCreds, id)
+	return m.deleteDNSCredential(ctx, id, expectedVersion, true)
+}
+func (m *Manager) deleteDNSCredential(ctx context.Context, id, expected string, conditional bool) error {
+	if !isSafeID(id) {
+		return fmt.Errorf("%w: invalid credential id", ErrValidation)
+	}
+	return m.store.WithTx(ctx, func(tx Tx) error {
+		if err := tx.Fence(ctx, "dns_credential:"+id); err != nil {
+			return err
+		}
+		if conditional {
+			row, err := tx.Get(ctx, CollDNSCreds, id)
+			if err != nil {
+				return err
+			}
+			var rec DNSCredentialRecord
+			if err := unmarshalJSON(row.Data, &rec); err != nil {
+				return err
+			}
+			if credentialVersion(rec, row.Revision) != expected {
+				return ErrPreconditionFailed
+			}
+		}
+		return tx.Delete(ctx, CollDNSCreds, id)
+	})
 }
 
 func redactDNSCredential(rec DNSCredentialRecord) RedactedDNSCredential {
 	names := make([]string, 0, len(rec.Fields))
 	for k := range rec.Fields {
-		names = append(names, k)
+		if strings.TrimSpace(rec.Fields[k]) != "" {
+			names = append(names, k)
+		}
 	}
 	slices.Sort(names)
 	return RedactedDNSCredential{
@@ -211,6 +321,7 @@ func redactDNSCredential(rec DNSCredentialRecord) RedactedDNSCredential {
 		Name:       rec.Name,
 		Provider:   rec.Provider,
 		FieldNames: names,
+		Version:    rec.Version,
 		CreatedAt:  rec.CreatedAt,
 		UpdatedAt:  rec.UpdatedAt,
 	}

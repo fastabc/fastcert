@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastkit/httpx"
 )
 
@@ -26,20 +27,75 @@ func (a *api) listDNSCredentials(w http.ResponseWriter, r *http.Request) {
 	_ = httpx.WriteJSON(w, http.StatusOK, list)
 }
 
-func (a *api) saveDNSCredential(w http.ResponseWriter, r *http.Request) {
+type dnsCredentialInput struct {
+	ID       string             `json:"id,omitempty"`
+	Name     string             `json:"name,omitempty"`
+	Provider string             `json:"provider,omitempty"`
+	Fields   map[string]*string `json:"fields,omitempty"`
+}
+
+func (d dnsCredentialInput) model() (fastcert.DNSCredentialRecord, error) {
+	fields := make(map[string]string, len(d.Fields))
+	for key, value := range d.Fields {
+		if value == nil {
+			return fastcert.DNSCredentialRecord{}, fastcert.ErrValidation
+		}
+		fields[key] = *value
+	}
+	return fastcert.DNSCredentialRecord{ID: d.ID, Name: d.Name, Provider: d.Provider, Fields: fields}, nil
+}
+
+func (a *api) createDNSCredential(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "dns.write", false) {
 		return
 	}
-	var rec fastcert.DNSCredentialRecord
-	if err := httpx.DecodeJSON(w, r, maxRequestBytes, &rec); err != nil {
-		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	var body dnsCredentialInput
+	if !decodeBody(w, r, &body, false) {
 		return
 	}
-	saved, err := a.cfg.Manager.SaveDNSCredential(r.Context(), rec)
+	rec, err := body.model()
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	saved, err := a.cfg.Manager.CreateDNSCredential(r.Context(), rec)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	setETag(w, saved.Version)
+	_ = httpx.WriteJSON(w, http.StatusCreated, saved)
+}
+
+func (a *api) updateDNSCredential(w http.ResponseWriter, r *http.Request) {
+	if !a.authorize(w, r, "dns.write", false) {
+		return
+	}
+	version, ok := expectedVersion(w, r)
+	if !ok {
+		return
+	}
+	var body dnsCredentialInput
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	id := r.PathValue("id")
+	if body.ID != "" && body.ID != id {
+		writeError(w, fastcert.ErrValidation)
+		return
+	}
+	body.ID = id
+	rec, err := body.model()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	saved, err := a.cfg.Manager.UpdateDNSCredential(r.Context(), rec, version)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	setETag(w, saved.Version)
 	_ = httpx.WriteJSON(w, http.StatusOK, saved)
 }
 
@@ -47,7 +103,11 @@ func (a *api) deleteDNSCredential(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "dns.delete", false) {
 		return
 	}
-	if err := a.cfg.Manager.DeleteDNSCredential(r.Context(), r.PathValue("id")); err != nil {
+	version, ok := expectedVersion(w, r)
+	if !ok {
+		return
+	}
+	if err := a.cfg.Manager.DeleteDNSCredentialVersion(r.Context(), r.PathValue("id"), version); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -63,16 +123,29 @@ func (a *api) getSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, publicSettings(s, a.cfg.Manager.SupportedChallenges()))
+	setETag(w, s.ConfigVersion)
+	_ = httpx.WriteJSON(w, http.StatusOK, presentation.SettingsRecord(s, a.cfg.Manager.SupportedChallenges()))
 }
 
 func (a *api) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "settings.write", false) {
 		return
 	}
-	var s settingsInput
-	if err := httpx.DecodeJSON(w, r, maxRequestBytes, &s); err != nil {
-		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	version, ok := expectedVersion(w, r)
+	if !ok {
+		return
+	}
+	old, err := a.cfg.Manager.GetSettings(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if old.ConfigVersion != version {
+		writeError(w, fastcert.ErrPreconditionFailed)
+		return
+	}
+	s := settingsInputFrom(old)
+	if !decodeBody(w, r, &s, false) {
 		return
 	}
 	eab, err := s.DefaultEAB.replacement()
@@ -83,10 +156,11 @@ func (a *api) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if !a.allowEAB(w, r, "", "settings.eab.write", s.DefaultEAB) {
 		return
 	}
-	saved, err := a.cfg.Manager.UpdateSettingsWithEAB(r.Context(), s.model(), eab)
+	saved, err := a.cfg.Manager.UpdateSettingsConditional(r.Context(), s.model(), eab, version)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, publicSettings(saved, a.cfg.Manager.SupportedChallenges()))
+	setETag(w, saved.ConfigVersion)
+	_ = httpx.WriteJSON(w, http.StatusOK, presentation.SettingsRecord(saved, a.cfg.Manager.SupportedChallenges()))
 }

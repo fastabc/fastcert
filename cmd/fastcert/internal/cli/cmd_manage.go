@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/internal/presentation"
 )
 
 func cmdList(ctx context.Context, lc *loadedConfig, rt Runtime) error {
-	mb, err := openManager(ctx, lc, rt, false)
+	mb, err := openManager(ctx, lc, rt, false, true)
 	if err != nil {
 		return err
 	}
@@ -23,7 +24,11 @@ func cmdList(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 		return err
 	}
 	if lc.Cfg.JSON {
-		return writeJSON(rt.Stdout, recs)
+		views := make([]presentation.Certificate, 0, len(recs))
+		for _, rec := range recs {
+			views = append(views, presentation.CertificateRecord(rec))
+		}
+		return writeJSON(rt.Stdout, views)
 	}
 	if len(recs) == 0 {
 		fmt.Fprintln(rt.Stdout, "No managed certificates found.")
@@ -66,7 +71,7 @@ func cmdInspect(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime
 	if err != nil {
 		return err
 	}
-	mb, err := openManager(ctx, lc, rt, false)
+	mb, err := openManager(ctx, lc, rt, false, true)
 	if err != nil {
 		return err
 	}
@@ -76,21 +81,25 @@ func cmdInspect(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime
 	if err != nil {
 		return err
 	}
-	runs, _ := mb.mgr.ListRuns(ctx, certID)
+	runs, err := mb.mgr.ListRuns(ctx, certID)
+	if err != nil {
+		return err
+	}
 	files := mb.exporter.PredictFiles(rec)
 
+	view := presentation.CertificateRecord(rec)
 	if lc.Cfg.JSON {
-		return writeJSON(rt.Stdout, map[string]any{
-			"record": rec,
-			"files":  files,
-			"runs":   runs,
-		})
+		projected := make([]presentation.Run, 0, len(runs))
+		for _, op := range runs {
+			projected = append(projected, presentation.Operation(op))
+		}
+		return writeJSON(rt.Stdout, map[string]any{"record": view, "files": files, "runs": projected})
 	}
 	fmt.Fprintf(rt.Stdout, "Certificate: %s\n", rec.ID)
 	fmt.Fprintf(rt.Stdout, "  Status:      %s (generation %d)\n", rec.Status, rec.CurrentGeneration)
 	fmt.Fprintf(rt.Stdout, "  CA:          %s", rec.CA)
 	if rec.CustomDirectoryURL != "" {
-		fmt.Fprintf(rt.Stdout, " (%s)", rec.CustomDirectoryURL)
+		fmt.Fprintf(rt.Stdout, " (%s)", view.CustomDirectoryURL)
 	}
 	fmt.Fprintln(rt.Stdout)
 	fmt.Fprintf(rt.Stdout, "  Challenge:   %s", rec.ChallengeType)
@@ -115,7 +124,7 @@ func cmdInspect(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime
 		fmt.Fprintf(rt.Stdout, "  Export Key:  %s\n", files.KeyPath)
 	}
 	if rec.LastError != "" {
-		fmt.Fprintf(rt.Stdout, "  LastError:   %s\n", rec.LastError)
+		fmt.Fprintf(rt.Stdout, "  LastError:   %s\n", view.LastError)
 	}
 	if len(runs) > 0 {
 		fmt.Fprintf(rt.Stdout, "\nRecent Runs (%d):\n", len(runs))
@@ -126,6 +135,17 @@ func cmdInspect(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime
 			if op.ErrorCode != "" {
 				line += fmt.Sprintf(" err=%s", op.ErrorCode)
 			}
+			summary := presentation.Operation(op)
+			if summary.ReconcileRequired {
+				line += " reconciliation_required"
+			}
+			if c := summary.DNSCleanup; c != nil {
+				line += fmt.Sprintf(" dns_cleanup[pending=%d manual_required=%d exact=%d process_only=%d max_attempts=%d", c.Pending, c.ManualRequired, c.Exact, c.ProcessOnly, c.MaxAttempts)
+				if c.NextRetryAt != nil {
+					line += " next_retry_at=" + c.NextRetryAt.Format(time.RFC3339)
+				}
+				line += "]"
+			}
 			fmt.Fprintln(rt.Stdout, line)
 		}
 	}
@@ -134,7 +154,7 @@ func cmdInspect(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime
 
 func cmdPreflight(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) error {
 	cfg := lc.Cfg
-	mb, err := openManager(ctx, lc, rt, true)
+	mb, err := openManager(ctx, lc, rt, true, true)
 	if err != nil {
 		return err
 	}
@@ -189,6 +209,9 @@ func cmdPreflight(ctx context.Context, lc *loadedConfig, rest []string, rt Runti
 		return err
 	}
 	hasErr := false
+	for i := range items {
+		items[i].Detail = presentation.Diagnostic(items[i].Detail)
+	}
 	for _, it := range items {
 		if it.Status == "error" {
 			hasErr = true
@@ -202,7 +225,7 @@ func cmdPreflight(ctx context.Context, lc *loadedConfig, rest []string, rt Runti
 		tw := tabwriter.NewWriter(rt.Stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "CHECK\tSTATUS\tDETAIL")
 		for _, it := range items {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", it.Check, strings.ToUpper(it.Status), it.Detail)
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", it.Check, strings.ToUpper(it.Status), presentation.Diagnostic(it.Detail))
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -219,7 +242,7 @@ func cmdEnv(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) er
 	if err != nil {
 		return err
 	}
-	mb, err := openManager(ctx, lc, rt, false)
+	mb, err := openManager(ctx, lc, rt, false, true)
 	if err != nil {
 		return err
 	}
@@ -239,7 +262,7 @@ func cmdExport(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime)
 	if err != nil {
 		return err
 	}
-	mb, err := openManager(ctx, lc, rt, false)
+	mb, err := openManager(ctx, lc, rt, false, false)
 	if err != nil {
 		return err
 	}
@@ -249,11 +272,12 @@ func cmdExport(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime)
 	if err != nil {
 		return err
 	}
-	bundle, err := mb.mgr.GetBundle(ctx, certID, true)
-	if err != nil {
-		return err
-	}
-	files, err := mb.exporter.Export(ctx, rec.ID, primaryTargetFromRecord(rec), bundle)
+	var files PublishedFiles
+	err = mb.mgr.WithPublishedBundle(ctx, certID, rec.CurrentGeneration, rec.CurrentInfo.SHA256Fingerprint, true, "cli", func(ctx context.Context, bundle fastcert.CertificateBundle) error {
+		var publishErr error
+		files, publishErr = mb.exporter.Export(ctx, rec.ID, primaryTargetFromBundle(bundle, rec.ID), bundle)
+		return publishErr
+	})
 	if err != nil {
 		return err
 	}
@@ -273,13 +297,19 @@ func cmdReset(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) 
 	if err != nil {
 		return err
 	}
-	mb, err := openManager(ctx, lc, rt, false)
+	mb, err := openManager(ctx, lc, rt, false, false)
 	if err != nil {
 		return err
 	}
 	defer mb.Close()
 
-	if err := mb.mgr.Reset(ctx, certID); err != nil {
+	// Capture the desired current operation before mutating; the domain method
+	// compares this identity under the certificate fence.
+	rec, err := mb.mgr.Get(ctx, certID)
+	if err != nil {
+		return err
+	}
+	if err := mb.mgr.ResetRun(ctx, certID, rec.LastRunID); err != nil {
 		return err
 	}
 	if lc.Cfg.JSON {

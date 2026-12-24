@@ -27,6 +27,8 @@ Supported flags / env vars in [`get.sh`](../../get.sh): `--full` / `--lite` (`FA
 
 ### Download Prebuilt Binaries (GitHub Releases)
 
+New CLI GitHub Releases use actual `cmd/fastcert/vX.Y.Z` tags; the existing legacy root-tagged CLI archive remains supported by the installer. A root source tag does not trigger binary publication. See [release qualification](../../docs/releasing.md).
+
 Prebuilt archives for `linux`, `darwin`, and `windows` (`amd64` / `arm64`) are published on [GitHub Releases](https://github.com/fastabc/fastcert/releases) in two variants alongside `SHA256SUMS`:
 - `fastcert_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows) — all 32 built-in `libdns` providers
 - `fastcert-lite_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows) — 26 lightweight `libdns` providers (no heavy cloud SDKs)
@@ -44,12 +46,14 @@ cd cmd/fastcert && go build -ldflags="-s -w" -o fastcert .
 cd cmd/fastcert && go build -ldflags="-s -w" -tags fastcert_lite -o fastcert-lite .
 ```
 
-### Install via `go install`
+### Install via `go install` (published source versions only)
 
 ```sh
-go install github.com/fastabc/fastcert/cmd/fastcert@latest
-# Lightweight 26-provider build:
-go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@latest
+# After the actual nested source module and its dependencies are released:
+# go install github.com/fastabc/fastcert/cmd/fastcert@vX.Y.Z
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@vX.Y.Z
+# Current development checkout: build/install using its explicit local wiring.
+cd cmd/fastcert && go install .
 ```
 
 Verify your binary and provider count:
@@ -73,7 +77,7 @@ fastcert dns env cloudflare >> .env
 # Edit .env and fill in CLOUDFLARE_DNS_API_TOKEN
 
 # Obtain apex + wildcard certificate (automatically loads .env and process env)
-fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare
+fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare --dns.zone example.com
 ```
 
 Or pass credentials inline via process environment (same ergonomics as `lego`):

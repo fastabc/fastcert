@@ -9,19 +9,25 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 
 管理 API 的 `POST /certificates/{id}/issue` 返回 **202** 与持久化的 `operation_id`；通过 `GET /certificates/{id}/runs/{runId}` 或其 `/events` 流确认结果，断流不表示成功。`Manager.Issue` 仍为同步接口。设置的 `default_eab` 与证书的 `eab` 在读取时只暴露 `kid`、`configured`。写入时省略即保留，传 `{"action":"replace","kid":"…","hmac_key":"…"}` 替换，传 `{"action":"clear"}` 清空。 替换与清空分别还需 `settings.eab.write` 或 `certificates.eab.write`；若注入审计钩子，则审计受理成功才写入。
 
+管理 API 的写入使用条件契约：POST 只创建（重复 ID 返回 409）；GET/list 返回配置 `version`，单条 GET/POST/PUT 同时返回带双引号的强 ETag。证书 PUT/DELETE 与 settings PUT 必须提交准确的 `If-Match`（缺失 428、非法 400、过期 412、对象不存在 404）。重置必须传当前可重置的 `operation_id`；取消必须对应活动 `run_id`。受理成功、连接关闭与实际终态不可混淆。
+
+管理 UI 由 FastUI 的 `@fastabc/plugin-cert` 实现。原生 `GET /dns/providers`（`dns.read` 权限）返回已注册的 DNS descriptor；新增凭据表单由服务端字段 key、label、type、required/secret、aliases/default及提示动态生成，不维护前端硬编码厂商白名单。自定义驱动同时使用 `RegisterDNSDefinition` 注册，服务端写凭据也校验同一描述；factory-only 自定义驱动显式 `schema_known=false`，仅显示通用键值编辑，只有真实可用的定义才允许选择。Secret 字段不提供真实凭据默认值/占位值。DNS 凭据 POST 只创建，PUT 使用当前版本更新且厂商不可改；不依靠列表里脱敏值回填。UI 不允许任意输入服务器发布目录；宿主可通过 `GET /certificates/{id}/publish-targets` 提供授权发布目标，`POST /certificates/{id}/publish` 按 target_id、expected_generation、expected_fingerprint 校验后发布，包含私钥需额外 step-up；未配置宿主目标时不虚构发布选项。
+
 ## 核心特性
 
-- **崩溃安全的事务状态机**：向 CA 下单前持久化 `Order.Ordering` 检查点，避免崩溃后盲目重复下单（`order_unconfirmed`）；部署失败保留候选证书以便原地重试；仅在收到严格匹配的 `DeployReceipt` 后原子采纳。
+- **崩溃安全的事务状态机**：FileStore 多记录 redo journal、签发围栏，向 CA 下单前持久化 `Order.Ordering` 检查点，避免崩溃后盲目重复下单（`order_unconfirmed`）；部署失败保留候选证书以便原地重试；仅在收到严格匹配的 `DeployReceipt` 后原子采纳。
 - **原生多 SAN 与 RFC 8738 公网 IP 证书**：单笔订单原生支持根域 + 通配符组合 DNS SAN、公网 IP SAN 以及 ACME Issuance Profile（`auto`、`shortlived`、`tlsserver`）。
 - **纯标准库 TLS-ALPN-01 与共享存储 HTTP-01**：内置 RFC 8737/8738 验证证书构造（支持 IP 反向 `.in-addr.arpa` / `.ip6.arpa` SNI）与严格 HTTP-01 处理器，不依赖任何外部 ACME 库。
 - **无锁运行期 SNI 路由（`tlsstore`）**：基于 `atomic.Pointer` 的不可变 `exact`/`wildcard`/`ip` 快照、`Slot` 校验与回滚闭包、文件轮询热加载及 TLS Session Ticket 密钥轮换。
 - **安全可控的 On-Demand TLS（`ondemand`）**：默认 fail-closed 准入守卫（白名单域名 / SSRF 安全 `ask_url`）、Singleflight 并发去重、有界负缓存与令牌桶限流。
-- **原子发布器（`publisher`）**：支持不可变版本化软链切换（`versions/<gen>-<sha>/` + `current`）与扁平暂存回滚（`fullchain.pem`/`privkey.pem`/`revision`），内置 fail-closed 审计钩子且禁止执行 shell。
+- **原子发布器（`publisher`）**：基于证书实际 DER/链计算元信息、支持以预期上一版为条件的不可变版本 Stage/Promote 和软链切换（`versions/<gen>-<sha>/` + `current`）与扁平暂存回滚（`fullchain.pem`/`privkey.pem`/`revision`），内置 fail-closed 审计钩子且禁止执行 shell。
 - **零驱动 SQL 账本（`store/sql`）**：纯 `database/sql` 事务型加密存储，支持无变更零解密的 SHA-256 `ListMeta` 水位同步、256 桶写事务互斥栅栏及可选 SQL 分布式选主。
 - **可嵌入 HTTP API（`webapi`）**：纯 `net/http` 提供证书 CRUD、签发/取消/发布触发、预检、Step-Up/审计门禁私钥导出及 SSE 运行日志流。
 - **脱敏诊断与 SSRF 防护**：自动剥离诊断详情中的凭据、令牌、PEM 块与查询参数，出站 CA/准入请求统一走 SSRF 安全传输层。
 
-单个域名或 IP 可用 `tlsstore.NewServingFileSource` 加载已有证书，无需签发器或 CA 账号。用 `CertPath`、`KeyPath` 指向同目录的两个绝对路径常规文件；原子轮换时将 `RootDir` 指向稳定目录，用其内部的相对软链 `current -> versions/<id>` 发布。发布目录仅由可信运维维护；Unix 私钥权限用 0600（可信服务组可用 0640），其他平台配置等效 ACL。初始证书必须通过系统根或指定根池的链、服务端用途与 SAN 校验。调用 `Start(ctx)` 开启热加载，挂接 `GetCertificate` 和 `Ready`，退出时调用 `Stop()`。新版本异常会保留最后可用证书；其验证链中的任一证书过期后，新完整握手将被拒绝。若恢复会话也须执行相同门禁，宿主应禁用 Session Ticket 或配置单独的会话恢复校验。
+单个域名或 IP 可用 `tlsstore.OpenServingFileSource(ctx, opts)` 加载已有证书，无需签发器或 CA 账号。用 `CertPath`、`KeyPath` 指向同目录的两个绝对路径常规文件；原子轮换时将 `RootDir` 指向稳定目录，用其内部的相对软链 `current -> versions/<id>` 发布。发布目录仅由可信运维维护；Unix 私钥权限用 0600（可信服务组可用 0640），其他平台配置等效 ACL。初始证书必须通过系统根或指定根池的链、服务端用途与 SAN 校验。Open 首次立即验证，默认**每 10 分钟**轮询。宿主可用 `ServingFileOptions.Interval` 自定间隔，也可设 `DisableReload` 只读初始证书。将 `GetCertificate` 接入宿主 TLS 配置，用 `Ready` 做就绪检查，排空后调用 `Stop()`。底层 `NewServingFileSource` 只验证，不会在调用 `Start(ctx)` 前启动轮询。验证成功后新完整握手自动换证，不中断已有连接；只在启动时读取 PEM 的第三方进程仍需自己的重载机制。新版本异常会保留最后可用证书；其验证链中的任一证书过期后，新完整握手将被拒绝。若恢复会话也须执行相同门禁，宿主应禁用 Session Ticket 或配置单独的会话恢复校验。
+
+**续签与加载是两件事。** 宿主调用 `Manager.Start(ctx)` 后，默认由进程内循环负责恢复与到期续签，不依赖 FastWorkQ、Redis、cron 或外部 worker。续签默认每小时扫描（用 `WithRenewInterval` 调整），要求证书同时启用 `enabled` 和 `auto_renew`，且签发器、挑战配置可用。显式传入任务调度器时才改由宿主调度。此间隔与 PEM 消费端的 10 分钟轮询无关。一次性 CLI 命令退出后不会替你持续调度。
 
 ## 模块布局
 
@@ -70,6 +76,8 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 
 ## 安装
 
+安装命令只解析**实际发布**的模块版本，不代表当前候选已可安装。嵌套模块须独立带目录前缀标签；v0.2.0 候选在发布前使用当前 checkout 的开发联调。
+
 ```sh
 go get github.com/fastabc/fastcert
 ```
@@ -77,6 +85,7 @@ go get github.com/fastabc/fastcert
 按需引入可选子模块：
 
 ```sh
+# 仅在对应独立子模块版本实际发布后安装
 go get github.com/fastabc/fastcert/https
 go get github.com/fastabc/fastcert/issuer/xacme
 go get github.com/fastabc/fastcert/dns/prop
@@ -103,7 +112,7 @@ make build-cli
 fastcert dns env cloudflare >> .env
 
 # 2. 通过 DNS-01 申请泛域名证书（自动加载 .env 与环境变量）
-fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare
+fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare --dns.zone example.com
 
 # 3. 兼容 lego 参数顺序、独立 HTTP-01 / TLS-ALPN-01、公网 IP 证书与离线自签名
 fastcert -m ops@example.com -d example.com --http run
@@ -112,7 +121,7 @@ fastcert run -m ops@example.com --ip 203.0.113.10 --http --profile shortlived
 fastcert run --ca selfsigned -d localhost --ip 127.0.0.1
 
 # 4. 签发前预检、自动续期、查看脱敏配置溯源、导出路径变量供脚本 eval
-fastcert preflight -d example.com -d '*.example.com' --dns cloudflare
+fastcert preflight -d example.com -d '*.example.com' --dns cloudflare --dns.zone example.com
 fastcert renew --days 30
 fastcert config explain dns_creds.cloudflare.api_token
 eval "$(fastcert env example.com)"
@@ -135,6 +144,8 @@ import (
 )
 
 func main() {
+	// 仅装配示例；生产须使用可信目录与宿主提供的 SecretBoxSealer。
+	// nil sealer 表示明文存储。
 	store, err := fastcert.NewFileStore("./cert-state", nil)
 	if err != nil {
 		log.Fatal(err)
@@ -177,8 +188,10 @@ func main() {
 
 ### 续期与签发恢复
 
-- 后台调度器、`Manager.RenewDue` 和 `POST /certificates/renew-due` 仅处理同时启用 `enabled` 和 `auto_renew` 的到期记录。Web API 创建或替换配置时，省略 `auto_renew` 默认为 `false`。升级时请核对已有记录。仍可用 `Issue` 手动签发。
+- 后台调度器、`Manager.RenewDue` 和 `POST /certificates/renew-due` 仅处理同时启用 `enabled` 和 `auto_renew` 的到期记录。Web API 创建时省略 `auto_renew` 默认为 `false`；条件更新保留省略字段。升级时请核对已有记录。仍可用 `Issue` 手动签发。
 - `IssueAsync` 在新运行落盘后返回 ID，受理失败直接返回错误。同一证书的并发签发以及 `Shutdown` 后的新请求返回 `ErrConflict`（HTTP 409）。`Shutdown` 先取消活动运行，再等待退出。
+- `Start` 报告 bootstrap/recovery 或外部周期任务注册失败，部分注册的回调不再产生工作。Shutdown 后 Manager 永久关闭；重复 Shutdown 等待同一清理，重启创建新 Manager。SQL 同一 owner 获取仍按每次租约标识围栏，历史行等 TTL，旧新协调者不可混跑同一租约表。
+- `NewReadOnlyFileStore` 只读打开已初始化状态、不恢复/写 journal。普通读写在稳定锁内恢复已决定提交的 redo journal，`ErrCommitPending` 不能判断为回滚，先通过普通 Store 操作回读对账；pending 状态不可混跑旧二进制或降级。
 - `Recover` 跳过本机活动运行和未到截止时间的远端运行。默认截止时间为启动后 15 分钟。恢复时，未确认的订单进入 `unknown`，其他中断记录标记为 `interrupted`。已生成的候选证书保留用于重试部署。无法取得对应私钥的已生效订单返回 `order_invalid`。
 - `RunBroker` 对每次运行最多回放 64 条事件，超过 256 个运行时优先淘汰最早的非活动运行。持久化历史通过 `ListRuns` 查询。
 - `Issue` 返回值和运行历史均隐藏私钥。私钥导出接口 `POST /certificates/{id}/export-key` 必须通过宿主配置的 `webapi.Config.StepUpHook`，未配置时返回 HTTP 403。宿主可另行配置审计钩子。
@@ -189,7 +202,7 @@ func main() {
 
 ### 方式一：接入任意 `libdns v1.x` 提供商
 
-在业务模块中引入对应驱动（例如 `github.com/libdns/ovh`），使用 `clibdns.NewProvider` 包装后向 `Manager` 注册工厂与可选的表单描述：
+在业务模块中引入对应驱动（例如 `github.com/libdns/ovh`），使用 `clibdns.NewProvider` 包装后向 `Manager` 同时注册工厂和表单描述。描述供原生 UI/服务端验证共用；须指定实际权威 DNS zone（证书配置或 `WithZone`），不自动猜测最后两段：
 
 ```go
 package main
@@ -219,10 +232,7 @@ func registerOVH(mgr *fastcert.Manager) error {
 			ConsumerKey:       creds["consumer_key"],
 		})
 	}
-	if err := mgr.RegisterDNSProvider(desc.Name, factory); err != nil {
-		return err
-	}
-	return mgr.RegisterDNSDescriptor(desc)
+	return mgr.RegisterDNSDefinition(desc, factory)
 }
 ```
 
@@ -231,7 +241,9 @@ func registerOVH(mgr *fastcert.Manager) error {
 ```go
 route53.Register()
 azure.Register()
-clibdns.RegisterAll(mgr)
+if err := clibdns.RegisterAll(mgr); err != nil {
+	return err
+}
 ```
 
 ### 方式二：接入任意 `lego/v5` 提供商
@@ -266,14 +278,11 @@ func registerDNSMadeEasy(mgr *fastcert.Manager) error {
 		}
 		return dnslego.WrapChallengeProvider("dnsmadeeasy", p), nil
 	}
-	if err := mgr.RegisterDNSProvider(desc.Name, factory); err != nil {
-		return err
-	}
-	return mgr.RegisterDNSDescriptor(desc)
+	return mgr.RegisterDNSDefinition(desc, factory)
 }
 ```
 
-> **提示：** 若某个 `lego` 驱动仅在进程内存中保存已创建的 TXT 记录 ID（例如 `cloudflare`），请在自定义包装层实现 `StatefulOnly() bool { return true }`，以便崩溃恢复阶段将其安全标记为 `cleanup_pending`。
+> **提示：** lego adapter 的恢复清理按原进程绑定处理，账本不会重构 token/key authorization 或厂商内存状态。重启后的精确幂等删除必须由已验证驱动显式声明，并匹配原凭据身份和持久化的实际记录与 zone；否则中断记录可见且需人工清理，禁止按整组 TXT 删除。
 
 ### 方式三：零依赖直接实现 `fastcert.DNSProvider`
 
@@ -282,13 +291,17 @@ func registerDNSMadeEasy(mgr *fastcert.Manager) error {
 ## 开发与测试
 
 ```sh
-make check-zero-deps   # 验证根模块零第三方依赖
+make check-root-deps   # 验证根模块仅依赖标准库与 FastKit
 make test-root         # 对根模块执行 vet 与 -race 测试
-make test-submodules   # 对全部子模块执行 vet 与 -race 测试（含 dns/libdns -tags all_dns）
+make test-submodules   # 普通及特性标签子模块 vet/race（Pebble 独立）
 make test-pebble       # 运行嵌入式 Pebble v2 端到端一致性测试
+make check-module-layout check-root-platforms
+make test-source-consumers  # 离线候选源码 ZIP、新缓存独立消费
 make test-all          # 运行根模块与全部子模块测试
 make bench             # 运行基准测试并输出内存分配统计
 ```
+
+详见[源模块与 CLI 制品发布验收](docs/releasing.zh.md)，明确真实标签顺序与独立消费门禁。
 
 ## 许可证
 

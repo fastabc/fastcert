@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastkit/httpx"
 )
 
@@ -19,9 +20,9 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	views := make([]certificateView, 0, len(list))
+	views := make([]presentation.Certificate, 0, len(list))
 	for _, rec := range list {
-		views = append(views, publicCertificateRecord(rec))
+		views = append(views, a.certificateView(r, rec))
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, views)
 }
@@ -31,8 +32,7 @@ func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rec certificateInput
-	if err := httpx.DecodeJSON(w, r, maxRequestBytes, &rec); err != nil {
-		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	if !decodeBody(w, r, &rec, false) {
 		return
 	}
 	eab, err := rec.EAB.replacement()
@@ -43,12 +43,13 @@ func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
 	if !a.allowEAB(w, r, rec.ID, "certificates.eab.write", rec.EAB) {
 		return
 	}
-	saved, err := a.cfg.Manager.ConfigureWithEAB(r.Context(), rec.model(), eab)
+	saved, err := a.cfg.Manager.CreateCertificate(r.Context(), rec.model(), eab)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusCreated, publicCertificateRecord(saved))
+	setETag(w, saved.ConfigVersion)
+	_ = httpx.WriteJSON(w, http.StatusCreated, a.certificateView(r, saved))
 }
 
 func (a *api) getCertificate(w http.ResponseWriter, r *http.Request) {
@@ -60,19 +61,35 @@ func (a *api) getCertificate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, publicCertificateRecord(rec))
+	setETag(w, rec.ConfigVersion)
+	_ = httpx.WriteJSON(w, http.StatusOK, a.certificateView(r, rec))
 }
 
 func (a *api) updateCertificate(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "certificates.write", false) {
 		return
 	}
-	var rec certificateInput
-	if err := httpx.DecodeJSON(w, r, maxRequestBytes, &rec); err != nil {
-		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	version, ok := expectedVersion(w, r)
+	if !ok {
 		return
 	}
-	rec.ID = r.PathValue("id")
+	old, err := a.cfg.Manager.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if old.ConfigVersion != version {
+		writeError(w, fastcert.ErrPreconditionFailed)
+		return
+	}
+	rec := certificateInputFrom(old)
+	if !decodeBody(w, r, &rec, false) {
+		return
+	}
+	if rec.ID != old.ID {
+		writeError(w, fastcert.ErrValidation)
+		return
+	}
 	eab, err := rec.EAB.replacement()
 	if err != nil {
 		writeError(w, err)
@@ -81,19 +98,26 @@ func (a *api) updateCertificate(w http.ResponseWriter, r *http.Request) {
 	if !a.allowEAB(w, r, rec.ID, "certificates.eab.write", rec.EAB) {
 		return
 	}
-	saved, err := a.cfg.Manager.ConfigureWithEAB(r.Context(), rec.model(), eab)
+	model := rec.model()
+	model.Deploy = old.Deploy
+	saved, err := a.cfg.Manager.UpdateCertificate(r.Context(), model, eab, version)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, publicCertificateRecord(saved))
+	setETag(w, saved.ConfigVersion)
+	_ = httpx.WriteJSON(w, http.StatusOK, a.certificateView(r, saved))
 }
 
 func (a *api) deleteCertificate(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "certificates.delete", false) {
 		return
 	}
-	if err := a.cfg.Manager.Delete(r.Context(), r.PathValue("id")); err != nil {
+	version, ok := expectedVersion(w, r)
+	if !ok {
+		return
+	}
+	if err := a.cfg.Manager.DeleteCertificate(r.Context(), r.PathValue("id"), version); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -106,14 +130,20 @@ func (a *api) startRun(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "certificates.issue", false) {
 		return
 	}
-	var opts fastcert.IssueOptions
-	if err := httpx.DecodeOptionalJSON(w, r, maxRequestBytes, &opts); err != nil {
-		_ = httpx.WriteJSON(w, 400, map[string]string{"error": "invalid request body"})
+	var body struct {
+		Force   bool   `json:"force"`
+		Trigger string `json:"trigger,omitempty"`
+		Purpose string `json:"purpose,omitempty"`
+	}
+	if !decodeBody(w, r, &body, true) {
 		return
 	}
-	if opts.Trigger == "" {
-		opts.Trigger = "api"
+	// Trigger is local provenance, not caller identity. Accept only existing API purposes.
+	if body.Purpose != "" && body.Purpose != "issue" && body.Purpose != "renew" {
+		writeError(w, fastcert.ErrValidation)
+		return
 	}
+	opts := fastcert.IssueOptions{Force: body.Force, Trigger: "api", Purpose: body.Purpose}
 	certID := r.PathValue("id")
 	id, err := a.cfg.Manager.IssueAsync(r.Context(), certID, opts)
 	if err != nil {
@@ -123,7 +153,7 @@ func (a *api) startRun(w http.ResponseWriter, r *http.Request) {
 			if record, e := a.cfg.Manager.Get(r.Context(), certID); e == nil && record.LastRunID != "" {
 				if op, e := a.cfg.Manager.GetRun(r.Context(), record.LastRunID); e == nil && op.CertID == certID && (!terminal(op.State) || op.State == fastcert.StateUnknown) {
 					w.Header().Set("Location", "./runs/"+url.PathEscape(op.OperationID))
-					_ = httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": fastcert.FailureDetail(err), "operation_id": op.OperationID, "state": op.State})
+					_ = httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": presentation.ErrorDetail(err), "operation_id": op.OperationID, "state": op.State})
 					return
 				}
 			}
@@ -142,11 +172,19 @@ func (a *api) cancelRun(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		RunID string `json:"run_id"`
 	}
-	if err := httpx.DecodeJSON(w, r, maxRequestBytes, &body); err != nil {
-		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	if !decodeBody(w, r, &body, false) {
 		return
 	}
-	ok := a.cfg.Manager.Broker().Cancel(r.PathValue("id"), body.RunID)
+	if body.RunID == "" {
+		writeError(w, fastcert.ErrValidation)
+		return
+	}
+	op, err := a.cfg.Manager.GetRun(r.Context(), body.RunID)
+	if err != nil && !errors.Is(err, fastcert.ErrNotFound) {
+		writeError(w, err)
+		return
+	}
+	ok := err == nil && op.CertID == r.PathValue("id") && !terminal(op.State) && a.cfg.Manager.Broker().Cancel(r.PathValue("id"), body.RunID)
 	_ = httpx.WriteJSON(w, http.StatusOK, map[string]bool{"cancelled": ok})
 }
 
@@ -154,7 +192,17 @@ func (a *api) resetCertificate(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "certificates.reset", false) {
 		return
 	}
-	if err := a.cfg.Manager.Reset(r.Context(), r.PathValue("id")); err != nil {
+	var body struct {
+		OperationID string `json:"operation_id"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	if body.OperationID == "" {
+		writeError(w, fastcert.ErrValidation)
+		return
+	}
+	if err := a.cfg.Manager.ResetRun(r.Context(), r.PathValue("id"), body.OperationID); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -170,7 +218,7 @@ func (a *api) getBundle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, bundle)
+	_ = httpx.WriteJSON(w, http.StatusOK, presentation.PublicBundle(bundle))
 }
 
 func (a *api) exportKey(w http.ResponseWriter, r *http.Request) {
@@ -208,25 +256,80 @@ func (a *api) renewDue(w http.ResponseWriter, r *http.Request) {
 	}
 	count, err := a.cfg.Manager.RenewDue(r.Context())
 	if err != nil {
-		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"renewed": count, "error": fastcert.FailureDetail(err)})
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"renewed": count, "partial_failure": true, "error": presentation.ErrorDetail(err)})
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, map[string]int{"renewed": count})
+	_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"renewed": count, "partial_failure": false})
 }
 
 func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, "certificates.preflight", false) {
 		return
 	}
-	var rec fastcert.CertificateRecord
-	if err := httpx.DecodeJSON(w, r, maxRequestBytes, &rec); err != nil {
-		_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	// Shadow fields whose absence means retain existing host configuration.
+	var rec struct {
+		certificateInput
+		Directory *string `json:"custom_directory_url,omitempty"`
+		Provider  *string `json:"dns_provider,omitempty"`
+	}
+	if !decodeBody(w, r, &rec, false) {
 		return
 	}
-	items, err := a.cfg.Manager.Preflight(r.Context(), rec)
+	model := rec.model()
+	if rec.ID != "" {
+		old, err := a.cfg.Manager.Get(r.Context(), rec.ID)
+		if err == nil {
+			// Reusing hidden configuration requires permission on this existing record,
+			// not merely permission to validate a new, stateless specification.
+			r.SetPathValue("id", rec.ID)
+			if !a.authorize(w, r, "certificates.read", false) {
+				return
+			}
+			if rec.Directory == nil && model.CA == old.CA {
+				model.CustomDirectoryURL = old.CustomDirectoryURL
+			}
+			if rec.Provider == nil {
+				model.DNSProvider = old.DNSProvider
+			}
+			model.EAB = old.EAB
+		} else if !errors.Is(err, fastcert.ErrNotFound) {
+			writeError(w, err)
+			return
+		}
+	}
+	if rec.Directory != nil {
+		model.CustomDirectoryURL = *rec.Directory
+	}
+	if rec.Provider != nil {
+		model.DNSProvider = *rec.Provider
+	}
+	eab, err := rec.EAB.replacement()
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	if eab != nil {
+		if !a.authorize(w, r, "certificates.eab.write", false) {
+			return
+		}
+		model.EAB = *eab
+	}
+	items, err := a.cfg.Manager.Preflight(r.Context(), model)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	for i := range items {
+		items[i].Detail = presentation.Diagnostic(items[i].Detail)
+	}
 	_ = httpx.WriteJSON(w, http.StatusOK, items)
+}
+
+func (a *api) certificateView(r *http.Request, rec fastcert.CertificateRecord) presentation.Certificate {
+	view := presentation.CertificateRecord(rec)
+	decision, err := a.cfg.Manager.Renewal(r.Context(), rec, fastcert.RenewalOptions{Automatic: rec.AutoRenew})
+	if err == nil && !decision.RenewAt.IsZero() {
+		view.RenewAt = &decision.RenewAt
+	}
+	return view
 }

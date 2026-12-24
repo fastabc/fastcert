@@ -8,11 +8,11 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "dynv6",
 		DisplayName: "dynv6",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "token", Label: "API Token", Secret: true, Required: true, EnvFallback: "DYNV6_HTTP_TOKEN"},
+			{Key: "token", Aliases: []string{"api_token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "DYNV6_HTTP_TOKEN"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&dynv6.Provider{

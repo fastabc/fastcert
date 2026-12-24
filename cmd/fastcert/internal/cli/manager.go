@@ -16,6 +16,7 @@ import (
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/fastabc/fastcert/dns/prop"
+	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastcert/issuer/xacme"
 )
 
@@ -38,7 +39,9 @@ func (b *managerBundle) Close() {
 	}
 }
 
-func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALPN bool) (*managerBundle, error) {
+// openManager initializes the manager without writing unrelated settings. Mutation
+// callers can open state normally; diagnostic callers use the read-only FileStore.
+func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALPN, readOnly bool) (*managerBundle, error) {
 	cfg := lc.Cfg
 	stateDir := filepath.Join(cfg.Path, "state")
 
@@ -56,7 +59,19 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 	if sealer != nil {
 		sealerSPI = sealer
 	}
-	store, err := fastcert.NewFileStore(stateDir, sealerSPI)
+	var store fastcert.Store
+	if readOnly {
+		_, statErr := os.Stat(stateDir)
+		if errors.Is(statErr, os.ErrNotExist) {
+			store = fastcert.NewMemoryStore()
+		} else if statErr != nil {
+			err = statErr
+		} else {
+			store, err = fastcert.NewReadOnlyFileStore(stateDir, sealerSPI)
+		}
+	} else {
+		store, err = fastcert.NewFileStore(stateDir, sealerSPI)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open state store %q: %w", stateDir, err)
 	}
@@ -108,31 +123,24 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 			return clibdns.New(name, creds)
 		}
 		wrapped := wrapDNSFactory(d, baseFactory, envCreds, lc.CLICreds)
-		if err := mgr.RegisterDNSProvider(name, wrapped); err != nil {
-			return nil, err
-		}
-		if err := mgr.RegisterDNSDescriptor(d); err != nil {
+		if err := mgr.RegisterDNSDefinition(d, wrapped); err != nil {
 			return nil, err
 		}
 	}
 
 	// Register built-in interactive manual DNS-01 provider.
 	manualDesc := manualDNSDescriptor()
-	_ = mgr.RegisterDNSProvider(manualDesc.Name, func(map[string]string) (fastcert.DNSProvider, error) {
+	if err := mgr.RegisterDNSDefinition(manualDesc, func(map[string]string) (fastcert.DNSProvider, error) {
 		return &manualDNSProvider{in: rt.Stdin, out: rt.Stderr}, nil
-	})
-	_ = mgr.RegisterDNSDescriptor(manualDesc)
+	}); err != nil {
+		return nil, err
+	}
 
 	// Allow test harnesses or custom wrappers to register additional providers.
 	if rt.ExtraRegistrar != nil {
 		if err := rt.ExtraRegistrar(mgr, cfg, lc.CLICreds); err != nil {
 			return nil, err
 		}
-	}
-
-	// Persist effective propagation & network settings for this run.
-	if err := applySettings(ctx, mgr, cfg); err != nil {
-		return nil, err
 	}
 
 	opened = true
@@ -142,6 +150,18 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 		sealer:   sealer,
 		stateDir: stateDir,
 	}, nil
+}
+
+func openIssueManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALPN bool) (*managerBundle, error) {
+	mb, err := openManager(ctx, lc, rt, enableTLSALPN, false)
+	if err != nil {
+		return nil, err
+	}
+	if err = applySettings(ctx, mb.mgr, lc.Cfg); err != nil {
+		mb.Close()
+		return nil, err
+	}
+	return mb, nil
 }
 
 func applySettings(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfig) error {
@@ -188,7 +208,7 @@ func applySettings(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfig) er
 		changed = true
 	}
 	if changed {
-		_, err = mgr.UpdateSettings(ctx, settings)
+		_, err = mgr.UpdateSettingsConditional(ctx, settings, nil, settings.ConfigVersion)
 		return err
 	}
 	return nil
@@ -263,7 +283,7 @@ func attachProgress(mgr *fastcert.Manager, certID string, w io.Writer, quiet boo
 	go func() {
 		defer wg.Done()
 		for ev := range ch {
-			msg := strings.TrimSpace(ev.Message)
+			msg := presentation.Diagnostic(ev.Message)
 			if msg == "" {
 				msg = ev.State
 			}

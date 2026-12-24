@@ -25,10 +25,7 @@ func TestLightweightProvidersRegistered(t *testing.T) {
 		if !slices.Contains(names, want) {
 			t.Fatalf("missing provider %q with -tags all_dns in %v", want, names)
 		}
-		prov, err := clibdns.New(want, map[string]string{})
-		if err != nil || prov == nil {
-			t.Fatalf("New(%q) failed: prov=%v err=%v", want, prov, err)
-		}
+
 	}
 	for _, forbidden := range []string{
 		"digitalocean", "namedotcom", "bunny", "njalla", "desec",

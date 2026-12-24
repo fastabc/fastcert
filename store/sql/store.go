@@ -254,6 +254,7 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx fastcert.Tx) error) error
 	if err != nil {
 		return err
 	}
+	defer sqlTx.Rollback() // also release the transaction on callback panic
 	tx := &sqlTxWrap{store: s, tx: sqlTx}
 	if err := fn(tx); err != nil {
 		_ = sqlTx.Rollback()

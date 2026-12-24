@@ -3,12 +3,11 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
       - "cmd/fastcert/v*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Dry-run version string (does not publish a GitHub Release)"
+        description: "CLI archive dry-run version (no GitHub Release and no source tag)"
         required: false
         default: "v0.0.0-dryrun"
 
@@ -53,22 +52,53 @@ jobs:
 
       - name: Resolve release metadata
         id: meta
+        env:
+          DRYRUN_VERSION: ${{ inputs.version }}
         run: |
           commit="$(git rev-parse HEAD)"
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == push && "${GITHUB_REF}" == refs/tags/cmd/fastcert/v* ]]; then
             ver="${GITHUB_REF_NAME}"
           else
-            ver="${{ inputs.version }}"
+            ver="$DRYRUN_VERSION"
             ver="${ver:-v0.0.0-dryrun}"
           fi
+          semver="${ver#cmd/fastcert/}"
+          [[ "$semver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "invalid release version" >&2; exit 1; }
           echo "commit=${commit}" >> "$GITHUB_OUTPUT"
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
 
-      - name: Test root module (zero-deps + race)
+      # The nested CLI tag is also a Go source-module version. Never upload
+      # archives for a real tag whose source depends on checkout replacements.
+      - name: Qualify the actual CLI source manifest
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
+        run: make check-source-release SOURCE_MODULE=cmd/fastcert
+
+      - name: Independently resolve the actual tagged CLI source
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
+        env:
+          SOURCE_TAG: ${{ steps.meta.outputs.version }}
+        run: |
+          scratch="$(mktemp -d)"
+          trap 'chmod -R u+w "$scratch"; rm -rf "$scratch"' EXIT
+          export GOMODCACHE="$scratch/modcache" GOBIN="$scratch/bin"
+          version="${SOURCE_TAG#cmd/fastcert/}"
+          (cd "$scratch" && go install -tags fastcert_lite "github.com/fastabc/fastcert/cmd/fastcert@$version")
+          "$GOBIN/fastcert" version
+          "$GOBIN/fastcert" dns list > "$scratch/providers"
+          test -s "$scratch/providers"
+
+      - name: Test root module (root dependency allowlist + race)
         run: make test-root
 
       - name: Test all submodules (including CLI full & lite)
         run: make test-submodules test-https-consumer
+
+      - name: Offline no-replace candidate source consumption
+        run: |
+          for mod in . issuer/xacme dns/prop dns/libdns https; do
+            go -C "$mod" mod download all
+          done
+          make test-source-consumers
 
       - name: Run Pebble end-to-end conformance suite
         run: make test-pebble
@@ -84,7 +114,8 @@ jobs:
           tmp_check="$(mktemp -d)"
           tar -xzf dist/fastcert_*_linux_amd64.tar.gz -C "$tmp_check"
           "$tmp_check"/fastcert_*_linux_amd64/fastcert version
-          "$tmp_check"/fastcert_*_linux_amd64/fastcert dns list | head -n 5
+          "$tmp_check"/fastcert_*_linux_amd64/fastcert dns list > "$tmp_check/providers"
+          head -n 5 "$tmp_check/providers"
           rm -rf "$tmp_check"
 
       - name: Stage validated release bundle
@@ -105,7 +136,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: validate
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

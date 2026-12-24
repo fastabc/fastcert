@@ -8,14 +8,14 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "tencentcloud",
 		DisplayName: "Tencent Cloud DNS",
 		Aliases:     []string{"tencent_cloud", "dnspod"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "secret_id", Label: "Secret ID", Required: true, EnvFallback: "TENCENTCLOUD_SECRET_ID"},
-			{Key: "secret_key", Label: "Secret Key", Secret: true, Required: true, EnvFallback: "TENCENTCLOUD_SECRET_KEY"},
-			{Key: "session_token", Label: "Session Token", Secret: true, EnvFallback: "TENCENTCLOUD_SESSION_TOKEN"},
+			{Key: "secret_id", Aliases: []string{"secretId"}, Label: "Secret ID", Required: true, EnvFallback: "TENCENTCLOUD_SECRET_ID"},
+			{Key: "secret_key", Aliases: []string{"secretKey"}, Label: "Secret Key", Secret: true, Required: true, EnvFallback: "TENCENTCLOUD_SECRET_KEY"},
+			{Key: "session_token", Aliases: []string{"token"}, Label: "Session Token", Secret: true, EnvFallback: "TENCENTCLOUD_SESSION_TOKEN"},
 			{Key: "region", Label: "Region", EnvFallback: "TENCENTCLOUD_REGION"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {

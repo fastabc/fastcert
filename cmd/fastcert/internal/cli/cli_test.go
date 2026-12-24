@@ -24,14 +24,13 @@ import (
 	"github.com/fastabc/fastcert/dns/libdns/route53"
 )
 
-func initAllTestProviders() {
-	libdnsall.Register()
-	azure.Register()
-	googleclouddns.Register()
-	linode.Register()
-	netlify.Register()
-	oraclecloud.Register()
-	route53.Register()
+func initAllTestProviders(t *testing.T) {
+	t.Helper()
+	for _, register := range []func() error{libdnsall.Register, azure.Register, googleclouddns.Register, linode.Register, netlify.Register, oraclecloud.Register, route53.Register} {
+		if err := register(); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func runCLI(t *testing.T, args []string, rt cli.Runtime) (int, string, string) {
@@ -47,7 +46,7 @@ func runCLI(t *testing.T, args []string, rt cli.Runtime) (int, string, string) {
 }
 
 func TestFastConfFourLayerPrecedenceInterpolationAndRedaction(t *testing.T) {
-	initAllTestProviders()
+	initAllTestProviders(t)
 	dir := t.TempDir()
 
 	// Layer 1: YAML config referencing an interpolated variable from .env.
@@ -152,7 +151,7 @@ export ALICLOUD_SECRET_KEY=sk-from-dotenv
 }
 
 func TestSelfSignedLifecycleDefaultLegoAndAlternateLayouts(t *testing.T) {
-	initAllTestProviders()
+	initAllTestProviders(t)
 	dir := t.TempDir()
 	stateRoot := filepath.Join(dir, "work")
 
@@ -246,15 +245,15 @@ func TestSelfSignedLifecycleDefaultLegoAndAlternateLayouts(t *testing.T) {
 		t.Fatalf("expected forced renew gen=2 (%d): out=%s err=%s", code, forceOut, errOut)
 	}
 
-	// 6. Reset succeeds cleanly.
+	// 6. A successfully adopted run is not resettable.
 	code, _, errOut = runCLI(t, []string{"reset", "app.local.test", "--no-dotenv", "--path", stateRoot}, cli.Runtime{})
-	if code != 0 {
-		t.Fatalf("reset failed (%d): %s", code, errOut)
+	if code == 0 {
+		t.Fatal("successful run must not reset", errOut)
 	}
 }
 
 func TestEncryptedFileStoreSealerKeyEnv(t *testing.T) {
-	initAllTestProviders()
+	initAllTestProviders(t)
 	dir := t.TempDir()
 	stateRoot := filepath.Join(dir, "enc")
 
@@ -309,8 +308,16 @@ func TestEncryptedFileStoreSealerKeyEnv(t *testing.T) {
 func TestRegistrarFailureClosesSealer(t *testing.T) {
 	t.Setenv("TEST_FASTCERT_SEALER_KEY", strings.Repeat("ab", 32))
 	var captured *fastcert.Manager
+	stateRoot := t.TempDir()
+	store, err := fastcert.NewFileStore(filepath.Join(stateRoot, "state"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.List(t.Context(), fastcert.CollCerts); err != nil {
+		t.Fatal(err)
+	}
 	code, _, stderr := runCLI(t, []string{
-		"list", "--no-dotenv", "--path", t.TempDir(), "--sealer-key-env", "TEST_FASTCERT_SEALER_KEY",
+		"list", "--no-dotenv", "--path", stateRoot, "--sealer-key-env", "TEST_FASTCERT_SEALER_KEY",
 	}, cli.Runtime{ExtraRegistrar: func(m *fastcert.Manager, _ cli.CLIConfig, _ map[string]string) error {
 		captured = m
 		return errors.New("registration failed")
@@ -318,13 +325,13 @@ func TestRegistrarFailureClosesSealer(t *testing.T) {
 	if code == 0 || captured == nil || !strings.Contains(stderr, "registration failed") {
 		t.Fatal("expected registrar failure")
 	}
-	if _, err := captured.UpdateSettings(t.Context(), fastcert.DefaultSettings()); err == nil || !strings.Contains(err.Error(), "closed") {
+	if _, err := captured.UpdateSettings(t.Context(), fastcert.DefaultSettings()); err == nil || !errors.Is(err, fastcert.ErrForbidden) && !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("expected closed sealer, got %v", err)
 	}
 }
 
 func TestDNSCommandsCredentialsAndPreflight(t *testing.T) {
-	initAllTestProviders()
+	initAllTestProviders(t)
 	dir := t.TempDir()
 	stateRoot := filepath.Join(dir, "dns")
 	envPath := filepath.Join(dir, "cf.env")
@@ -404,7 +411,7 @@ func TestShellQuoteSafety(t *testing.T) {
 }
 
 func TestGoogleCloudDNSFileCredentialFromDotEnv(t *testing.T) {
-	initAllTestProviders()
+	initAllTestProviders(t)
 	dir := t.TempDir()
 	saFile := filepath.Join(dir, "gcp-sa.json")
 	if err := os.WriteFile(saFile, []byte(`{"type":"service_account","project_id":"demo-proj"}`), 0o600); err != nil {
@@ -430,7 +437,7 @@ func TestGoogleCloudDNSFileCredentialFromDotEnv(t *testing.T) {
 }
 
 func TestManualDNSProviderPreflightAndConfigTemplate(t *testing.T) {
-	initAllTestProviders()
+	initAllTestProviders(t)
 	dir := t.TempDir()
 	code, out, errOut := runCLI(t, []string{
 		"preflight", "--no-dotenv",

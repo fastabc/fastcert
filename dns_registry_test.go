@@ -1,0 +1,319 @@
+package fastcert
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestDNSRegistryAliasesSnapshotsAndCredentials(t *testing.T) {
+	m, _ := New()
+	d := DNSProviderDescriptor{Name: "canonical", Aliases: []string{"alias"}, Fields: []DNSCredentialField{{Key: "key", Required: true, Aliases: []string{"token"}}}}
+	if err := m.RegisterDNSDescriptor(d); err != nil {
+		t.Fatal(err)
+	}
+	a, b := &cleanupCounter{}, &cleanupCounter{}
+	if err := m.RegisterDNSProvider("canonical", func(map[string]string) (DNSProvider, error) { return a, nil }); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := m.resolveDNSProvider(t.Context(), "alias", "")
+	if err != nil || p != a {
+		t.Fatal("descriptor-first alias not resolved", err)
+	}
+	if err := m.RegisterDNSProvider("canonical", func(map[string]string) (DNSProvider, error) { return b, nil }); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err = m.resolveDNSProvider(t.Context(), "alias", "")
+	if err != nil || p != b {
+		t.Fatal("alias retained stale factory", err)
+	}
+	d.Aliases[0] = "changed"
+	d.Fields[0].Aliases[0] = "changed"
+	got := m.DNSProviders()
+	got[0].Aliases[0] = "mutated"
+	got[0].Fields[0].Aliases[0] = "mutated"
+	if got = m.DNSProviders(); got[0].Aliases[0] != "alias" || got[0].Fields[0].Aliases[0] != "token" {
+		t.Fatal("registry metadata was shallow copied")
+	}
+	if err := m.RegisterDNSProvider("alias", func(map[string]string) (DNSProvider, error) { return a, nil }); !errors.Is(err, ErrConflict) {
+		t.Fatalf("alias factory collision: %v", err)
+	}
+	if err := m.RegisterDNSDescriptor(DNSProviderDescriptor{Name: "other", Aliases: []string{"alias"}}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("descriptor collision: %v", err)
+	}
+	bad := []map[string]string{nil, {"invalid": "x"}, {"token": "one", "key": "two"}}
+	for _, fields := range bad {
+		if _, err := m.SaveDNSCredential(t.Context(), DNSCredentialRecord{ID: "fixture", Provider: "alias", Fields: fields}); !errors.Is(err, ErrValidation) {
+			t.Fatalf("bad credential accepted: %v", err)
+		}
+	}
+	now := time.Now().UTC()
+	m.nowFn = func() time.Time { return now }
+	saved, err := m.SaveDNSCredential(t.Context(), DNSCredentialRecord{ID: "fixture", Provider: "alias", Fields: map[string]string{"token": "synthetic"}, CreatedAt: time.Unix(1, 0)})
+	if err != nil || saved.Provider != "canonical" || !saved.CreatedAt.Equal(now) || len(saved.FieldNames) != 1 || saved.FieldNames[0] != "key" {
+		t.Fatalf("canonical credential save failed: %+v %v", saved, err)
+	}
+	var material DNSCredentialRecord
+	if err = getJSON(t.Context(), m.store, CollDNSCreds, "fixture", &material); err != nil || material.Version == "" || material.Fields["key"] != "synthetic" {
+		t.Fatal("canonical storage missing")
+	}
+	if _, _, err = m.resolveDNSProvider(t.Context(), "other", "fixture"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("credential ownership bypassed: %v", err)
+	}
+}
+
+type exactCleanupFixture struct {
+	calls int
+	fail  bool
+	last  DNSTarget
+}
+
+func (*exactCleanupFixture) Present(context.Context, DNSTarget) error { return nil }
+func (p *exactCleanupFixture) CleanUp(_ context.Context, t DNSTarget) error {
+	p.calls++
+	p.last = t
+	if p.fail {
+		p.fail = false
+		return errors.New("synthetic cleanup failure")
+	}
+	return nil
+}
+func (*exactCleanupFixture) ExactCleanup() bool                           { return true }
+func (*exactCleanupFixture) PrepareTarget(t DNSTarget) (DNSTarget, error) { return t, nil }
+
+func TestDNSCleanupRetryAndLegacyManualReview(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	m, _ := New(WithClock(func() time.Time { return now }))
+	provider := &exactCleanupFixture{fail: true}
+	if err := m.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return provider, nil }); err != nil {
+		t.Fatal(err)
+	}
+	tgt := BuildDNSTarget("*.app.example.test", "synthetic.token", "delegated.example.test", "challenge.delegated.example.test", 60)
+	rec, _, err := prepareDNSRecord(resolvedDNSProvider{provider: provider, name: "fixture"}, "", tgt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := rec
+	legacy.CleanupMode = ""
+	op := Operation{OperationID: "cleanup", CertID: "cert", State: StateIssueFailed, DNSRecords: []PendingDNSRecord{rec, legacy}}
+	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+		t.Fatal(err)
+	}
+	load := func() Operation {
+		t.Helper()
+		var latest Operation
+		if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &latest); err != nil {
+			t.Fatal(err)
+		}
+		return latest
+	}
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := load()
+	if provider.calls != 1 || got.DNSRecords[0].CleanupStatus != "cleanup_pending" || got.DNSRecords[0].CleanupAttempts != 1 || got.DNSRecords[1].CleanupMode != dnsCleanupManual {
+		t.Fatal("first cleanup/recovery classification incorrect")
+	}
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if provider.calls != 1 {
+		t.Fatal("retry before backoff")
+	}
+	now = now.Add(time.Minute)
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got = load()
+	if provider.calls != 2 || got.DNSRecords[0].CleanupStatus != "cleaned" || got.DNSRecords[0].CleanupAttempts != 2 || provider.last.Domain != tgt.Domain || provider.last.EffectiveFQDN != tgt.EffectiveFQDN || provider.last.Zone != tgt.Zone || provider.last.KeyAuth != "" || provider.last.Token != "" {
+		t.Fatal("exact target was not safely reconstructed")
+	}
+	if err := m.Recover(ctx); err != nil || provider.calls != 2 {
+		t.Fatal("completed cleanup repeated", err)
+	}
+}
+
+func TestDNSCleanupCredentialReplacementNotReplayed(t *testing.T) {
+	ctx := t.Context()
+	m, _ := New()
+	p := &exactCleanupFixture{}
+	if err := m.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
+		t.Fatal(err)
+	}
+	input := DNSCredentialRecord{ID: "cred", Provider: "fixture", Fields: map[string]string{"token": "synthetic"}}
+	if _, err := m.SaveDNSCredential(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	r, err := m.resolveDNSProviderDetails(ctx, "fixture", "cred")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _, err := prepareDNSRecord(r, "cred", BuildDNSTarget("app.example.test", "token.digest", "example.test", "", 60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := Operation{OperationID: "cleanup", CertID: "cert", State: StateIssueFailed, DNSRecords: []PendingDNSRecord{rec}}
+	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteDNSCredential(ctx, "cred"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SaveDNSCredential(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &op); err != nil {
+		t.Fatal(err)
+	}
+	if p.calls != 0 || op.DNSRecords[0].CleanupMode != dnsCleanupManual {
+		t.Fatal("stale credential cleanup was replayed")
+	}
+}
+
+func TestDNSDescriptorTypedDefaultsAndConditionalEdits(t *testing.T) {
+	m, _ := New()
+	ctx := t.Context()
+	d := DNSProviderDescriptor{Name: "typed", Fields: []DNSCredentialField{
+		{Key: "token", Type: "secret", Required: true},
+		{Key: "count", Type: "integer", Default: "3"},
+		{Key: "enabled", Type: "boolean"},
+		{Key: "period", Type: "duration"},
+	}}
+	factory := func(map[string]string) (DNSProvider, error) { return &cleanupCounter{}, nil }
+	if err := m.RegisterDNSDefinition(d, factory); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RegisterDNSProvider("custom", factory); err != nil {
+		t.Fatal(err)
+	}
+	got := m.DNSProviders()
+	if len(got) != 2 || got[0].Name != "custom" || got[0].SchemaKnown || !got[0].Available || !got[1].SchemaKnown || !got[1].Fields[0].Secret {
+		t.Fatal("custom or typed metadata missing")
+	}
+	d.Fields[0].Default = "must-not-appear"
+	if err := m.RegisterDNSDefinition(d, factory); !errors.Is(err, ErrValidation) {
+		t.Fatalf("secret default accepted: %v", err)
+	}
+	for _, field := range []map[string]string{{"count": "negative"}, {"count": "-1"}, {"period": "no"}, {"enabled": "1"}} {
+		field["token"] = "synthetic"
+		if _, err := m.CreateDNSCredential(ctx, DNSCredentialRecord{ID: "typed", Provider: "typed", Fields: field}); !errors.Is(err, ErrValidation) {
+			t.Fatalf("invalid typed value accepted: %v", err)
+		}
+	}
+	saved, err := m.CreateDNSCredential(ctx, DNSCredentialRecord{ID: "typed", Provider: "typed", Name: "name", Fields: map[string]string{"token": "synthetic"}})
+	if err != nil || saved.Version == "" || len(saved.FieldNames) != 2 {
+		t.Fatalf("typed defaults missing: %+v %v", saved, err)
+	}
+	updated, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: "typed", Fields: map[string]string{"enabled": "true"}}, saved.Version)
+	if err != nil || updated.Version == saved.Version || updated.Name != "name" || updated.Provider != "typed" || len(updated.FieldNames) != 3 {
+		t.Fatalf("partial credential edit lost omitted fields: %+v %v", updated, err)
+	}
+	if _, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: "typed"}, saved.Version); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("stale DNS edit accepted: %v", err)
+	}
+	if _, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: "typed", Provider: "custom"}, updated.Version); !errors.Is(err, ErrConflict) {
+		t.Fatalf("credential provider change accepted: %v", err)
+	}
+	if _, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: "typed", Fields: map[string]string{"token": ""}}, updated.Version); !errors.Is(err, ErrValidation) {
+		t.Fatalf("required secret clear accepted: %v", err)
+	}
+}
+
+type blockingCleanupFixture struct {
+	exactCleanupFixture
+	entered chan struct{}
+	resume  chan struct{}
+	total   atomic.Int32
+}
+
+func (p *blockingCleanupFixture) CleanUp(ctx context.Context, t DNSTarget) error {
+	if p.total.Add(1) != 1 {
+		return errors.New("duplicate claim")
+	}
+	close(p.entered)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.resume:
+		return nil
+	}
+}
+func TestDNSCleanupClaimAcrossManagers(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	a, _ := New(WithStore(store))
+	b, _ := New(WithStore(store))
+	p := &blockingCleanupFixture{entered: make(chan struct{}), resume: make(chan struct{})}
+	for _, m := range []*Manager{a, b} {
+		if err := m.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec, _, err := prepareDNSRecord(resolvedDNSProvider{provider: p, name: "fixture"}, "", BuildDNSTarget("app.example.test", "fixture.digest", "example.test", "", 60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := Operation{CertID: "cert", OperationID: "claim", State: StateIssueFailed, DNSRecords: []PendingDNSRecord{rec}}
+	if err := putJSON(ctx, store, CollOperations, op.OperationID, op); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- a.Recover(ctx) }()
+	select {
+	case <-p.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cleanup did not start")
+	}
+	if err := b.Recover(ctx); err != nil {
+		close(p.resume)
+		t.Fatal(err)
+	}
+	close(p.resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if p.total.Load() != 1 {
+		t.Fatal("duplicate cleanup request")
+	}
+	if err := getJSON(ctx, store, CollOperations, op.OperationID, &op); err != nil || op.DNSRecords[0].CleanupStatus != "cleaned" {
+		t.Fatal("cleanup result not committed", err)
+	}
+}
+
+func TestDNSCredentialLayerPrecedence(t *testing.T) {
+	desc := &DNSProviderDescriptor{Fields: []DNSCredentialField{
+		{Key: "token", Aliases: []string{"key"}, Secret: true, Required: true},
+		{Key: "zone", Required: true},
+		{Key: "count", Type: "integer", Default: "3"},
+	}}
+	low := map[string]string{"token": "synthetic-low"}
+	high := map[string]string{"key": "synthetic-high", "zone": "example.test"}
+	got, err := NormalizeDNSCredentialLayers(desc, low, nil, high)
+	want := map[string]string{"token": "synthetic-high", "zone": "example.test", "count": "3"}
+	if err != nil || !maps.Equal(got, want) || low["token"] != "synthetic-low" || len(high) != 2 {
+		t.Fatal("layers did not preserve precedence, defaults, or inputs", err)
+	}
+	for _, layers := range [][]map[string]string{
+		{low, {"key": "", "zone": "example.test"}},
+		{low, {"token": "synthetic-other", "key": "synthetic-high", "zone": "example.test"}},
+		{low, {"zone": "example.test", "unknown": "synthetic-high"}},
+		{low, {"zone": "example.test", "count": "synthetic-high"}},
+	} {
+		got, err := NormalizeDNSCredentialLayers(desc, layers...)
+		if got != nil || !errors.Is(err, ErrValidation) || strings.Contains(err.Error(), "synthetic-") {
+			t.Fatal("invalid credential layering must fail without including any supplied values")
+		}
+	}
+	custom, err := NormalizeDNSCredentialLayers(nil, low, map[string]string{"token": "synthetic-new"})
+	if err != nil || len(custom) != 1 || custom["token"] != "synthetic-new" {
+		t.Fatal("custom provider layering", err)
+	}
+}

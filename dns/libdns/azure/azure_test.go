@@ -7,7 +7,9 @@ import (
 )
 
 func TestAzureConstruct(t *testing.T) {
-	azure.Register()
+	if err := azure.Register(); err != nil {
+		t.Fatal(err)
+	}
 	if azure.Descriptor().Name != "azure" {
 		t.Fatal("unexpected descriptor name")
 	}

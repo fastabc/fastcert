@@ -15,8 +15,11 @@ import (
 	"time"
 
 	"github.com/fastabc/fastkit/fsx"
-	"github.com/fastabc/fastkit/iox"
 )
+
+// DefaultServingFileReloadInterval bounds background file polling by default.
+// Hosts can choose a shorter or longer interval explicitly.
+const DefaultServingFileReloadInterval = 10 * time.Minute
 
 // ServingFileOptions binds explicit DNS/IP names to a single read-only pair.
 // Provide ServerName for one name, or ServerNames for a SAN group (not both).
@@ -33,6 +36,7 @@ type ServingFileOptions struct {
 	ServerNames                            []string
 	TrustRoots                             *x509.CertPool
 	Interval                               time.Duration
+	DisableReload                          bool // keep the initially verified pair; do not poll
 	OnError                                func(error)
 }
 
@@ -86,7 +90,8 @@ type ServingFileSource struct {
 }
 
 // NewServingFileSource validates the initial pair synchronously and fails closed.
-// It does not create files or start goroutines. Call Start to enable hot reload.
+// It does not create files or start goroutines. Prefer OpenServingFileSource
+// for a running TLS host; New remains useful for offline validation.
 func NewServingFileSource(o ServingFileOptions) (*ServingFileSource, error) {
 	rawNames := o.ServerNames
 	if o.ServerName != "" {
@@ -129,7 +134,7 @@ func NewServingFileSource(o ServingFileOptions) (*ServingFileSource, error) {
 		return nil, errors.New("tlsstore: invalid serving root")
 	}
 	info, err := os.Lstat(o.RootDir)
-	if err != nil || !info.IsDir() || !safeServingPerm(info.Mode(), false) {
+	if err != nil || !info.IsDir() || !fsx.PermissionsAllow(info.Mode(), fsx.OperatorManaged) {
 		return nil, errors.New("tlsstore: serving root must be a trusted, non-symlink directory")
 	}
 	rel, err := filepath.Rel(o.RootDir, dir)
@@ -144,7 +149,7 @@ func NewServingFileSource(o ServingFileOptions) (*ServingFileSource, error) {
 		o.TrustRoots = o.TrustRoots.Clone()
 	}
 	if o.Interval == 0 {
-		o.Interval = 5 * time.Second
+		o.Interval = DefaultServingFileReloadInterval
 	}
 	if o.Interval < 0 {
 		return nil, errors.New("tlsstore: invalid serving poll interval")
@@ -156,11 +161,32 @@ func NewServingFileSource(o ServingFileOptions) (*ServingFileSource, error) {
 	return s, nil
 }
 
+// OpenServingFileSource validates the initial certificate pair and starts
+// polling file contents by default (10min unless Interval is set). Set
+// DisableReload to keep only the initial verified pair. The host owns Stop
+// and calls it after draining TLS traffic. Canceling ctx stops polling;
+// Stop also clears the active certificate.
+func OpenServingFileSource(ctx context.Context, o ServingFileOptions) (*ServingFileSource, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s, err := NewServingFileSource(o)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		s.Stop()
+		return nil, err
+	}
+	s.Start(ctx)
+	return s, nil
+}
+
 // Start enables periodic reload. Starting twice is harmless; Stop is terminal.
 func (s *ServingFileSource) Start(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped || s.cancel != nil {
+	if s.stopped || s.cancel != nil || s.opts.DisableReload {
 		return
 	}
 	ctx, s.cancel = context.WithCancel(ctx)
@@ -250,7 +276,7 @@ func (s *ServingFileSource) reload() error {
 		return errors.New("tlsstore: unavailable serving root")
 	}
 	defer base.Close()
-	if info, err := base.Stat("."); err != nil || !safeServingPerm(info.Mode(), false) {
+	if info, err := base.Stat("."); err != nil || !fsx.PermissionsAllow(info.Mode(), fsx.OperatorManaged) {
 		return errors.New("tlsstore: unsafe serving root permissions")
 	}
 	// OpenRoot confines relative links to base and pins the generation directory
@@ -260,7 +286,7 @@ func (s *ServingFileSource) reload() error {
 		return errors.New("tlsstore: cannot open serving generation within root")
 	}
 	defer gen.Close()
-	if info, err := gen.Stat("."); err != nil || !safeServingPerm(info.Mode(), false) {
+	if info, err := gen.Stat("."); err != nil || !fsx.PermissionsAllow(info.Mode(), fsx.OperatorManaged) {
 		return errors.New("tlsstore: unsafe serving generation permissions")
 	}
 	cert, err := readServingPEM(gen, s.certName, false)
@@ -278,7 +304,7 @@ func (s *ServingFileSource) reload() error {
 	if old.valid(now) && old.certHash == c && old.keyHash == k {
 		return nil
 	}
-	pair, err := tls.X509KeyPair(cert, key)
+	pair, err := ParseKeyPairStrict(cert, key)
 	if err != nil {
 		return errors.New("tlsstore: invalid serving certificate/key pair")
 	}
@@ -295,29 +321,14 @@ func (s *ServingFileSource) reload() error {
 }
 
 func readServingPEM(dir *os.Root, name string, key bool) ([]byte, error) {
-	info, err := dir.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("tlsstore: serving PEM is not a regular file")
-	}
-	f, err := dir.OpenFile(name, os.O_RDONLY|servingNonblock, 0)
-	if err != nil {
-		return nil, errors.New("tlsstore: cannot open serving PEM")
-	}
-	defer f.Close()
-	got, err := f.Stat()
-	if err != nil || !os.SameFile(info, got) || !got.Mode().IsRegular() || !safeServingPerm(got.Mode(), key) {
-		return nil, errors.New("tlsstore: unsafe serving PEM file or permissions")
-	}
-	var limit int64 = 1 << 20
+	policy := fsx.ReadPolicy{MaxBytes: MaxCertificatePEMBytes, Permissions: fsx.OperatorManaged, RequireNonEmpty: true}
 	if key {
-		limit = 64 << 10
+		policy.MaxBytes = MaxPrivateKeyPEMBytes
+		policy.Permissions = fsx.GroupReadable
 	}
-	if got.Size() <= 0 || got.Size() > limit {
-		return nil, errors.New("tlsstore: invalid serving PEM size")
-	}
-	b, err := iox.ReadAllMax(f, limit)
+	raw, err := fsx.ReadRegularAt(dir, name, policy)
 	if err != nil {
-		return nil, errors.New("tlsstore: cannot read bounded serving PEM")
+		return nil, errors.New("tlsstore: unsafe or invalid serving PEM")
 	}
-	return b, nil
+	return raw, nil
 }

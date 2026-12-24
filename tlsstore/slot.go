@@ -4,12 +4,14 @@
 package tlsstore
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +19,8 @@ import (
 )
 
 // SlotOptions configures verification and rollback guarantees for a Slot.
+// StrictVerify verifies the complete presented validity window and ordered
+// signatures, not a trust store. Use VerifyPair for an explicit trust policy.
 type SlotOptions struct {
 	StrictVerify              bool
 	EnforceNotBeforeMonotonic bool
@@ -24,135 +28,165 @@ type SlotOptions struct {
 	ExpectedIPs               []string
 	Now                       func() time.Time
 }
-
-// Slot holds a single TLS certificate swapped atomically via atomic.Pointer.
-type Slot struct {
-	opts SlotOptions
-	cur  atomic.Pointer[tls.Certificate]
+type slotVersion struct {
+	cert       *tls.Certificate
+	begin, end time.Time
 }
 
-// NewSlot creates a Slot initialized with cert (which may be nil).
-// When cert is non-nil and StrictVerify is enabled, cert is validated immediately.
+// Slot holds a single immutable TLS certificate generation, atomically
+// replaceable. Returned certificates must be treated as read-only.
+type Slot struct {
+	opts SlotOptions
+	cur  atomic.Pointer[slotVersion]
+}
+
 func NewSlot(cert *tls.Certificate, opts SlotOptions) (*Slot, error) {
 	if opts.Now == nil {
-		opts.Now = func() time.Time { return time.Now().UTC() }
+		opts.Now = time.Now
 	}
+	opts.ExpectedDNSNames = slices.Clone(opts.ExpectedDNSNames)
+	opts.ExpectedIPs = slices.Clone(opts.ExpectedIPs)
 	s := &Slot{opts: opts}
 	if cert != nil {
-		parsed, err := ensureLeaf(cert)
+		v, err := s.prepare(cert)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.Verify(parsed); err != nil {
-			return nil, err
-		}
-		s.cur.Store(parsed)
+		s.cur.Store(v)
 	}
 	return s, nil
 }
 
-// Load returns the current certificate without locking.
+// Load returns the installed certificate without locking or parsing. Strict
+// slots return nil outside the cached half-open presented validity window.
 func (s *Slot) Load() *tls.Certificate {
 	if s == nil {
 		return nil
 	}
-	return s.cur.Load()
-}
-
-// Verify checks certificate validity, expiry, and expected SAN constraints.
-func (s *Slot) Verify(cert *tls.Certificate) error {
-	if cert == nil || len(cert.Certificate) == 0 {
-		return errors.New("tlsstore: empty certificate")
+	v := s.cur.Load()
+	if v == nil {
+		return nil
 	}
-	parsed, err := ensureLeaf(cert)
-	if err != nil {
-		return err
-	}
-	leaf := parsed.Leaf
 	if s.opts.StrictVerify {
 		now := s.opts.Now()
-		if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-			return fmt.Errorf("tlsstore: certificate is not currently valid (notBefore=%s notAfter=%s)", leaf.NotBefore.UTC(), leaf.NotAfter.UTC())
+		if now.Before(v.begin) || !now.Before(v.end) {
+			return nil
 		}
 	}
-	if len(s.opts.ExpectedDNSNames) > 0 {
-		for _, want := range s.opts.ExpectedDNSNames {
-			norm := domainmatch.NormalizeDomain(want)
-			if norm == "" {
-				continue
+	return v.cert
+}
+func (s *Slot) Verify(cert *tls.Certificate) error { _, err := s.prepare(cert); return err }
+
+func (s *Slot) prepare(cert *tls.Certificate) (*slotVersion, error) {
+	// Freeze DER and leaf metadata from the actual transmitted bytes, never
+	// a caller-supplied Leaf that might describe another certificate.
+	parsed, err := ensureLeaf(cert)
+	if err != nil {
+		return nil, err
+	}
+	certs, err := parsePresented(parsed)
+	if err != nil {
+		return nil, err
+	}
+	leaf := certs[0]
+	if err := validateLocalLeaf(certs); err != nil {
+		return nil, err
+	}
+	if err := verifyKey(parsed, leaf); err != nil {
+		return nil, err
+	}
+	v := &slotVersion{cert: parsed, begin: leaf.NotBefore, end: leaf.NotAfter}
+	if s.opts.StrictVerify {
+		if err := presentedPath(certs); err != nil {
+			return nil, err
+		}
+		begin, end, ok := validity(certs, s.opts.Now())
+		if !ok {
+			return nil, errors.New("tlsstore: certificate chain is not currently valid")
+		}
+		v.begin, v.end = begin, end
+	}
+	for _, want := range s.opts.ExpectedDNSNames {
+		norm := domainmatch.NormalizeDomain(want)
+		if norm == "" || !literalDNSName(norm) {
+			return nil, errors.New("tlsstore: invalid expected DNS SAN")
+		}
+		if strings.HasPrefix(norm, "*.") {
+			if !slices.ContainsFunc(leaf.DNSNames, func(have string) bool { return strings.EqualFold(have, norm) }) {
+				return nil, errors.New("tlsstore: certificate missing literal DNS SAN")
 			}
-			matched := false
-			for _, have := range leaf.DNSNames {
-				if domainmatch.MatchWildcardNormalized(domainmatch.NormalizeDomain(have), norm) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				return fmt.Errorf("tlsstore: certificate missing expected DNS SAN %q", norm)
-			}
+		} else if err := leaf.VerifyHostname(norm); err != nil {
+			return nil, errors.New("tlsstore: certificate missing expected DNS SAN")
 		}
 	}
-	if len(s.opts.ExpectedIPs) > 0 {
-		for _, want := range s.opts.ExpectedIPs {
-			addr, err := netip.ParseAddr(want)
-			if err != nil {
-				return fmt.Errorf("tlsstore: invalid expected IP SAN %q", want)
-			}
-			addr = addr.Unmap()
-			matched := false
-			for _, have := range leaf.IPAddresses {
-				if have.Equal(net.IP(addr.AsSlice())) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				return fmt.Errorf("tlsstore: certificate missing expected IP SAN %q", addr)
-			}
+	for _, want := range s.opts.ExpectedIPs {
+		addr, err := netip.ParseAddr(want)
+		if err != nil || addr.Zone() != "" {
+			return nil, errors.New("tlsstore: invalid expected IP SAN")
+		}
+		if err := leaf.VerifyHostname(addr.Unmap().String()); err != nil {
+			return nil, errors.New("tlsstore: certificate missing expected IP SAN")
 		}
 	}
-	return nil
+	return v, nil
 }
 
-// SwapVerified verifies cert (including optional NotBefore rollback guard),
-// installs it atomically, and returns a rollback closure restoring the prior certificate.
+// SwapVerified verifies the replacement and performs one compare-and-swap.
+// Its rollback is conditional on this exact installation still being active;
+// a stale or repeated rollback cannot overwrite a subsequent generation.
 func (s *Slot) SwapVerified(cert *tls.Certificate) (func(), error) {
 	if s == nil {
 		return nil, errors.New("tlsstore: nil slot")
 	}
-	parsed, err := ensureLeaf(cert)
+	next, err := s.prepare(cert)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.Verify(parsed); err != nil {
-		return nil, err
-	}
-	prev := s.cur.Load()
-	if s.opts.EnforceNotBeforeMonotonic && prev != nil && prev.Leaf != nil && parsed.Leaf != nil {
-		if parsed.Leaf.NotBefore.Before(prev.Leaf.NotBefore) {
-			return nil, fmt.Errorf("tlsstore: refusing certificate rollback (new notBefore=%s < current notBefore=%s)",
-				parsed.Leaf.NotBefore.UTC(), prev.Leaf.NotBefore.UTC())
+	for {
+		prev := s.cur.Load()
+		if s.opts.EnforceNotBeforeMonotonic && prev != nil && next.cert.Leaf.NotBefore.Before(prev.cert.Leaf.NotBefore) {
+			return nil, fmt.Errorf("tlsstore: refusing certificate rollback (new notBefore=%s < current notBefore=%s)", next.cert.Leaf.NotBefore.UTC(), prev.cert.Leaf.NotBefore.UTC())
+		}
+		if s.cur.CompareAndSwap(prev, next) {
+			return func() {
+				var restored *slotVersion
+				if prev != nil {
+					copy := *prev
+					restored = &copy
+				}
+				s.cur.CompareAndSwap(next, restored)
+			}, nil
 		}
 	}
-	s.cur.Store(parsed)
-	return func() {
-		s.cur.Store(prev)
-	}, nil
 }
 
 func ensureLeaf(cert *tls.Certificate) (*tls.Certificate, error) {
 	if cert == nil || len(cert.Certificate) == 0 {
 		return nil, errors.New("tlsstore: empty certificate")
 	}
-	if cert.Leaf != nil {
-		return cert, nil
-	}
-	leaf, err := x509.ParseCertificate(cert.Certificate[0])
-	if err != nil {
-		return nil, fmt.Errorf("tlsstore: parse leaf certificate: %w", err)
+	if len(cert.Certificate) > MaxPresentedChainLength {
+		return nil, errors.New("tlsstore: certificate chain too large")
 	}
 	cp := *cert
+	cp.Certificate = make([][]byte, len(cert.Certificate))
+	total := 0
+	for i, der := range cert.Certificate {
+		if len(der) > MaxCertificatePEMBytes-total {
+			return nil, errors.New("tlsstore: certificate chain too large")
+		}
+		total += len(der)
+		cp.Certificate[i] = bytes.Clone(der)
+	}
+	cp.OCSPStaple = bytes.Clone(cert.OCSPStaple)
+	cp.SignedCertificateTimestamps = make([][]byte, len(cert.SignedCertificateTimestamps))
+	for i, b := range cert.SignedCertificateTimestamps {
+		cp.SignedCertificateTimestamps[i] = bytes.Clone(b)
+	}
+	cp.SupportedSignatureAlgorithms = slices.Clone(cert.SupportedSignatureAlgorithms)
+	leaf, err := x509.ParseCertificate(cp.Certificate[0])
+	if err != nil {
+		return nil, errors.New("tlsstore: invalid leaf certificate DER")
+	}
 	cp.Leaf = leaf
 	return &cp, nil
 }

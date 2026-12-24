@@ -8,13 +8,13 @@ import (
 )
 
 func init() {
-	Register(fastcert.DNSProviderDescriptor{
+	mustRegister(fastcert.DNSProviderDescriptor{
 		Name:        "netcup",
 		DisplayName: "netcup",
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "customer_number", Label: "Customer Number", Required: true, EnvFallback: "NETCUP_CUSTOMER_NUMBER"},
+			{Key: "customer_number", Aliases: []string{"customer_id"}, Label: "Customer Number", Required: true, EnvFallback: "NETCUP_CUSTOMER_NUMBER"},
 			{Key: "api_key", Label: "API Key", Required: true, EnvFallback: "NETCUP_API_KEY"},
-			{Key: "api_password", Label: "API Password", Secret: true, Required: true, EnvFallback: "NETCUP_API_PASSWORD"},
+			{Key: "api_password", Aliases: []string{"password"}, Label: "API Password", Secret: true, Required: true, EnvFallback: "NETCUP_API_PASSWORD"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&netcup.Provider{

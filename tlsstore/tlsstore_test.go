@@ -138,6 +138,18 @@ func TestInstallACMEHandshake(t *testing.T) {
 	if err != nil || string(gotNormal.Certificate[0]) != string(normalCert.Certificate[0]) {
 		t.Fatal("expected normal handshake to delegate to base")
 	}
+	// A mixed client ALPN list must remain on the normal path, never
+	// select a short-lived ACME challenge certificate.
+	for _, protos := range [][]string{
+		{"h2", tlsstore.ACMEALPNProtocol},
+		{tlsstore.ACMEALPNProtocol, tlsstore.ACMEALPNProtocol},
+		nil,
+	} {
+		mixed, err := wrapped.GetCertificate(&tls.ClientHelloInfo{ServerName: "app.test", SupportedProtos: protos})
+		if err != nil || mixed != &normalCert {
+			t.Fatalf("non-exclusive ALPN received challenge certificate: %v", err)
+		}
+	}
 	gotChal, err := wrapped.GetCertificate(&tls.ClientHelloInfo{ServerName: "app.test", SupportedProtos: []string{tlsstore.ACMEALPNProtocol}})
 	if err != nil || string(gotChal.Certificate[0]) != string(chalCert.Certificate[0]) {
 		t.Fatal("expected acme-tls/1 handshake to invoke challenge func")

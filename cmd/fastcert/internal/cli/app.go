@@ -12,6 +12,7 @@ import (
 
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
+	"github.com/fastabc/fastcert/internal/presentation"
 )
 
 // Runtime injects I/O, environment, and test extension hooks into the CLI.
@@ -47,7 +48,7 @@ func Execute(ctx context.Context, args []string, rt Runtime) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
-		fmt.Fprintf(rt.Stderr, "error: %v\n", err)
+		fmt.Fprintf(rt.Stderr, "error: %s\n", presentation.Diagnostic(err.Error()))
 		return 1
 	}
 	return 0
@@ -90,7 +91,9 @@ func runCommand(ctx context.Context, rawArgs []string, rt Runtime) error {
 	}
 
 	spec := newFlagSpec("fastcert")
-	spec.fs.SetOutput(rt.Stderr)
+	// flag.FlagSet writes parse diagnostics before returning, including raw values.
+	// Print our help explicitly and never relay those diagnostics to the terminal.
+	spec.fs.SetOutput(io.Discard)
 
 	cmd, flagArgs, posArgs := extractCommandAndArgs(args, spec.fs)
 	if cmd == "" {
@@ -110,7 +113,7 @@ func runCommand(ctx context.Context, rawArgs []string, rt Runtime) error {
 			printRootHelp(rt.Stdout)
 			return flag.ErrHelp
 		}
-		return err
+		return errors.New("invalid command-line flags or values (run 'fastcert help' for usage)")
 	}
 	rest := append(posArgs, spec.fs.Args()...)
 
