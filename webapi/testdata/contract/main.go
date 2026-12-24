@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"time"
 
 	"github.com/fastabc/fastcert/publisher"
 
@@ -18,7 +20,16 @@ import (
 )
 
 func main() {
+	var renewalDeploys atomic.Int32
 	m, err := fastcert.New(fastcert.WithIssuer(offlineIssuer{}), fastcert.WithDeployHook(func(ctx context.Context, r fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
+		if r.CertID == "contract-renew" && renewalDeploys.Add(1) == 2 {
+			select {
+			case <-time.After(2 * time.Second):
+				return fastcert.DeployReceipt{}, fmt.Errorf("fixture renewal deployment refused")
+			case <-ctx.Done():
+				return fastcert.DeployReceipt{}, ctx.Err()
+			}
+		}
 		if r.CertID == "contract-failed" {
 			return fastcert.DeployReceipt{}, fmt.Errorf("fixture refused")
 		}
@@ -41,6 +52,12 @@ func main() {
 	}
 	_, err = m.Configure(context.Background(), fastcert.CertificateRecord{ID: "contract-failed", CA: fastcert.CASelfSigned, Domains: []string{"failed.example"}, Enabled: true})
 	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err = m.Configure(context.Background(), fastcert.CertificateRecord{ID: "contract-renew", Name: "Contract Renewal", Domains: []string{"renew.example"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+		log.Fatal(err)
+	}
+	if _, err = m.Issue(context.Background(), "contract-renew", fastcert.IssueOptions{}); err != nil {
 		log.Fatal(err)
 	}
 	root := os.Getenv("FASTCERT_CONTRACT_PUBLISH_ROOT")
@@ -89,7 +106,12 @@ func main() {
 			},
 		})
 	}
-	srv := httptest.NewServer(http.StripPrefix("/api/v1/certs", webapi.NewHandler(webapi.Config{Manager: m, PublishTargets: targets, StepUpHook: func(r *http.Request, _ string) error {
+	srv := httptest.NewServer(http.StripPrefix("/api/v1/certs", webapi.NewHandler(webapi.Config{Manager: m, PublishTargets: targets, AuthHook: func(r *http.Request, action string) error {
+		if action == "certificates.runs" && r.Header.Get("X-FastCert-Fixture-List-Only") == "1" {
+			return fastcert.ErrForbidden
+		}
+		return nil
+	}, StepUpHook: func(r *http.Request, _ string) error {
 		if r.Header.Get("X-FastUI-Step-Up") == "" {
 			return webapi.ErrStepUpRequired
 		}

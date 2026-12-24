@@ -306,6 +306,18 @@ func (s *FileStore) Get(ctx context.Context, collection, id string) (r Record, e
 	e = s.locked(ctx, func(root *os.Root) error { r, e = s.get(root, collection, id); return e })
 	return
 }
+
+// GetMany reads only the requested records under one directory lock, after
+// journal recovery. Missing records are omitted.
+func (s *FileStore) GetMany(ctx context.Context, collection string, ids []string) (out []Record, err error) {
+	err = s.locked(ctx, func(root *os.Root) error {
+		var e error
+		out, e = collectBatch(ctx, ids, func(id string) (Record, error) { return s.get(root, collection, id) })
+		return e
+	})
+	return
+}
+
 func (s *FileStore) List(ctx context.Context, collection string) (r []Record, e error) {
 	e = s.locked(ctx, func(root *os.Root) error { r, e = s.list(root, collection); return e })
 	return

@@ -89,6 +89,8 @@ type Certificate struct {
 	Status             string            `json:"status,omitempty"`
 	LastError          string            `json:"last_error,omitempty"`
 	LastRunID          string            `json:"last_run_id,omitempty"`
+	LastRunState       string            `json:"last_run_state,omitempty"`
+	OperationActivity  string            `json:"operation_activity,omitempty"`
 	CreatedAt          time.Time         `json:"created_at,omitempty"`
 	UpdatedAt          time.Time         `json:"updated_at,omitempty"`
 }

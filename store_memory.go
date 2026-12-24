@@ -98,6 +98,13 @@ func (s *MemoryStore) Get(ctx context.Context, collection, id string) (Record, e
 	return s.getLocked(collection, id)
 }
 
+// GetMany returns the requested existing records under one read boundary.
+func (s *MemoryStore) GetMany(ctx context.Context, collection string, ids []string) ([]Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return collectBatch(ctx, ids, func(id string) (Record, error) { return s.getLocked(collection, id) })
+}
+
 func (s *MemoryStore) Put(ctx context.Context, collection, id string, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err

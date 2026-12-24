@@ -60,6 +60,7 @@ func TestSQLiteLedgerAADCompatibilityAndLease(t *testing.T) {
 		t.Fatalf("legacy decrypt mismatch: rec=%+v err=%v", rec, err)
 	}
 
+	checkBatchOnExistingRow(t, store, "legacy-1", `{"id":"legacy-1"}`, 7)
 	// Fenced write transaction.
 	if err := store.WithTx(ctx, func(tx fastcert.Tx) error {
 		if err := tx.Fence(ctx, "cert:new-1"); err != nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/fastabc/fastcert"
@@ -178,6 +179,34 @@ func (s *Store) list(ctx context.Context, q sqlRunner, collection string) ([]fas
 	if err != nil {
 		return nil, err
 	}
+	return s.scanRecords(rows, collection)
+}
+
+// GetMany uses only bound identifiers and the ledger's (collection,id) key.
+// Missing rows are omitted; no full collection or history scan is needed.
+func (s *Store) GetMany(ctx context.Context, collection string, ids []string) ([]fastcert.Record, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) > 100 {
+		return nil, fmt.Errorf("%w: at most 100 record IDs per batch", fastcert.ErrValidation)
+	}
+	marks := make([]string, len(ids))
+	args := make([]any, 1, len(ids)+1)
+	args[0] = collection
+	for i, id := range ids {
+		marks[i] = s.ph(i + 2)
+		args = append(args, id)
+	}
+	query := fmt.Sprintf("SELECT id, ciphertext, updated_at_ms, revision FROM %s WHERE collection = %s AND id IN (%s)", s.table, s.ph(1), strings.Join(marks, ","))
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return s.scanRecords(rows, collection)
+}
+
+func (s *Store) scanRecords(rows *sql.Rows, collection string) ([]fastcert.Record, error) {
 	defer rows.Close()
 	out := make([]fastcert.Record, 0)
 	for rows.Next() {

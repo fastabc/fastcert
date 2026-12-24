@@ -88,6 +88,7 @@ func TestSQLServerMatrix(t *testing.T) {
 				t.Fatal("populated schema migration lost a record", err)
 			}
 
+			checkBatchOnExistingRow(t, s, "existing", "original", 7)
 			leaseTable := base + "_leases"
 			l, err := sqlstore.NewLeaser(db, sqlstore.WithLeaseOwner("node-a"), sqlstore.WithLeaseDialect(d.dialect), sqlstore.WithLeaseTable(leaseTable))
 			if err != nil {

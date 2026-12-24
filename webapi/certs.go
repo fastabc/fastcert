@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/fastabc/fastcert"
@@ -20,9 +21,14 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	activities, err := a.cfg.Manager.LatestActivities(r.Context(), list)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	views := make([]presentation.Certificate, 0, len(list))
-	for _, rec := range list {
-		views = append(views, a.certificateView(r, rec))
+	for i, rec := range list {
+		views = append(views, a.observedCertificate(r, rec, activities[i]))
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, views)
 }
@@ -326,10 +332,50 @@ func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) certificateView(r *http.Request, rec fastcert.CertificateRecord) presentation.Certificate {
+	activities, err := a.cfg.Manager.LatestActivities(r.Context(), []fastcert.CertificateRecord{rec})
+	if err != nil {
+		return a.observedCertificate(r, rec, fastcert.CertificateActivity{Activity: "unavailable"})
+	}
+	return a.observedCertificate(r, rec, activities[0])
+}
+
+func (a *api) observedCertificate(r *http.Request, rec fastcert.CertificateRecord, act fastcert.CertificateActivity) presentation.Certificate {
 	view := presentation.CertificateRecord(rec)
-	decision, err := a.cfg.Manager.Renewal(r.Context(), rec, fastcert.RenewalOptions{Automatic: rec.AutoRenew})
-	if err == nil && !decision.RenewAt.IsZero() {
-		view.RenewAt = &decision.RenewAt
+	view.OperationActivity = act.Activity
+	if !act.RenewAt.IsZero() {
+		view.RenewAt = &act.RenewAt
+	}
+	// A collection grant is not a grant to inspect every object's run. Scope
+	// the independent probe to the same cert ID used by the run routes.
+	allowed := false
+	if act.RunState != "" && a.cfg.AuthHook != nil {
+		// An outer router may guard /runs even when AuthHook is absent.
+		// Only an explicit object-specific grant opts a list response into
+		// run details; preserve principal, host, scope query and mount prefix.
+		realPath := "/certificates/" + url.PathEscape(rec.ID) + "/runs/" + url.PathEscape(rec.LastRunID)
+		outerPath, _, _ := strings.Cut(r.RequestURI, "?")
+		prefix := strings.TrimSuffix(outerPath, r.URL.EscapedPath())
+		if prefix == outerPath {
+			prefix = ""
+		}
+		probe := r.Clone(r.Context())
+		probe.Method = http.MethodGet
+		probe.Pattern = "GET /certificates/{id}/runs/{runId}"
+		probe.URL.Path = "/certificates/" + rec.ID + "/runs/" + rec.LastRunID
+		probe.URL.RawPath = realPath
+		probe.RequestURI = prefix + probe.URL.RequestURI()
+		probe.Body = http.NoBody
+		probe.GetBody = nil
+		probe.ContentLength = 0
+		probe.SetPathValue("id", rec.ID)
+		probe.SetPathValue("runId", rec.LastRunID)
+		allowed = a.cfg.AuthHook(probe, "certificates.runs") == nil
+	}
+	if allowed {
+		view.LastRunState = act.RunState
+	} else {
+		view.LastRunID = ""
+		view.LastError = ""
 	}
 	return view
 }
