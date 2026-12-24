@@ -37,17 +37,24 @@ func (m *Manager) UpdateCertificate(ctx context.Context, in CertificateRecord, e
 	return m.configure(ctx, in, eab, false, &expectedVersion)
 }
 
-// Version tokens for legacy records are stable on read, without writing during GET.
-// Newly created records and all configuration commits receive independently random versions.
-func versionedRecord(rec CertificateRecord) CertificateRecord {
-	if rec.ConfigVersion == "" {
-		sum := sha256.Sum256([]byte("fastcert/legacy-config/" + rec.ID + "/" + rec.CreatedAt.UTC().Format(time.RFC3339Nano)))
-		rec.ConfigVersion = "legacy_" + hex.EncodeToString(sum[:16])
+// Stored records must carry the opaque configuration and issuance tokens minted
+// on creation. Never derive missing identity/version data while reading.
+func decodeStoredCertificate(data []byte, id string, rec *CertificateRecord) error {
+	if err := unmarshalJSON(data, rec); err != nil {
+		return err
 	}
-	if rec.IssuanceVersion == "" {
-		rec.IssuanceVersion = rec.ConfigVersion
+	if !isSafeID(id) || rec.ID != id || strings.TrimSpace(rec.ConfigVersion) == "" || strings.TrimSpace(rec.IssuanceVersion) == "" {
+		return errors.New("fastcert: invalid persisted certificate identity or version")
 	}
-	return rec
+	return nil
+}
+
+func readStoredCertificate(ctx context.Context, store Store, id string, rec *CertificateRecord) error {
+	row, err := store.Get(ctx, CollCerts, id)
+	if err != nil {
+		return err
+	}
+	return decodeStoredCertificate(row.Data, id, rec)
 }
 
 func sameIssuanceSpec(a, b CertificateRecord) bool {
@@ -89,7 +96,7 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 			return err
 		}
 		var previous CertificateRecord
-		err := getJSON(ctx, tx, CollCerts, in.ID, &previous)
+		err := readStoredCertificate(ctx, tx, in.ID, &previous)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -101,11 +108,10 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 			if !exists {
 				return ErrNotFound
 			}
-			if *expected == "" || versionedRecord(previous).ConfigVersion != *expected {
+			if *expected == "" || previous.ConfigVersion != *expected {
 				return ErrPreconditionFailed
 			}
 		}
-		previous = versionedRecord(previous)
 		in.EAB = previous.EAB
 		if eab != nil {
 			in.EAB = *eab
@@ -180,10 +186,10 @@ func requireInactive(ctx context.Context, tx Tx, rec CertificateRecord) error {
 // Get returns the metadata record for certID.
 func (m *Manager) Get(ctx context.Context, certID string) (CertificateRecord, error) {
 	var rec CertificateRecord
-	if err := getJSON(ctx, m.store, CollCerts, certID, &rec); err != nil {
+	if err := readStoredCertificate(ctx, m.store, certID, &rec); err != nil {
 		return CertificateRecord{}, err
 	}
-	return versionedRecord(rec), nil
+	return rec, nil
 }
 
 // List returns all managed certificate records sorted by ID.
@@ -199,10 +205,10 @@ func listCertificateRecords(ctx context.Context, store Store) ([]CertificateReco
 	out := make([]CertificateRecord, 0, len(rows))
 	for _, r := range rows {
 		var rec CertificateRecord
-		if err := unmarshalJSON(r.Data, &rec); err != nil {
+		if err := decodeStoredCertificate(r.Data, r.ID, &rec); err != nil {
 			return nil, err
 		}
-		out = append(out, versionedRecord(rec))
+		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -226,10 +232,10 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 			return err
 		}
 		var rec CertificateRecord
-		if err := getJSON(ctx, tx, CollCerts, certID, &rec); err != nil {
+		if err := readStoredCertificate(ctx, tx, certID, &rec); err != nil {
 			return err
 		}
-		if expected != nil && (*expected == "" || versionedRecord(rec).ConfigVersion != *expected) {
+		if expected != nil && (*expected == "" || rec.ConfigVersion != *expected) {
 			return ErrPreconditionFailed
 		}
 		if err := requireInactive(ctx, tx, rec); err != nil {
@@ -290,7 +296,7 @@ func (m *Manager) resetRun(ctx context.Context, certID, operationID string, cond
 			return err
 		}
 		var rec CertificateRecord
-		if err := getJSON(ctx, tx, CollCerts, certID, &rec); err != nil {
+		if err := readStoredCertificate(ctx, tx, certID, &rec); err != nil {
 			return err
 		}
 		if rec.LastRunID == "" || (conditional && (operationID == "" || operationID != rec.LastRunID)) {
@@ -383,7 +389,7 @@ func (m *Manager) WithPublishedBundle(ctx context.Context, id string, expectedGe
 			return err
 		}
 		var rec CertificateRecord
-		if err := getJSON(ctx, tx, CollCerts, id, &rec); err != nil {
+		if err := readStoredCertificate(ctx, tx, id, &rec); err != nil {
 			return err
 		}
 		if rec.CurrentGeneration != expectedGeneration || !strings.EqualFold(rec.CurrentInfo.SHA256Fingerprint, expectedFingerprint) {

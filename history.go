@@ -113,7 +113,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 						return nil
 					}
 					var rec CertificateRecord
-					err = getJSON(ctx, tx, CollCerts, op.CertID, &rec)
+					err = readStoredCertificate(ctx, tx, op.CertID, &rec)
 					if err != nil && !errors.Is(err, ErrNotFound) {
 						return err
 					}

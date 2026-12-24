@@ -24,9 +24,9 @@ func TestOrdinaryCLIProjectionAndReadOnlyState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Seed a legacy record directly. New writes reject directory URLs with
+	// Seed a synthetic record directly. New writes reject directory URLs with
 	// embedded userinfo, but a diagnostic read must still redact existing ones.
-	rec := fastcert.CertificateRecord{ID: "safe", Domains: []string{"safe.example"}, CA: fastcert.CACustom, CustomDirectoryURL: "https://marker-user:marker-pass@ca.example/marker-path?secret=marker-query", EAB: fastcert.EABConfig{KID: "fixture", HMACKey: "marker-eab"}, Deploy: fastcert.DeployConfig{FullchainFile: "/marker-absolute-deploy"}}
+	rec := fastcert.CertificateRecord{ID: "safe", ConfigVersion: "config", IssuanceVersion: "issuance", Domains: []string{"safe.example"}, CA: fastcert.CACustom, CustomDirectoryURL: "https://marker-user:marker-pass@ca.example/marker-path?secret=marker-query", EAB: fastcert.EABConfig{KID: "fixture", HMACKey: "marker-eab"}, Deploy: fastcert.DeployConfig{FullchainFile: "/marker-absolute-deploy"}}
 	body, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestRenewSkipsBeforeBindingChallengeListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Populate a synthetic, still-valid adopted record without invoking external CA.
-	rec := fastcert.CertificateRecord{ID: "notdue", Domains: []string{"notdue.example"}, CA: fastcert.CALetsEncrypt, ChallengeType: fastcert.ChallengeHTTP01, Enabled: true, AutoRenew: true, CurrentGeneration: 1, CurrentInfo: fastcert.CertInfo{DNSNames: []string{"notdue.example"}, Present: true, Valid: true, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour)}, Status: fastcert.StateAdopted}
+	rec := fastcert.CertificateRecord{ID: "notdue", ConfigVersion: "config", IssuanceVersion: "issuance", Domains: []string{"notdue.example"}, CA: fastcert.CALetsEncrypt, ChallengeType: fastcert.ChallengeHTTP01, Enabled: true, AutoRenew: true, CurrentGeneration: 1, CurrentInfo: fastcert.CertInfo{DNSNames: []string{"notdue.example"}, Present: true, Valid: true, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour)}, Status: fastcert.StateAdopted}
 	data, _ := json.Marshal(rec)
 	if err = store.Put(t.Context(), fastcert.CollCerts, rec.ID, data); err != nil {
 		t.Fatal(err)

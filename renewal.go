@@ -251,7 +251,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 				return err
 			}
 			var rec CertificateRecord
-			err = getJSON(ctx, tx, CollCerts, current.CertID, &rec)
+			err = readStoredCertificate(ctx, tx, current.CertID, &rec)
 			if errors.Is(err, ErrNotFound) || (err == nil && rec.LastRunID != current.OperationID) {
 				return nil
 			}

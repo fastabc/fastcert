@@ -140,10 +140,9 @@ func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts
 		return err
 	}
 	var rec CertificateRecord
-	if err := getJSON(ctx, tx, CollCerts, certID, &rec); err != nil {
+	if err := readStoredCertificate(ctx, tx, certID, &rec); err != nil {
 		return err
 	}
-	rec = versionedRecord(rec)
 	normalized, domains, ips, err := normalizeCertificateSpec(rec, run.settings.DefaultCA)
 	if err != nil {
 		return err
@@ -463,13 +462,12 @@ func (run *flight) loadOwned(ctx context.Context, tx Tx) (CertificateRecord, Ope
 	if err := tx.Fence(ctx, "cert:"+run.cert.ID); err != nil {
 		return rec, saved, err
 	}
-	if err := getJSON(ctx, tx, CollCerts, run.cert.ID, &rec); err != nil {
+	if err := readStoredCertificate(ctx, tx, run.cert.ID, &rec); err != nil {
 		return rec, saved, err
 	}
 	if err := getJSON(ctx, tx, CollOperations, run.op.OperationID, &saved); err != nil {
 		return rec, saved, err
 	}
-	rec = versionedRecord(rec)
 	normalized, _, _, normErr := normalizeCertificateSpec(rec, run.settings.DefaultCA)
 	if normErr != nil {
 		return rec, saved, ErrConflict
@@ -593,10 +591,9 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 			return nil
 		}
 		var latest CertificateRecord
-		if err := getJSON(persistCtx, tx, CollCerts, run.cert.ID, &latest); err != nil {
+		if err := readStoredCertificate(persistCtx, tx, run.cert.ID, &latest); err != nil {
 			return err
 		}
-		latest = versionedRecord(latest)
 		normalized, _, _, normErr := normalizeCertificateSpec(latest, run.settings.DefaultCA)
 		if normErr != nil {
 			return ErrConflict

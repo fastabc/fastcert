@@ -35,7 +35,7 @@ func TestRecoverProtectsLiveRunsAndCleansInterruptedDNS(t *testing.T) {
 		Order:      OrderCheckpoint{KeyPEM: []byte("unused")},
 		DNSRecords: []PendingDNSRecord{pending},
 	}
-	rec := CertificateRecord{ID: op.CertID, LastRunID: op.OperationID, Status: StatePending}
+	rec := CertificateRecord{ID: op.CertID, ConfigVersion: "config", IssuanceVersion: "issuance", LastRunID: op.OperationID, Status: StatePending}
 	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestRecoverInterruptedDeploymentReusesCandidate(t *testing.T) {
 func TestIssueAsyncRejectsUnconfirmedOrder(t *testing.T) {
 	ctx := t.Context()
 	m, _ := New()
-	rec := CertificateRecord{ID: "unknown", Domains: []string{"unknown.example.test"}, LastRunID: "old"}
+	rec := CertificateRecord{ID: "unknown", ConfigVersion: "config", IssuanceVersion: "issuance", CA: CASelfSigned, Enabled: true, Domains: []string{"unknown.example.test"}, LastRunID: "old"}
 	op := Operation{OperationID: "old", CertID: rec.ID, State: StateIssuing, Order: OrderCheckpoint{Ordering: true}}
 	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
@@ -172,5 +172,15 @@ func TestIssueAsyncRejectsUnconfirmedOrder(t *testing.T) {
 	}
 	if id, err := m.IssueAsync(ctx, rec.ID, IssueOptions{}); !errors.Is(err, ErrOrderUnconfirmed) || id != "" {
 		t.Fatalf("unconfirmed order returned id=%q err=%v", id, err)
+	}
+	if err := m.ResetRun(ctx, rec.ID, op.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	old, err := m.GetRun(ctx, op.OperationID)
+	if err != nil || old.State != StateSuperseded || !old.Order.Ordering || old.ErrorCode != "order_unconfirmed" {
+		t.Fatal("explicit reset erased uncertain-order evidence", err)
+	}
+	if next, err := m.Issue(ctx, rec.ID, IssueOptions{}); err != nil || next.State != StateAdopted {
+		t.Fatal("acknowledged previous ambiguity blocked subsequent issuance", err)
 	}
 }
