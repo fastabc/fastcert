@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -106,7 +107,7 @@ func main() {
 			},
 		})
 	}
-	srv := httptest.NewServer(http.StripPrefix("/api/v1/certs", webapi.NewHandler(webapi.Config{Manager: m, PublishTargets: targets, AuthHook: func(r *http.Request, action string) error {
+	cfg := webapi.Config{Manager: m, PublishTargets: targets, AuthHook: func(r *http.Request, action string) error {
 		if action == "certificates.runs" && r.Header.Get("X-FastCert-Fixture-List-Only") == "1" {
 			return fastcert.ErrForbidden
 		}
@@ -119,7 +120,24 @@ func main() {
 			return fastcert.ErrForbidden
 		}
 		return nil
-	}})))
+	}}
+	explicit := webapi.NewHandler(cfg)
+	cfg.AuthHook = nil
+	outer := webapi.NewHandler(cfg)
+	srv := httptest.NewServer(http.StripPrefix("/api/v1/certs", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-FastCert-Fixture-Outer-Auth") != "1" {
+			explicit.ServeHTTP(w, r)
+			return
+		}
+		// Test-only outer-router admission. Explicit full tester grant for
+		// runs/mutations; a list-only caller can only read certificate metadata.
+		if r.Header.Get("X-FastCert-Fixture-List-Only") == "1" &&
+			(r.Method != http.MethodGet || strings.Contains(r.URL.Path, "/runs")) {
+			http.Error(w, "fixture forbidden", http.StatusForbidden)
+			return
+		}
+		outer.ServeHTTP(w, r)
+	})))
 	defer srv.Close()
 	fmt.Println(srv.URL)
 	_, _ = io.Copy(io.Discard, os.Stdin)

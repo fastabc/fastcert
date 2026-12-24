@@ -20,9 +20,22 @@ func (a *api) listRuns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	views := make([]presentation.Run, 0, len(runs))
-	for _, r := range runs {
-		views = append(views, presentation.Operation(r))
+	// Only the independently authorized run route may reveal which operation
+	// is current when an outer router (rather than AuthHook) grants run access.
+	// Never infer that identity from timestamps or list ordering.
+	certID := r.PathValue("id")
+	rec, certErr := a.cfg.Manager.Get(r.Context(), certID)
+	type runView struct {
+		presentation.Run
+		IsCurrentOperation bool `json:"is_current_operation"`
+	}
+	views := make([]runView, 0, len(runs))
+	for _, op := range runs {
+		views = append(views, runView{
+			Run: presentation.Operation(op),
+			IsCurrentOperation: certErr == nil && rec.ID == certID && op.CertID == certID &&
+				rec.LastRunID != "" && rec.LastRunID == op.OperationID,
+		})
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, views)
 }
