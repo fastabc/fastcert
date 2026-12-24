@@ -125,8 +125,17 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 		in.CreatedAt = now
 		if exists {
 			if !sameOperationalSpec(previous, in) {
-				if err := requireInactive(ctx, tx, previous); err != nil {
+				latest, err := requireInactive(ctx, tx, previous)
+				if err != nil {
 					return err
+				}
+				// The candidate's certificate remains valid across deployment
+				// edits, but a receipt at a new destination cannot reconcile an
+				// uncertain external effect at the old destination. Require an
+				// explicit reset before editing that target; its historical
+				// reconciliation flag remains independent of the new operation.
+				if previous.Deploy != in.Deploy && latest.ReconcileRequired && latest.State != StateSuperseded {
+					return ErrCandidateNeedsReview
 				}
 			}
 			if sameIssuanceSpec(previous, in) {
@@ -158,23 +167,23 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 	return saved, nil
 }
 
-func requireInactive(ctx context.Context, tx Tx, rec CertificateRecord) error {
+func requireInactive(ctx context.Context, tx Tx, rec CertificateRecord) (Operation, error) {
 	if rec.LastRunID == "" {
-		return nil
+		return Operation{}, nil
 	}
 	var op Operation
 	if err := getJSON(ctx, tx, CollOperations, rec.LastRunID, &op); err != nil {
 		// A missing last operation cannot prove the certificate has no active
 		// writer (adopted status can coexist with a renewal). Fail closed.
 		if errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("%w: latest operation unavailable; reconcile ledger", ErrConflict)
+			return Operation{}, fmt.Errorf("%w: latest operation unavailable; reconcile ledger", ErrConflict)
 		}
-		return err
+		return Operation{}, err
 	}
 	if op.CertID != rec.ID || isActiveOperationState(op.State) {
-		return ErrConflict
+		return Operation{}, ErrConflict
 	}
-	return nil
+	return op, nil
 }
 
 // Get returns the metadata record for certID.
@@ -232,7 +241,7 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 		if expected != nil && (*expected == "" || rec.ConfigVersion != *expected) {
 			return ErrPreconditionFailed
 		}
-		if err := requireInactive(ctx, tx, rec); err != nil {
+		if _, err := requireInactive(ctx, tx, rec); err != nil {
 			return err
 		}
 		// A removed certificate cannot reuse historical candidate key material.

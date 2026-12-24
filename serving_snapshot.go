@@ -31,6 +31,9 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	defer m.refreshMu.Unlock()
 	next := make(map[string]servingRecord)
 	windows := make(map[string]servingWindow)
+	m.mu.RLock()
+	previousWindows := m.servingWindows
+	m.mu.RUnlock()
 	var nextValidityChange time.Time
 	now := m.now()
 	var digest string
@@ -73,6 +76,13 @@ func (m *Manager) Refresh(ctx context.Context) error {
 			}
 			if err != nil {
 				invalid = errors.Join(invalid, fmt.Errorf("fastcert: refresh certificate %q: adopted bundle unavailable or invalid", rec.ID))
+				// Keep the known validity interval of this exact adopted identity.
+				// Even after its slot expires, the shorter chain lifetime must
+				// continue to drive renewal while the bundle remains unreadable.
+				if old, ok := previousWindows[rec.ID]; ok && old.generation == rec.CurrentGeneration &&
+					strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) {
+					windows[rec.ID] = old
+				}
 				if old, ok := m.serving[rec.ID]; ok && old.generation == rec.CurrentGeneration &&
 					strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) && old.entry.Slot.Load() != nil {
 					next[rec.ID] = old

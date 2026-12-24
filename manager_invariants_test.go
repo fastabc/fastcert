@@ -276,6 +276,77 @@ func TestLegacyCandidateRequiresReviewAndReset(t *testing.T) {
 	}
 }
 
+// A receipt from a replacement deployment target cannot reconcile an earlier
+// uncertain external effect at another target. With an explicit reset the host
+// may abandon that operation, while its historical reconciliation flag remains.
+func TestDeploymentTargetChangeRequiresReconciliationReview(t *testing.T) {
+	for _, kind := range []string{"memory", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			var store Store = NewMemoryStore()
+			if kind == "file" {
+				var err error
+				store, err = NewFileStore(t.TempDir(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			oldTarget := DeployConfig{FullchainFile: "old/fullchain.pem", KeyFile: "old/privkey.pem"}
+			newTarget := DeployConfig{FullchainFile: "new/fullchain.pem", KeyFile: "new/privkey.pem"}
+			var targets []DeployConfig
+			m, err := New(WithStore(store), WithDeployHook(func(_ context.Context, req DeployRequest) (DeployReceipt, error) {
+				targets = append(targets, req.Deploy)
+				if len(targets) == 1 {
+					return DeployReceipt{}, errors.New("fixture: old target outcome uncertain")
+				}
+				return exactReceipt(req), nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, err := m.Configure(ctx, CertificateRecord{ID: "target", Domains: []string{"target.example.test"}, Enabled: true, CA: CASelfSigned, Deploy: oldTarget})
+			if err != nil {
+				t.Fatal(err)
+			}
+			op, err := m.Issue(ctx, rec.ID, IssueOptions{})
+			if err == nil || !op.ReconcileRequired || op.Candidate == nil {
+				t.Fatal("expected uncertain deployment with retained candidate", err)
+			}
+			rec, err = m.Get(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := rec
+			edited.Deploy = newTarget
+			if _, err = m.UpdateCertificate(ctx, edited, nil, rec.ConfigVersion); !errors.Is(err, ErrCandidateNeedsReview) {
+				t.Fatal("changed target before reconciling old deployment", err)
+			}
+			current, err := m.Get(ctx, rec.ID)
+			if err != nil || current.Deploy != oldTarget || current.ConfigVersion != rec.ConfigVersion {
+				t.Fatal("failed edit changed stored target or version", err)
+			}
+			if err = m.ResetRun(ctx, rec.ID, op.OperationID); err != nil {
+				t.Fatal(err)
+			}
+			history, err := m.GetRun(ctx, op.OperationID)
+			if err != nil || !history.ReconcileRequired || history.Candidate != nil || history.State != StateSuperseded {
+				t.Fatal("reset falsely reconciled old target or retained material", err)
+			}
+			if _, err = m.UpdateCertificate(ctx, edited, nil, rec.ConfigVersion); err != nil {
+				t.Fatal("explicit reset did not permit target change", err)
+			}
+			next, err := m.Issue(ctx, rec.ID, IssueOptions{})
+			if err != nil || next.State != StateAdopted || len(targets) != 2 || targets[0] != oldTarget || targets[1] != newTarget {
+				t.Fatal("new target was not correctly deployed after reset", err)
+			}
+			history, err = m.GetRun(ctx, op.OperationID)
+			if err != nil || !history.ReconcileRequired {
+				t.Fatal("new receipt discharged unrelated old target", err)
+			}
+		})
+	}
+}
+
 func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
 	m, _ := New()
 	ctx := t.Context()
@@ -525,9 +596,24 @@ func TestEmbeddedRenewalUsesPresentedChainWindow(t *testing.T) {
 	if err != nil || d.Due || !d.RenewAt.Before(inter.NotAfter) {
 		t.Fatal("renewal ignored shorter intermediate lifetime", d, err)
 	}
+	// A transiently unreadable bundle keeps the same verified serving slot and
+	// must retain its chain validity window for renewal, not Fall back to leaf dates.
+	if err = m.store.Delete(ctx, CollBundles, rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Refresh(ctx); err == nil || !has() {
+		t.Fatal("unreadable bundle should keep last-good but report refresh failure", err)
+	}
+	d, err = m.Renewal(ctx, rec, RenewalOptions{Automatic: true})
+	if err != nil || d.Due || !d.RenewAt.Before(inter.NotAfter) {
+		t.Fatal("last-good chain renewal window lost", d, err)
+	}
 	now = inter.NotAfter
 	if has() {
 		t.Fatal("expired issuer remained available")
+	}
+	if err = m.Refresh(ctx); err == nil {
+		t.Fatal("expired last-good with unreadable bundle should remain dirty")
 	}
 	d, err = m.Renewal(ctx, rec, RenewalOptions{Automatic: true})
 	if err != nil || !d.Due {
