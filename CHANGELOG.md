@@ -2,9 +2,9 @@
 
 [Release qualification](#release-qualification)
 
-## Unreleased — v0.2.0 candidate
+## v0.2.0 — 2026-12-24
 
-Changes since the root tag `v0.1.0`. Nested modules and the CLI have separate release gates.
+Changes since the root tag `v0.1.0`. This version identifies the root source tag; nested modules and the CLI have separate release gates.
 
 - **Embedded HTTPS** supports multiple origins, explicit host mappings, proxy and PEM configurations, and optional ACME and DNS builds. [HTTPS integration](https/README.md) covers each mode.
 - **PEM rotation** adds `tlsstore.OpenServingFileSource` with initial validation, a 10-minute default polling interval and host overrides. A failed rotation keeps the last verified chain until its validity window ends. The default for the existing `FileWatcher` also changes from 5 seconds to 10 minutes. Set `FileWatcherOptions.Interval` explicitly to keep a shorter interval.
@@ -12,6 +12,8 @@ Changes since the root tag `v0.1.0`. Nested modules and the CLI have separate re
 - **Management** adds conditional writes, durable run outcomes over SSE, DNS provider field descriptions and host-defined publication targets. Private-key publication requires separate authorization and step-up approval. CLI and HTTP share read-only projections.
 - **Configuration** — Review `enabled` and `auto_renew` before enabling background renewal. Update management clients to use the current version with `If-Match` for conditional edits and deletes, and identify the specific operation when resetting or cancelling a run. Configure named server targets in the host. A publish receipt confirms file placement only.
 - **Candidate follow-up** keeps a single recoverable owner of draft/candidate material, honors ACME polling hints within the available budget and retains ambiguous finalization evidence until reconciliation/reset, closes owned idle transports, and validates CA selectors and DNS timing before writing settings. Both PEM readers detect content changes even with unchanged file size and modification time; each watcher run owns its cancellation and completion. The periodic registrar only requires `RegisterPeriodic`; issuance stays in the Manager. Native certificate rows expose coarse activity independently of serving generation and gate detailed operation fields by the host’s run permission. Current records require explicit version tokens and deterministic HTTPS certificate IDs; malformed persisted records are rejected rather than automatically rewritten.
+- **Final review** preserves unresolved deployment responsibility across destination changes, retains verified chain renewal timing on bundle read errors, bounds and revalidates PEM publishing, rejects canceled HTTPS setup, protects run details with independent authorization, respects explicit CLI configuration provenance, validates preflight signing options, prevents expired SQL leadership and preserves exact MySQL identities in newly provisioned tables. ACME locator/terminal-state handling and directory cancellation are checked conservatively; DNS delay-only mode does not report success before the configured wait. Existing MySQL schemas are not automatically migrated.
+- **Documentation** reorganizes practical integration, automatic renewal, management and storage into the bilingual [Cookbook](docs/cookbook/README.md) with verified local examples.
 - **Packaging** raises the minimum Go version for the root and `dns/prop` modules to 1.25.5. The root uses FastKit v0.2.0. The CLI requires Go 1.27.5. New CLI archives use directory-prefixed CLI tags. See the [CLI guide](cmd/fastcert/README.md).
 
 ## v0.1.0 — 2026-12-23
