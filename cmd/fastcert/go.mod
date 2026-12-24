@@ -3,16 +3,16 @@ module github.com/fastabc/fastcert/cmd/fastcert
 go 1.27.5
 
 require (
-	github.com/fastabc/fastcert v0.0.0
-	github.com/fastabc/fastcert/dns/libdns v0.0.0
-	github.com/fastabc/fastcert/dns/libdns/azure v0.0.0
-	github.com/fastabc/fastcert/dns/libdns/googleclouddns v0.0.0
-	github.com/fastabc/fastcert/dns/libdns/linode v0.0.0
-	github.com/fastabc/fastcert/dns/libdns/netlify v0.0.0
-	github.com/fastabc/fastcert/dns/libdns/oraclecloud v0.0.0
-	github.com/fastabc/fastcert/dns/libdns/route53 v0.0.0
-	github.com/fastabc/fastcert/dns/prop v0.0.0
-	github.com/fastabc/fastcert/issuer/xacme v0.0.0
+	github.com/fastabc/fastcert v0.2.0
+	github.com/fastabc/fastcert/dns/libdns v0.2.0
+	github.com/fastabc/fastcert/dns/libdns/azure v0.2.0
+	github.com/fastabc/fastcert/dns/libdns/googleclouddns v0.2.0
+	github.com/fastabc/fastcert/dns/libdns/linode v0.2.0
+	github.com/fastabc/fastcert/dns/libdns/netlify v0.2.0
+	github.com/fastabc/fastcert/dns/libdns/oraclecloud v0.2.0
+	github.com/fastabc/fastcert/dns/libdns/route53 v0.2.0
+	github.com/fastabc/fastcert/dns/prop v0.2.0
+	github.com/fastabc/fastcert/issuer/xacme v0.2.0
 	github.com/fastabc/fastconf v1.9.0
 	github.com/fastabc/fastkit v0.2.0
 )
@@ -134,23 +134,3 @@ require (
 	gopkg.in/ini.v1 v1.68.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
-
-replace github.com/fastabc/fastcert => ../..
-
-replace github.com/fastabc/fastcert/dns/libdns => ../../dns/libdns
-
-replace github.com/fastabc/fastcert/dns/libdns/azure => ../../dns/libdns/azure
-
-replace github.com/fastabc/fastcert/dns/libdns/googleclouddns => ../../dns/libdns/googleclouddns
-
-replace github.com/fastabc/fastcert/dns/libdns/linode => ../../dns/libdns/linode
-
-replace github.com/fastabc/fastcert/dns/libdns/netlify => ../../dns/libdns/netlify
-
-replace github.com/fastabc/fastcert/dns/libdns/oraclecloud => ../../dns/libdns/oraclecloud
-
-replace github.com/fastabc/fastcert/dns/libdns/route53 => ../../dns/libdns/route53
-
-replace github.com/fastabc/fastcert/dns/prop => ../../dns/prop
-
-replace github.com/fastabc/fastcert/issuer/xacme => ../../issuer/xacme

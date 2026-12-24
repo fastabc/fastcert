@@ -3,7 +3,7 @@ module github.com/fastabc/fastcert/test/pebble
 go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.0.0
+	github.com/fastabc/fastcert v0.2.0
 	github.com/fastabc/fastcert/dns/libdns v0.0.0
 	github.com/fastabc/fastcert/dns/prop v0.0.0
 	github.com/fastabc/fastcert/issuer/xacme v0.0.0
