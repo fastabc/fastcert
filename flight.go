@@ -52,6 +52,10 @@ type flight struct {
 	ipStrs   []string
 	settings Settings
 	op       Operation
+
+	// A terminal state is authoritative only after the store has committed it.
+	terminalRecorded bool
+	failureIntent    *Operation
 }
 
 // Issue executes one crash-safe issuance, renewal, or candidate deploy retry.
@@ -203,7 +207,35 @@ func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts
 	return nil
 }
 
-func (run *flight) execute(ctx context.Context) error {
+func (run *flight) execute(ctx context.Context) (err error) {
+	defer func() {
+		if err == nil || run.terminalRecorded {
+			return
+		}
+		// Every admitted flight owns its cleanup, including checkpoint errors
+		// and cancellation between a valid deploy receipt and adoption.
+		// Do not wait for the remote-run recovery deadline to release it.
+		if run.failureIntent == nil {
+			state, code := StateIssueFailed, "interrupted"
+			switch {
+			case run.op.Order.Ordering && run.op.Order.Location == "":
+				state, code = StateUnknown, "order_unconfirmed"
+			case run.op.Candidate != nil:
+				state = StateDeployFailed
+			}
+			err = run.finishFailure(ctx, state, code, err)
+		} else {
+			// An earlier attempt could have failed to commit. Reconcile the
+			// exact intended outcome against the fenced ledger, without
+			// repeating any external order or deployment operation.
+			err = errors.Join(err, run.recordFailure(ctx, *run.failureIntent))
+		}
+		// A store may have committed adoption but returned an uncertain
+		// result. Only a reread of the durable record permits success.
+		if run.terminalRecorded && run.op.State == StateAdopted {
+			err = nil
+		}
+	}()
 	m := run.manager
 	if m.domainProof != nil {
 		if err := run.step(ctx, "domain_proof", ""); err != nil {
@@ -240,7 +272,7 @@ func (run *flight) execute(ctx context.Context) error {
 		} else {
 			bundle, err = run.issueACME(ctx)
 			if err != nil {
-				if run.op.State == StateUnknown {
+				if errors.Is(err, ErrOrderUnconfirmed) {
 					return err
 				}
 				return run.failIssue(ctx, run.failureCode(err), err)
@@ -318,6 +350,7 @@ func (run *flight) execute(ctx context.Context) error {
 	}
 
 	run.op = adopted
+	run.terminalRecorded = true
 	_ = m.Refresh(ctx)
 	run.publish("adopted", "Certificate adopted")
 	_ = m.emitAudit(ctx, AuditEvent{
@@ -363,49 +396,92 @@ func (run *flight) markOrderUnconfirmed(ctx context.Context, err error) error {
 func (run *flight) finishFailure(ctx context.Context, state, code string, err error) error {
 	now := run.manager.now()
 	detail := FailureDetail(err)
-	run.op.State = state
-	run.op.ErrorCode = code
-	run.op.ErrorDetail = detail
+	proposed := run.op
+	proposed.State = state
+	proposed.ErrorCode = code
+	proposed.ErrorDetail = detail
 	if state == StateIssueFailed {
-		run.op.Order.KeyPEM = nil
+		proposed.Order.KeyPEM = nil
 	}
-	run.op.FinishedAt = now
-	run.op.UpdatedAt = now
-
-	persistCtx := context.WithoutCancel(ctx)
-	persistErr := run.manager.store.WithTx(persistCtx, func(tx Tx) error {
-		if ferr := tx.Fence(persistCtx, "cert:"+run.cert.ID); ferr != nil {
-			return ferr
-		}
-		if perr := putJSON(persistCtx, tx, CollOperations, run.op.OperationID, run.op); perr != nil {
-			return perr
-		}
-		var latest CertificateRecord
-		if gerr := getJSON(persistCtx, tx, CollCerts, run.cert.ID, &latest); gerr != nil {
-			return gerr
-		}
-		if latest.LastRunID != run.op.OperationID {
-			return nil
-		}
-		if latest.CurrentGeneration == 0 || state == StateUnknown {
-			latest.Status = state
-		}
-		if detail != "" {
-			latest.LastError = detail
-		} else {
-			latest.LastError = code
-		}
-		latest.UpdatedAt = now
-		return putJSON(persistCtx, tx, CollCerts, run.cert.ID, latest)
-	})
-	if persistErr != nil {
+	proposed.FinishedAt = now
+	proposed.UpdatedAt = now
+	run.failureIntent = &proposed
+	if persistErr := run.recordFailure(ctx, proposed); persistErr != nil {
 		return errors.Join(err, fmt.Errorf("record terminal operation: %w", persistErr))
 	}
-	run.publish(state, run.op.ErrorDetail)
 	if err != nil {
 		return err
 	}
 	return errors.New(code)
+}
+
+// recordFailure serializes terminal reconciliation with the same fence as
+// admission. It may run after the execution context is canceled, but cannot
+// overwrite a newer generation, resurrect a deleted record, or invent a
+// successful result when the store did not commit.
+func (run *flight) recordFailure(ctx context.Context, proposed Operation) error {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	var result Operation
+	err := run.manager.store.WithTx(persistCtx, func(tx Tx) error {
+		if err := tx.Fence(persistCtx, "cert:"+run.cert.ID); err != nil {
+			return err
+		}
+		var saved Operation
+		if err := getJSON(persistCtx, tx, CollOperations, run.op.OperationID, &saved); err != nil {
+			return err
+		}
+		if saved.CertID != proposed.CertID || saved.Dispatch != proposed.Dispatch ||
+			saved.Generation != proposed.Generation {
+			return ErrConflict
+		}
+		if !isActiveOperationState(saved.State) {
+			// Adoption or another terminal transition may have committed
+			// even when its caller lost the transaction result.
+			result = saved
+			return nil
+		}
+		var latest CertificateRecord
+		if err := getJSON(persistCtx, tx, CollCerts, run.cert.ID, &latest); err != nil {
+			return err
+		}
+		if latest.LastRunID != proposed.OperationID {
+			return ErrConflict
+		}
+		if proposed.Candidate == nil && saved.Candidate != nil {
+			proposed.Candidate = saved.Candidate
+			if proposed.State == StateIssueFailed {
+				proposed.State = StateDeployFailed
+			}
+		}
+		if latest.CurrentGeneration == 0 || proposed.State == StateUnknown {
+			latest.Status = proposed.State
+		}
+		if proposed.ErrorDetail != "" {
+			latest.LastError = proposed.ErrorDetail
+		} else {
+			latest.LastError = proposed.ErrorCode
+		}
+		latest.UpdatedAt = proposed.UpdatedAt
+		if err := putJSON(persistCtx, tx, CollOperations, proposed.OperationID, proposed); err != nil {
+			return err
+		}
+		if err := putJSON(persistCtx, tx, CollCerts, run.cert.ID, latest); err != nil {
+			return err
+		}
+		result = proposed
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	run.op = result
+	run.terminalRecorded = true
+	if result.State == StateAdopted {
+		_ = run.manager.Refresh(persistCtx)
+	}
+	run.publish(result.State, result.ErrorDetail)
+	return nil
 }
 
 func (run *flight) failureCode(err error) string {

@@ -208,3 +208,53 @@ func TestEABMutationHasIndependentAuthority(t *testing.T) {
 		t.Fatal("unauthorized credential persisted", err)
 	}
 }
+
+func TestCancellationAfterDeployReceiptEndsSSEWithDurableFailure(t *testing.T) {
+	var m *fastcert.Manager
+	var err error
+	m, err = fastcert.New(fastcert.WithDeployHook(func(_ context.Context, req fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
+		if !m.Broker().Cancel(req.CertID, req.OperationID) {
+			return fastcert.DeployReceipt{}, fmt.Errorf("expected active flight")
+		}
+		// A successful receipt is not adoption: cancellation can interrupt the
+		// final ledger transaction. Preserve the candidate for another attempt.
+		return fastcert.DeployReceipt{OperationID: req.OperationID, Generation: req.Generation, SHA256Fingerprint: req.Bundle.Info.SHA256Fingerprint}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := m.Shutdown(context.WithoutCancel(t.Context())); err != nil {
+			t.Error(err)
+		}
+	}()
+	_, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: "leaf", Domains: []string{"fixture.example"}, CA: fastcert.CASelfSigned})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := webapi.NewHandler(webapi.Config{Manager: m})
+	r := httptest.NewRequest("POST", "/certificates/leaf/issue", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusAccepted {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var accepted struct {
+		ID string `json:"operation_id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	r = httptest.NewRequestWithContext(ctx, "GET", "/certificates/leaf/runs/"+accepted.ID+"/events", nil)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "event: deploy_failed") || strings.Contains(w.Body.String(), "event: adopted") {
+		t.Fatal("stream did not report durable deploy failure", w.Body.String())
+	}
+	op, err := m.GetRun(t.Context(), accepted.ID)
+	if err != nil || op.State != fastcert.StateDeployFailed || op.Candidate == nil {
+		t.Fatal("no persisted failed candidate", err)
+	}
+}
