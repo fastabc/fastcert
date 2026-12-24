@@ -77,7 +77,7 @@ Each `.json` file stores a `fileEnvelope`:
 
 Implemented in [`store/sql/schema.go`](../../store/sql/schema.go), [`store/sql/store.go`](../../store/sql/store.go), and [`store/sql/lease.go`](../../store/sql/lease.go).
 
-- Built purely on standard-library `database/sql`, supporting `DialectSQLite` (default), `DialectPostgres`, and `DialectMySQL`.
+- Built purely on standard-library `database/sql`, supporting `DialectSQLite` (default), `DialectPostgres`, and `DialectMySQL`. New MySQL ledger and lease tables use byte-exact `VARBINARY` keys rather than a case-insensitive text collation. `Migrate` creates missing tables, not a conversion of existing column types; verify any existing schema separately before using it.
 - **Ledger table** (default `fastcert_ledger`, configurable via `WithTableName`):
   - Columns: `collection`, `id`, `ciphertext`, `updated_at_ms`, `revision`; primary key `(collection, id)`.
   - With a `Sealer`, values are AEAD-sealed with default AAD `<table>/<len(collection)>:<collection>/<id>` (overridable via `WithAADFunc`). Without a `Sealer`, values fall back to standard Base64 encoding (non-sensitive tests only).

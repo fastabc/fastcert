@@ -37,9 +37,11 @@ func Migrate(ctx context.Context, db *sql.DB, tableName string, dialect Dialect)
 	var stmt string
 	switch dialect {
 	case DialectMySQL:
+		// Keys are bytes: the store binds them exactly in AAD and
+		// transaction fences. A server collation must not merge identities.
 		stmt = fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
-			collection VARCHAR(64) NOT NULL,
-			id VARCHAR(255) NOT NULL,
+			collection VARBINARY(64) NOT NULL,
+			id VARBINARY(255) NOT NULL,
 			ciphertext MEDIUMTEXT NOT NULL,
 			updated_at_ms BIGINT NOT NULL,
 			revision BIGINT NOT NULL,
@@ -77,8 +79,8 @@ func MigrateLeases(ctx context.Context, db *sql.DB, tableName string, dialect Di
 	switch dialect {
 	case DialectMySQL:
 		stmt = fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
-			name VARCHAR(128) NOT NULL PRIMARY KEY,
-			owner VARCHAR(128) NOT NULL,
+			name VARBINARY(128) NOT NULL PRIMARY KEY,
+			owner VARBINARY(128) NOT NULL,
 			expires_at_ms BIGINT NOT NULL
 		)`, tableName)
 	case DialectPostgres:

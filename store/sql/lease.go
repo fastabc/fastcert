@@ -82,6 +82,11 @@ func (l *Leaser) ph(index int) string {
 // owner must use Renew while a lease is active. Each acquisition uses a unique
 // opaque database token; Owner remains the configured replica identity.
 func (l *Leaser) Acquire(ctx context.Context, name string, ttl time.Duration) (fastcert.Lease, bool, error) {
+	// MySQL INSERT IGNORE also ignores truncation warnings. Reject names
+	// that cannot fit the byte-exact primary key before attempting insert.
+	if l.dialect == DialectMySQL && len(name) > 128 {
+		return nil, false, fastcert.ErrValidation
+	}
 	if ttl <= 0 {
 		ttl = 30 * time.Second
 	}
@@ -90,7 +95,7 @@ func (l *Leaser) Acquire(ctx context.Context, name string, ttl time.Duration) (f
 		return nil, false, err
 	}
 	now := time.Now().UTC()
-	exp := now.Add(ttl)
+	exp := now.Add(ttl).Truncate(time.Millisecond)
 	nowMS := now.UnixMilli()
 	expMS := exp.UnixMilli()
 
@@ -111,7 +116,7 @@ func (l *Leaser) Acquire(ctx context.Context, name string, ttl time.Duration) (f
 	if n, e := res.RowsAffected(); e != nil {
 		return nil, false, e
 	} else if n == 1 {
-		return &sqlLease{leaser: l, name: name, owner: l.owner, token: token, exp: exp}, true, nil
+		return l.acquiredLease(name, token, exp)
 	}
 
 	upd := fmt.Sprintf("UPDATE %s SET owner = %s, expires_at_ms = %s WHERE name = %s AND expires_at_ms <= %s",
@@ -123,9 +128,19 @@ func (l *Leaser) Acquire(ctx context.Context, name string, ttl time.Duration) (f
 	if n, e := res.RowsAffected(); e != nil {
 		return nil, false, e
 	} else if n == 1 {
-		return &sqlLease{leaser: l, name: name, owner: l.owner, token: token, exp: exp}, true, nil
+		return l.acquiredLease(name, token, exp)
 	}
 	return nil, false, nil
+}
+
+// A database/connection-pool wait may consume the entire requested window.
+// Never return such a token as active leadership. Its already expired row
+// needs no deletion; the next acquisition can replace it as usual.
+func (l *Leaser) acquiredLease(name, token string, exp time.Time) (fastcert.Lease, bool, error) {
+	if !time.Now().Before(exp) {
+		return nil, false, fastcert.ErrConflict
+	}
+	return &sqlLease{leaser: l, name: name, owner: l.owner, token: token, exp: exp}, true, nil
 }
 
 type sqlLease struct {
@@ -147,7 +162,11 @@ func (l *sqlLease) Renew(ctx context.Context, ttl time.Duration) error {
 		return fastcert.ErrValidation
 	}
 	now := time.Now().UTC()
-	exp := now.Add(ttl)
+	previous := l.exp
+	if !now.Before(previous) {
+		return fastcert.ErrConflict
+	}
+	exp := now.Add(ttl).Truncate(time.Millisecond)
 	q := fmt.Sprintf("UPDATE %s SET expires_at_ms = %s WHERE name = %s AND owner = %s AND expires_at_ms > %s",
 		l.leaser.table, l.leaser.ph(1), l.leaser.ph(2), l.leaser.ph(3), l.leaser.ph(4))
 	res, err := l.leaser.db.ExecContext(ctx, q, exp.UnixMilli(), l.name, l.token, now.UnixMilli())
@@ -172,13 +191,35 @@ func (l *sqlLease) Renew(ctx context.Context, ttl time.Duration) error {
 	} else if n != 1 {
 		return fastcert.ErrConflict
 	}
+	// The persisted comparison used a pre-query timestamp. If the old
+	// window elapsed during the write, continuous ownership is uncertain.
+	// Relinquish only this exact token; a replacement is never deleted.
+	completed := time.Now()
+	if !completed.Before(previous) {
+		l.exp = time.Time{}
+		if err := l.release(ctx); err != nil {
+			return errors.Join(fastcert.ErrConflict, err)
+		}
+		return fastcert.ErrConflict
+	}
 	l.exp = exp
+	if !completed.Before(exp) {
+		return fastcert.ErrConflict
+	}
 	return nil
 }
 
 func (l *sqlLease) Release(ctx context.Context) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if err := l.release(ctx); err != nil {
+		return err
+	}
+	l.exp = time.Time{}
+	return nil
+}
+
+func (l *sqlLease) release(ctx context.Context) error {
 	q := fmt.Sprintf("DELETE FROM %s WHERE name = %s AND owner = %s",
 		l.leaser.table, l.leaser.ph(1), l.leaser.ph(2))
 	_, err := l.leaser.db.ExecContext(ctx, q, l.name, l.token)

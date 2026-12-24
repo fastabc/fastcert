@@ -77,7 +77,7 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
 
 实现见 [`store/sql/schema.go`](../../store/sql/schema.go)、[`store/sql/store.go`](../../store/sql/store.go) 与 [`store/sql/lease.go`](../../store/sql/lease.go)。
 
-- 基于纯标准库 `database/sql`，支持 `DialectSQLite`（默认）、`DialectPostgres` 与 `DialectMySQL`。
+- 基于纯标准库 `database/sql`，支持 `DialectSQLite`（默认）、`DialectPostgres` 与 `DialectMySQL`。 新建 MySQL 账本和租约表使用字节级精确匹配的 `VARBINARY` 键，而非大小写不敏感的文本排序规则。`Migrate` 仅创建缺失的表，不转换已有字段类型；使用现有表之前需单独核验其 schema。
 - **主账本表**（默认表名 `fastcert_ledger`，可用 `WithTableName` 自定义）：
   - 字段：`collection`、`id`、`ciphertext`、`updated_at_ms`、`revision`，联合主键 `(collection, id)`。
   - 配置 `Sealer` 时使用 AEAD 加密存入 `ciphertext`，默认 AAD 为 `<table>/<len(collection)>:<collection>/<id>`（可通过 `WithAADFunc` 覆盖）；未配置 `Sealer` 时仅作标准 Base64 编码（仅限非敏感测试）。

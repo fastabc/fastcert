@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +147,114 @@ func TestLeaseAcquisitionIdentity(t *testing.T) {
 	}
 	if _, ok, err = l.Acquire(ctx, "renew", time.Minute); err != nil || !ok {
 		t.Fatal("current release did not free lease", err)
+	}
+}
+
+// Hold the only connection until the caller's requested lease window has
+// elapsed. A successful SQL write does not grant useful leadership if that
+// window has already expired when the database returns.
+func TestLeaseDoesNotReportExpiredLeadership(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "lease.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	l, err := sqlstore.NewLeaser(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err = l.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const ttl = 25 * time.Millisecond
+	blocked := func(wait time.Duration, f func()) {
+		t.Helper()
+		conn, e := db.Conn(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer conn.Close()
+		waits := db.Stats().WaitCount
+		done := make(chan struct{})
+		go func() { defer close(done); f() }()
+		for db.Stats().WaitCount == waits {
+			if e := ctx.Err(); e != nil {
+				t.Fatal(e)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(wait)
+		if e := conn.Close(); e != nil {
+			t.Fatal(e)
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	var got fastcert.Lease
+	var ok bool
+	blocked(4*ttl, func() { got, ok, err = l.Acquire(ctx, "renew", ttl) })
+	if got != nil || ok || !errors.Is(err, fastcert.ErrConflict) {
+		t.Fatalf("expired acquisition must not grant leadership: ok=%t err=%v", ok, err)
+	}
+	got, ok, err = l.Acquire(ctx, "renew", time.Minute)
+	if err != nil || !ok {
+		t.Fatal("expired token did not permit a fresh acquisition", err)
+	}
+	if _, ok, err = l.Acquire(ctx, "renew", time.Minute); err != nil || ok {
+		t.Fatal("fresh token did not remain exclusive")
+	}
+	blocked(4*ttl, func() { err = got.Renew(ctx, ttl) })
+	if !errors.Is(err, fastcert.ErrConflict) {
+		t.Fatalf("expired renewal reported success: %v", err)
+	}
+	if _, ok, err = l.Acquire(ctx, "renew", time.Minute); err != nil || !ok {
+		t.Fatal("fresh acquisition after expired renewal failed", err)
+	}
+
+	// A long new window is insufficient evidence of continuous ownership:
+	// if the previous deadline elapsed while Renew was blocked, relinquish
+	// the exact old token, rather than resurrecting an uncertain lease.
+	const oldTTL = 400 * time.Millisecond
+	got, ok, err = l.Acquire(ctx, "long-renew", oldTTL)
+	if err != nil || !ok {
+		t.Fatal("could not establish previous lease", err)
+	}
+	blocked(2*oldTTL, func() { err = got.Renew(ctx, time.Minute) })
+	if !errors.Is(err, fastcert.ErrConflict) {
+		t.Fatalf("renewal after previous deadline reported success: %v", err)
+	}
+	fresh, ok, err := l.Acquire(ctx, "long-renew", time.Minute)
+	if err != nil || !ok {
+		t.Fatal("uncertain old lease was not relinquished", err)
+	}
+	if err = got.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = fresh.Renew(ctx, time.Minute); err != nil {
+		t.Fatal("stale release removed current holder", err)
+	}
+}
+
+func TestMySQLLeaseNameLimitBeforeSQL(t *testing.T) {
+	// No database needs to be initialized: validation must happen before
+	// any INSERT IGNORE (including with a multi-byte name).
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	l, err := sqlstore.NewLeaser(db, sqlstore.WithLeaseDialect(sqlstore.DialectMySQL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, ok, err := l.Acquire(t.Context(), strings.Repeat("界", 43), time.Minute)
+	if lease != nil || ok || !errors.Is(err, fastcert.ErrValidation) {
+		t.Fatalf("overlong name was not rejected before SQL: ok=%t err=%v", ok, err)
 	}
 }

@@ -89,6 +89,23 @@ func TestSQLServerMatrix(t *testing.T) {
 			}
 
 			checkBatchOnExistingRow(t, s, "existing", "original", 7)
+			// Ledger identity and AEAD AAD are byte-exact regardless of the
+			// database's default collation.
+			for _, id := range []string{"fixture", "Fixture", "fixture "} {
+				if e := s.Put(ctx, "rows", id, []byte(id)); e != nil {
+					t.Fatal("fixture write failed", e)
+				}
+			}
+			for _, id := range []string{"fixture", "Fixture", "fixture "} {
+				row, e := s.Get(ctx, "rows", id)
+				if e != nil || string(row.Data) != id {
+					t.Fatal("different identities collided", e)
+				}
+			}
+			batch, e := s.GetMany(ctx, "rows", []string{"fixture", "Fixture", "fixture "})
+			if e != nil || len(batch) != 3 {
+				t.Fatal("batch identity mismatch", e)
+			}
 			leaseTable := base + "_leases"
 			l, err := sqlstore.NewLeaser(db, sqlstore.WithLeaseOwner("node-a"), sqlstore.WithLeaseDialect(d.dialect), sqlstore.WithLeaseTable(leaseTable))
 			if err != nil {
@@ -96,6 +113,12 @@ func TestSQLServerMatrix(t *testing.T) {
 			}
 			if err = l.Migrate(ctx); err != nil {
 				t.Fatal(err)
+			}
+			for _, name := range []string{"coord", "Coord", "coord "} {
+				lease, ok, e := l.Acquire(ctx, name, time.Minute)
+				if e != nil || !ok || lease == nil {
+					t.Fatal("distinct coordination identity unavailable", e)
+				}
 			}
 			// Pre-v0.2 stores the replica owner directly in the same table.
 			if _, err = db.ExecContext(ctx, "INSERT INTO "+leaseTable+" (name,owner,expires_at_ms) VALUES ('renew','legacy-node',4102444800000)"); err != nil {
