@@ -44,7 +44,7 @@ jobs:
         run: make test-root
 
       - name: All submodules (including CLI full & lite)
-        run: make test-submodules
+        run: make test-submodules test-https-consumer
 
       - name: Pebble E2E suite (core + CLI)
         run: make test-pebble

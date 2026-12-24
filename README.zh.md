@@ -21,6 +21,8 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 - **可嵌入 HTTP API（`webapi`）**：纯 `net/http` 提供证书 CRUD、签发/取消/发布触发、预检、Step-Up/审计门禁私钥导出及 SSE 运行日志流。
 - **脱敏诊断与 SSRF 防护**：自动剥离诊断详情中的凭据、令牌、PEM 块与查询参数，出站 CA/准入请求统一走 SSRF 安全传输层。
 
+单个域名或 IP 可用 `tlsstore.NewServingFileSource` 加载已有证书，无需签发器或 CA 账号。用 `CertPath`、`KeyPath` 指向同目录的两个绝对路径常规文件；原子轮换时将 `RootDir` 指向稳定目录，用其内部的相对软链 `current -> versions/<id>` 发布。发布目录仅由可信运维维护；Unix 私钥权限用 0600（可信服务组可用 0640），其他平台配置等效 ACL。初始证书必须通过系统根或指定根池的链、服务端用途与 SAN 校验。调用 `Start(ctx)` 开启热加载，挂接 `GetCertificate` 和 `Ready`，退出时调用 `Stop()`。新版本异常会保留最后可用证书；其验证链中的任一证书过期后，新完整握手将被拒绝。若恢复会话也须执行相同门禁，宿主应禁用 Session Ticket 或配置单独的会话恢复校验。
+
 ## 模块布局
 
 ### 根模块（`github.com/fastabc/fastcert`，`go 1.25.0`，零第三方依赖）
@@ -28,7 +30,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 | 包路径 | 职责 |
 | --- | --- |
 | `fastcert` | 核心 `Manager`、事务状态机、`Issuer`/`Session`/`Store`/`Sealer`/`Leaser`/`DNSProvider` SPI、`MemoryStore`、`FileStore`、`SecretBoxSealer`、HTTP-01 与 TLS-ALPN-01 |
-| `tlsstore` | 无锁 SNI `Store`、原子 `Slot`、`FileWatcher`、`TicketKeySource`、`InstallACMEHandshake` |
+| `tlsstore` | 无锁 SNI `Store`、原子 `Slot`、`FileWatcher`、严格校验的 `ServingFileSource`、`TicketKeySource`、`InstallACMEHandshake` |
 | `ondemand` | Fail-closed On-Demand TLS `Controller` 与 SSRF 安全 `AskClient` |
 | `publisher` | `VersionedPublisher` 与 `FlatPublisher` 原子落盘发布器 |
 | `store/sql` | 零驱动加密 `database/sql` 账本、表结构迁移与 SQL `Leaser` |
@@ -38,6 +40,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 
 | 子模块 | 用途 |
 | --- | --- |
+| [`https`](https/README.zh.md) | 可选显式 Origin 白名单 HTTPS 运行时：受信任反代、证书文件校验热加载、可选内嵌 ACME 签发续签 |
 | `issuer/xacme` | 默认 ACME 签发器，基于 `golang.org/x/crypto/acme`（多 SAN、IP SAN、Profiles、EAB） |
 | `issuer/lego` | 兼容 ACME 签发器，基于 `github.com/go-acme/lego/v5/acme/api` |
 | `dns/prop` | 引擎无关 DNS-01 传播探测（`miekg/dns`，支持权威/递归/仅延迟模式） |
@@ -53,7 +56,11 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 | `store/sql/integration` | `store/sql` 的真实 SQLite 集成测试 |
 | `test/pebble` | 嵌入式 Pebble v2 + 内存权威 DNS 端到端一致性测试套件 |
 
+普通 HTTPS 服务建议使用[HTTPS 运行时指南](https/README.zh.md)，避免应用自行拼接 TLS、证书轮换、ACME 与关闭流程；根模块不依赖该可选模块。
+
 ## 构建标签
+
+- `https`：默认反代/文件；`-tags fastcert_acme` 加入签发及续签。DNS-01 按需加入 `dns_cloudflare` 和/或 `dns_tencentcloud`。
 
 - `dns/libdns`：通过 `-tags dns_<name>` 按需启用 26 家轻量厂商中的任意一家（如 `dns_cloudflare`、`dns_alidns`、`dns_huaweicloud`、`dns_volcengine`、`dns_porkbun`、`dns_rfc2136`），使用 `-tags all_dns` 启用全部 26 家，或导入 `dns/libdns/all` 无标签直接注册全部 26 家（`go 1.25.5`）。
 - `cmd/fastcert`：默认内置全部 32 家 `libdns` 厂商（26 轻量 + 6 云子模块）；传入 `-tags fastcert_lite` 可构建仅含 26 家轻量厂商的极简二进制。
@@ -70,6 +77,7 @@ go get github.com/fastabc/fastcert
 按需引入可选子模块：
 
 ```sh
+go get github.com/fastabc/fastcert/https
 go get github.com/fastabc/fastcert/issuer/xacme
 go get github.com/fastabc/fastcert/dns/prop
 go get github.com/fastabc/fastcert/dns/libdns

@@ -1,0 +1,5 @@
+{
+  "listen": "127.0.0.1:8089",
+  "public_origins": ["https://console.example.com", "https://ops.example.com"],
+  "tls": {"mode": "proxy"}
+}

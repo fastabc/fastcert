@@ -21,6 +21,8 @@ The management HTTP API returns **202** and a durable `operation_id` from `POST 
 - **Embeddable HTTP API (`webapi`)**: pure `net/http` CRUD, lifecycle triggers, preflight checks, step-up/audited private-key export, and SSE run log streaming.
 - **Sanitized diagnostics & SSRF protection**: redacts credentials, tokens, PEM blocks, and query strings from diagnostic details and routes outbound CA/ask requests through SSRF-safe transports.
 
+Use `tlsstore.NewServingFileSource` to consume an existing certificate for one DNS name or IP; no issuer or private CA account is required. Point `CertPath` and `KeyPath` at absolute, regular files in the same directory. For atomic rotations, set `RootDir` to a stable directory and use relative `current -> versions/<id>` links inside it. Keep the publisher tree operator-owned; use Unix key mode 0600 (0640 for a trusted group), or restrictive native ACLs. The initial pair must pass chain, serverAuth and SAN verification with system roots or a supplied trust pool. Call `Start(ctx)` to reload, use `GetCertificate` and `Ready`, and call `Stop()` at shutdown. A rejected replacement leaves the last valid chain in memory; new full handshakes fail when any member of its verified path expires. Hosts requiring the same check on resumed handshakes must disable session tickets or enforce their own resumption policy.
+
 ## Module Layout
 
 ### Root Module (`github.com/fastabc/fastcert`, `go 1.25.0`, zero third-party deps)
@@ -28,7 +30,7 @@ The management HTTP API returns **202** and a durable `operation_id` from `POST 
 | Package | Responsibility |
 | --- | --- |
 | `fastcert` | Core `Manager`, transactional state machine, `Issuer`/`Session`/`Store`/`Sealer`/`Leaser`/`DNSProvider` SPIs, `MemoryStore`, `FileStore`, `SecretBoxSealer`, HTTP-01 & TLS-ALPN-01 |
-| `tlsstore` | Lock-free SNI `Store`, atomic `Slot`, `FileWatcher`, `TicketKeySource`, `InstallACMEHandshake` |
+| `tlsstore` | Lock-free SNI `Store`, atomic `Slot`, `FileWatcher`, strict `ServingFileSource`, `TicketKeySource`, `InstallACMEHandshake` |
 | `ondemand` | Fail-closed On-Demand TLS `Controller` and SSRF-safe `AskClient` |
 | `publisher` | `VersionedPublisher` and `FlatPublisher` with atomic writes and no shell execution |
 | `store/sql` | Driver-agnostic encrypted `database/sql` store, migrations, and SQL `Leaser` |
@@ -38,6 +40,7 @@ The management HTTP API returns **202** and a durable `operation_id` from `POST 
 
 | Submodule | Purpose |
 | --- | --- |
+| [`https`](https/README.md) | Optional explicit-origin-allowlist HTTPS runtime: trusted proxy, files with verified atomic reload, or opt-in ACME issuance/renewal |
 | `issuer/xacme` | Default ACME issuer backed by `golang.org/x/crypto/acme` (multi-SAN, IP SAN, Profiles, EAB) |
 | `issuer/lego` | Compatibility ACME issuer backed by `github.com/go-acme/lego/v5/acme/api` |
 | `dns/prop` | Engine-agnostic DNS-01 propagation checker (`miekg/dns`, authoritative/recursive/delay modes) |
@@ -53,7 +56,11 @@ The management HTTP API returns **202** and a durable `operation_id` from `POST 
 | `store/sql/integration` | Real SQLite integration tests for `store/sql` |
 | `test/pebble` | Embedded Pebble v2 + in-memory authoritative DNS end-to-end conformance suite |
 
+For ordinary HTTPS services, use the [HTTPS runtime guide](https/README.md) instead of assembling transport, file polling, ACME and shutdown individually. The root module remains independent of this optional module.
+
 ## Build Tags
+
+- `https`: proxy/files by default; `-tags fastcert_acme` adds native issuance and renewal. Add `dns_cloudflare` and/or `dns_tencentcloud` explicitly for the supported DNS-01 drivers.
 
 - `dns/libdns`: enable any of the 26 lightweight providers selectively with `-tags dns_<name>` (e.g. `dns_cloudflare`, `dns_alidns`, `dns_huaweicloud`, `dns_volcengine`, `dns_porkbun`, `dns_rfc2136`), all 26 with `-tags all_dns`, or import `dns/libdns/all` to register all 26 unconditionally (`go 1.25.5`).
 - `cmd/fastcert`: bundles all 32 `libdns` providers (26 lightweight + 6 cloud submodules) by default; pass `-tags fastcert_lite` to build the 26-provider lightweight binary without heavy cloud SDKs.
@@ -70,6 +77,7 @@ go get github.com/fastabc/fastcert
 Add optional submodules only where needed:
 
 ```sh
+go get github.com/fastabc/fastcert/https
 go get github.com/fastabc/fastcert/issuer/xacme
 go get github.com/fastabc/fastcert/dns/prop
 go get github.com/fastabc/fastcert/dns/libdns

@@ -68,7 +68,7 @@ jobs:
         run: make test-root
 
       - name: Test all submodules (including CLI full & lite)
-        run: make test-submodules
+        run: make test-submodules test-https-consumer
 
       - name: Run Pebble end-to-end conformance suite
         run: make test-pebble

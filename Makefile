@@ -1,4 +1,4 @@
-.PHONY: check-zero-deps vet-all test-root test-submodules test-pebble test-all build-cli dist dist-verify bench tidy
+.PHONY: check-zero-deps vet-all test-root test-submodules test-pebble test-all build-cli dist dist-verify bench tidy test-https check-https-deps test-https-consumer https-release-check https-release-consumer-check
 
 GOPROXY ?= direct
 GOPRIVATE ?= github.com/fastabc/*
@@ -21,7 +21,7 @@ test-root: check-zero-deps
 	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go vet ./...
 	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 ./...
 
-test-submodules:
+test-submodules: test-https
 	@for mod in $(SUBMODULES); do \
 		echo "=== test $$mod ==="; \
 		(cd $$mod && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go vet ./... && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 ./...) || exit 1; \
@@ -52,6 +52,28 @@ test-submodules:
 		echo "=== test cmd/fastcert -tags fastcert_lite ==="; \
 		(cd cmd/fastcert && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go test -race -count=1 -tags fastcert_lite ./...) || exit 1; \
 	fi
+
+# The root must never import the optional HTTPS runtime. Validate its public
+# consumer independently, including all supported feature-tag combinations.
+check-https-deps:
+	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) ./scripts/check-https-deps.sh
+
+test-https: check-https-deps
+	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C https vet ./...
+	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C https test -race -count=1 ./...
+	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C https vet -tags fastcert_acme,dns_cloudflare,dns_tencentcloud ./...
+	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C https test -race -count=1 -tags fastcert_acme ./...
+	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go -C https test -race -count=1 -tags fastcert_acme,dns_cloudflare,dns_tencentcloud ./...
+
+test-https-consumer:
+	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) ./scripts/verify-https-consumer.sh local
+
+# Source-tag gates intentionally separate from checkout-backed CLI packaging.
+https-release-check:
+	./scripts/check-https-release.sh
+
+https-release-consumer-check:
+	GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) ./scripts/verify-https-consumer.sh "$(HTTPS_RELEASE)"
 
 build-cli:
 	cd cmd/fastcert && GOWORK=off GOPRIVATE=$(GOPRIVATE) GOPROXY=$(GOPROXY) go build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o ../../bin/fastcert .
