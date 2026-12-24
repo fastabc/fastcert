@@ -2,7 +2,6 @@ package tlsstore
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -47,9 +46,9 @@ func (w servingWindow) valid(now time.Time) bool {
 }
 
 type servingSnapshot struct {
-	pair              *tls.Certificate
-	windows           map[string]servingWindow
-	certHash, keyHash [sha256.Size]byte
+	pair    *tls.Certificate
+	windows map[string]servingWindow
+	digest  pairDigest
 }
 
 func (s *servingSnapshot) valid(now time.Time) bool {
@@ -298,10 +297,10 @@ func (s *ServingFileSource) reload() error {
 		return err
 	}
 	defer clear(key)
-	c, k := sha256.Sum256(cert), sha256.Sum256(key)
+	digest := digestPair(cert, key)
 	now := s.now()
 	old := s.snapshot.Load()
-	if old.valid(now) && old.certHash == c && old.keyHash == k {
+	if old.valid(now) && old.digest == digest {
 		return nil
 	}
 	pair, err := ParseKeyPairStrict(cert, key)
@@ -316,7 +315,7 @@ func (s *ServingFileSource) reload() error {
 		}
 		windows[name] = servingWindow{begin, end}
 	}
-	s.snapshot.Store(&servingSnapshot{pair: &pair, windows: windows, certHash: c, keyHash: k})
+	s.snapshot.Store(&servingSnapshot{pair: &pair, windows: windows, digest: digest})
 	return nil
 }
 

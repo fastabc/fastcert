@@ -2,8 +2,8 @@ package tlsstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -11,11 +11,13 @@ import (
 	"github.com/fastabc/fastkit/fsx"
 )
 
-type fileFingerprint struct {
-	certSize int64
-	certMod  int64
-	keySize  int64
-	keyMod   int64
+type pairDigest struct {
+	cert, key [sha256.Size]byte
+}
+
+// Hash only bounded, freshly read contents (never file sizes or mtimes).
+func digestPair(cert, key []byte) pairDigest {
+	return pairDigest{sha256.Sum256(cert), sha256.Sum256(key)}
 }
 
 // FileWatcherOptions configures periodic PEM file hot-reloading into a Slot.
@@ -25,6 +27,8 @@ type FileWatcherOptions struct {
 	Interval time.Duration // zero uses DefaultServingFileReloadInterval
 	Roots    *fsx.Roots
 	SlotOpts SlotOptions
+	// Callbacks run synchronously on the polling goroutine. They must not
+	// block shutdown or call Stop or TakeManagedSlot on the same watcher.
 	OnReload func(cert *tls.Certificate)
 	OnError  func(err error)
 }
@@ -35,10 +39,14 @@ type FileWatcher struct {
 	slot *Slot
 
 	mu     sync.Mutex
-	fp     fileFingerprint
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	run    *watchRun
 	taken  bool
+	digest pairDigest // belongs to the single polling generation
+}
+
+type watchRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // NewFileWatcher eagerly loads and validates the initial certificate pair.
@@ -46,18 +54,23 @@ func NewFileWatcher(opts FileWatcherOptions) (*FileWatcher, error) {
 	if opts.Interval <= 0 {
 		opts.Interval = DefaultServingFileReloadInterval
 	}
-	cert, fp, err := loadPair(opts.CertPath, opts.KeyPath, opts.Roots)
+	certPEM, key, err := readWatchedPair(opts)
 	if err != nil {
 		return nil, err
 	}
-	slot, err := NewSlot(cert, opts.SlotOpts)
+	defer clear(key)
+	cert, err := ParseKeyPairStrict(certPEM, key)
+	if err != nil {
+		return nil, err
+	}
+	slot, err := NewSlot(&cert, opts.SlotOpts)
 	if err != nil {
 		return nil, err
 	}
 	return &FileWatcher{
-		opts: opts,
-		slot: slot,
-		fp:   fp,
+		opts:   opts,
+		slot:   slot,
+		digest: digestPair(certPEM, key),
 	}, nil
 }
 
@@ -66,18 +79,26 @@ func (w *FileWatcher) Slot() *Slot {
 	return w.slot
 }
 
-// Start begins periodic background polling until ctx is canceled or Stop/TakeManagedSlot is called.
+// Start begins periodic polling. A Start while the current generation is
+// running or stopping is ignored. After its exit a new Start is allowed,
+// unless TakeManagedSlot has permanently transferred ownership.
 func (w *FileWatcher) Start(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.taken || w.cancel != nil {
+	if w.taken || w.run != nil || ctx.Err() != nil {
 		return
 	}
 	loopCtx, cancel := context.WithCancel(ctx)
-	w.cancel = cancel
-	w.wg.Add(1)
+	run := &watchRun{cancel: cancel, done: make(chan struct{})}
+	w.run = run
 	go func() {
-		defer w.wg.Done()
+		defer func() {
+			cancel()
+			w.mu.Lock()
+			w.run = nil
+			close(run.done)
+			w.mu.Unlock()
+		}()
 		t := time.NewTicker(w.opts.Interval)
 		defer t.Stop()
 		for {
@@ -85,135 +106,89 @@ func (w *FileWatcher) Start(ctx context.Context) {
 			case <-loopCtx.Done():
 				return
 			case <-t.C:
+				if loopCtx.Err() != nil {
+					return
+				}
 				w.reloadIfChanged()
 			}
 		}
 	}()
 }
 
-// Stop terminates background polling and waits for exit.
-func (w *FileWatcher) Stop() {
-	w.mu.Lock()
-	cancel := w.cancel
-	w.cancel = nil
-	w.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	w.wg.Wait()
-}
+// Stop waits for this polling generation (including callbacks), not any future
+// generation. The last successfully installed certificate stays in the slot.
+func (w *FileWatcher) Stop() { w.stop(false) }
 
 // TakeManagedSlot permanently halts local file polling and hands ownership of the
 // Slot to an external distributor (allowing SwapVerified + rollback without races).
 func (w *FileWatcher) TakeManagedSlot() *Slot {
-	w.mu.Lock()
-	w.taken = true
-	cancel := w.cancel
-	w.cancel = nil
-	w.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	w.wg.Wait()
+	w.stop(true)
 	return w.slot
 }
 
+func (w *FileWatcher) stop(take bool) {
+	w.mu.Lock()
+	if take {
+		w.taken = true
+	}
+	run := w.run
+	w.mu.Unlock()
+	if run != nil {
+		run.cancel()
+		<-run.done
+	}
+}
+
 func (w *FileWatcher) reloadIfChanged() {
-	w.mu.Lock()
-	if w.taken {
-		w.mu.Unlock()
-		return
+	if err := w.reload(); err != nil && w.opts.OnError != nil {
+		w.opts.OnError(err)
 	}
-	prev := w.fp
-	w.mu.Unlock()
+}
 
-	fp, err := statPair(w.opts.CertPath, w.opts.KeyPath, w.opts.Roots)
+func (w *FileWatcher) reload() error {
+	certPEM, key, err := readWatchedPair(w.opts)
 	if err != nil {
-		if w.opts.OnError != nil {
-			w.opts.OnError(err)
-		}
-		return
+		return err
 	}
-	if fp == prev {
-		return
+	defer clear(key)
+	digest := digestPair(certPEM, key)
+	if digest == w.digest {
+		return nil
 	}
-	cert, fp2, err := loadPair(w.opts.CertPath, w.opts.KeyPath, w.opts.Roots)
+	cert, err := ParseKeyPairStrict(certPEM, key)
 	if err != nil {
-		if w.opts.OnError != nil {
-			w.opts.OnError(err)
-		}
-		return
+		return err
 	}
-	if _, err := w.slot.SwapVerified(cert); err != nil {
-		if w.opts.OnError != nil {
-			w.opts.OnError(err)
-		}
-		return
+	if _, err := w.slot.SwapVerified(&cert); err != nil {
+		return err
 	}
-	w.mu.Lock()
-	w.fp = fp2
-	w.mu.Unlock()
+	w.digest = digest
 	if w.opts.OnReload != nil {
-		w.opts.OnReload(cert)
+		w.opts.OnReload(&cert)
 	}
+	return nil
 }
 
-func statPair(certPath, keyPath string, roots *fsx.Roots) (fileFingerprint, error) {
-	if roots != nil {
-		var err error
-		if certPath, err = roots.Check(certPath); err != nil {
-			return fileFingerprint{}, err
+// The manual watcher supports separate directories and optional operator-supplied
+// roots. The strict ServingFileSource has a different, single-generation path
+// and permission contract; share only the content comparison.
+func readWatchedPair(o FileWatcherOptions) ([]byte, []byte, error) {
+	read := func(path string, limit int64) ([]byte, error) {
+		if o.Roots != nil {
+			var err error
+			if path, err = o.Roots.Check(path); err != nil {
+				return nil, err
+			}
 		}
-		if keyPath, err = roots.Check(keyPath); err != nil {
-			return fileFingerprint{}, err
-		}
+		return fsx.ReadFileWithin(filepath.Dir(path), filepath.Base(path), limit)
 	}
-	ci, err := os.Stat(certPath)
+	cert, err := read(o.CertPath, MaxCertificatePEMBytes)
 	if err != nil {
-		return fileFingerprint{}, err
+		return nil, nil, err
 	}
-	ki, err := os.Stat(keyPath)
+	key, err := read(o.KeyPath, MaxPrivateKeyPEMBytes)
 	if err != nil {
-		return fileFingerprint{}, err
+		return nil, nil, err
 	}
-	return fileFingerprint{
-		certSize: ci.Size(),
-		certMod:  ci.ModTime().UnixNano(),
-		keySize:  ki.Size(),
-		keyMod:   ki.ModTime().UnixNano(),
-	}, nil
-}
-
-func loadPair(certPath, keyPath string, roots *fsx.Roots) (*tls.Certificate, fileFingerprint, error) {
-	if roots != nil {
-		var err error
-		if certPath, err = roots.Check(certPath); err != nil {
-			return nil, fileFingerprint{}, err
-		}
-		if keyPath, err = roots.Check(keyPath); err != nil {
-			return nil, fileFingerprint{}, err
-		}
-	}
-	fp, err := statPair(certPath, keyPath, nil)
-	if err != nil {
-		return nil, fileFingerprint{}, err
-	}
-	certPEM, err := fsx.ReadFileWithin(filepath.Dir(certPath), filepath.Base(certPath), MaxCertificatePEMBytes)
-	if err != nil {
-		return nil, fileFingerprint{}, err
-	}
-	keyPEM, err := fsx.ReadFileWithin(filepath.Dir(keyPath), filepath.Base(keyPath), MaxPrivateKeyPEMBytes)
-	if err != nil {
-		return nil, fileFingerprint{}, err
-	}
-	defer clear(keyPEM)
-	pair, err := ParseKeyPairStrict(certPEM, keyPEM)
-	if err != nil {
-		return nil, fileFingerprint{}, err
-	}
-	parsed, err := ensureLeaf(&pair)
-	if err != nil {
-		return nil, fileFingerprint{}, err
-	}
-	return parsed, fp, nil
+	return cert, key, nil
 }

@@ -178,6 +178,25 @@ func TestServingFileSourceReloadAndExpiry(t *testing.T) {
 	if serial, e := handshakeServing(t, s, "control.test", f.trust); e != nil || serial != 12 {
 		t.Fatalf("last good: %v %v", serial, e)
 	}
+	if runtime.GOOS != "windows" {
+		// A digest hit must not bypass a newly unsafe permission mode.
+		writeServingPair(t, dir, c2, k2)
+		if err := os.Chmod(opts.KeyPath, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.reload(); err == nil {
+			t.Fatal("unchanged unsafe key accepted")
+		}
+		if n, err := handshakeServing(t, s, "control.test", f.trust); err != nil || n != 12 {
+			t.Fatalf("lost last good after permission rejection: %d %v", n, err)
+		}
+		if err := os.Chmod(opts.KeyPath, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.reload(); err != nil {
+			t.Fatalf("permissions restored: %v", err)
+		}
+	}
 	s.now = func() time.Time { return f.inter.NotAfter }
 	if s.Ready() {
 		t.Fatal("remained ready after intermediate expiry")
