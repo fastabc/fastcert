@@ -60,7 +60,7 @@ func (m *Manager) renewalDecision(rec CertificateRecord, prev Operation, opts Re
 	if opts.Automatic && !rec.AutoRenew {
 		return RenewalDecision{Reason: "automatic renewal disabled"}, nil
 	}
-	if prev.State == StateUnknown || rec.Status == StateUnknown || prev.Order.Ordering && prev.Order.Location == "" {
+	if prev.hasUnresolvedOrder() || rec.Status == StateUnknown {
 		return RenewalDecision{Reason: "unconfirmed order requires reset"}, nil
 	}
 	if isActiveOperationState(prev.State) && now.Before(prev.Deadline) {
@@ -186,8 +186,7 @@ func interruptOperation(op Operation, now time.Time) Operation {
 		}
 		op.ErrorCode = "interrupted"
 		op.ErrorDetail = "operation was interrupted before completion"
-		op.Order.KeyPEM = nil
-		op.Order.CSRDERR = nil
+		op.Order.releaseMaterial()
 	}
 	op.FinishedAt = now
 	op.UpdatedAt = now

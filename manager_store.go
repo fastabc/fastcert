@@ -246,15 +246,16 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 			if err := unmarshalJSON(row.Data, &op); err != nil {
 				return err
 			}
-			if op.CertID != certID || op.Candidate == nil {
+			if op.CertID != certID {
 				continue
 			}
 			if isActiveOperationState(op.State) {
 				return ErrConflict
 			}
-			op.Candidate = nil
-			op.CandidateSpec = ""
-			op.CandidateReleasedBy = "delete"
+			if op.Candidate == nil && len(op.Order.KeyPEM) == 0 && len(op.Order.CSRDERR) == 0 {
+				continue
+			}
+			op.releaseMaterial("delete")
 			if err := putJSON(ctx, tx, CollOperations, op.OperationID, op); err != nil {
 				return err
 			}
@@ -309,10 +310,7 @@ func (m *Manager) resetRun(ctx context.Context, certID, operationID string, cond
 		}
 		now := m.now()
 		op.State = StateSuperseded
-		op.Order = OrderCheckpoint{}
-		op.Candidate = nil
-		op.CandidateSpec = ""
-		op.CandidateReleasedBy = "reset"
+		op.releaseMaterial("reset")
 		op.UpdatedAt = now
 		if op.FinishedAt.IsZero() {
 			op.FinishedAt = now

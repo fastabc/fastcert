@@ -51,8 +51,7 @@ func (m *Manager) GetRun(ctx context.Context, runID string) (Operation, error) {
 
 func sanitizeOperationForRead(op Operation) Operation {
 	// Never expose raw private keys via operation history APIs.
-	op.Order.KeyPEM = nil
-	op.Order.CSRDERR = nil
+	op.Order.releaseMaterial()
 	op.DNSRecords = slices.Clone(op.DNSRecords)
 	for i := range op.DNSRecords {
 		op.DNSRecords[i].Value = ""
@@ -132,7 +131,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 }
 
 func isProtectedOperation(op Operation) bool {
-	if isActiveOperationState(op.State) || op.State == StatePending || op.Candidate != nil || op.State == StateUnknown || op.ReconcileRequired || op.Order.Ordering && op.Order.Location == "" {
+	if isActiveOperationState(op.State) || op.State == StatePending || op.Candidate != nil || op.hasUnresolvedOrder() || op.ReconcileRequired {
 		return true
 	}
 	for _, r := range op.DNSRecords {

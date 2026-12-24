@@ -263,6 +263,13 @@ type OrderCheckpoint struct {
 	Profile        string   `json:"profile,omitempty"`
 }
 
+// releaseMaterial relinquishes the transient order draft but preserves the
+// protocol evidence used for diagnosis and uncertainty handling.
+func (o *OrderCheckpoint) releaseMaterial() {
+	o.KeyPEM = nil
+	o.CSRDERR = nil
+}
+
 // PendingDNSRecord tracks a presented DNS-01 TXT record for crash recovery cleanup.
 type PendingDNSRecord struct {
 	Provider           string            `json:"provider"`
@@ -313,6 +320,20 @@ type Operation struct {
 	StartedAt           time.Time          `json:"started_at,omitempty"`
 	UpdatedAt           time.Time          `json:"updated_at,omitempty"`
 	FinishedAt          time.Time          `json:"finished_at,omitempty"`
+}
+
+// releaseMaterial relinquishes private issuance material, not the historical
+// result, order evidence, DNS cleanup or external reconciliation responsibility.
+func (op *Operation) releaseMaterial(releasedBy string) {
+	op.Order.releaseMaterial()
+	op.Candidate = nil
+	op.CandidateSpec = ""
+	op.CandidateReleasedBy = releasedBy
+}
+
+func (op Operation) hasUnresolvedOrder() bool {
+	return op.State == StateUnknown ||
+		(op.State != StateSuperseded && op.Order.Ordering && op.Order.Location == "")
 }
 
 // AccountInput carries ACME account identity parameters passed to Issuer.Open.

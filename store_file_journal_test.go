@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 var errFixture = errors.New("fixture write interruption")
@@ -204,5 +205,106 @@ func TestStoreTransactionalReadAndAbort(t *testing.T) {
 		if _, e = s.Get(ctx, "rows", "new"); !errors.Is(e, ErrNotFound) {
 			t.Fatal("cancelled transaction committed")
 		}
+	}
+}
+
+// Fail the actual retry acceptance transaction, not a simulation of its rows:
+// the retiring run, the successor and the certificate pointer move together.
+func TestFileStoreCandidateTransferCrash(t *testing.T) {
+	const rootVar = "FASTCERT_FIXTURE_CANDIDATE_ROOT"
+	ctx := t.Context()
+	open := func(dir string) (*FileStore, *Manager) {
+		t.Helper()
+		s, e := NewFileStore(dir, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		m, e := New(WithStore(s), WithDeployHook(func(_ context.Context, r DeployRequest) (DeployReceipt, error) { return exactReceipt(r), nil }))
+		if e != nil {
+			t.Fatal(e)
+		}
+		return s, m
+	}
+	if dir := os.Getenv(rootVar); dir != "" {
+		s, m := open(dir)
+		s.journalStep = func(step string) error {
+			if step == os.Getenv("FASTCERT_FIXTURE_POINT") {
+				os.Exit(91)
+			}
+			return nil
+		}
+		_, e := m.Issue(ctx, "owner", IssueOptions{})
+		t.Fatalf("handoff fault not reached: %v", e)
+	}
+	for _, point := range []string{"prepared", "committed", "record", "applied"} {
+		t.Run(point, func(t *testing.T) {
+			dir := t.TempDir()
+			s, m := open(dir)
+			m.deployHook = func(context.Context, DeployRequest) (DeployReceipt, error) { return DeployReceipt{}, errFixture }
+			configureTestCert(t, m, "owner", true)
+			failed, e := m.Issue(ctx, "owner", IssueOptions{})
+			if e == nil || failed.State != StateDeployFailed || failed.Candidate == nil {
+				t.Fatal("failed deployment missing")
+			}
+			fp := failed.Candidate.Info.SHA256Fingerprint
+			cmd := exec.Command(os.Args[0], "-test.run=^TestFileStoreCandidateTransferCrash$")
+			cmd.Env = append(os.Environ(), rootVar+"="+dir, "FASTCERT_FIXTURE_POINT="+point)
+			var ee *exec.ExitError
+			if !errors.As(cmd.Run(), &ee) || ee.ExitCode() != 91 {
+				t.Fatal("child did not stop at durable handoff boundary")
+			}
+			s, m = open(dir)
+			rec, e := m.Get(ctx, "owner")
+			if e != nil {
+				t.Fatal(e)
+			}
+			rows, e := s.List(ctx, CollOperations)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var owner Operation
+			for _, r := range rows {
+				var op Operation
+				if e = unmarshalJSON(r.Data, &op); e != nil {
+					t.Fatal(e)
+				}
+				if len(op.Order.KeyPEM) > 0 || len(op.Order.CSRDERR) > 0 {
+					t.Fatal("order unexpectedly owns candidate material")
+				}
+				if op.Candidate != nil {
+					if owner.OperationID != "" {
+						t.Fatal("candidate duplicated after handoff")
+					}
+					owner = op
+				} else if op.OperationID != failed.OperationID || op.State != StateDeployFailed || op.CandidateReleasedBy != rec.LastRunID || op.ReconcileRequired {
+					t.Fatal("invalid retired predecessor")
+				}
+			}
+			if owner.OperationID != rec.LastRunID || owner.Candidate == nil || len(owner.Candidate.KeyPEM) == 0 || owner.Candidate.Info.SHA256Fingerprint != fp || !owner.ReconcileRequired {
+				t.Fatal("candidate ownership, fingerprint or reconciliation responsibility lost")
+			}
+			if point == "prepared" {
+				if len(rows) != 1 || rec.LastRunID != failed.OperationID || owner.State != StateDeployFailed {
+					t.Fatal("undecided transfer became visible")
+				}
+			} else {
+				if len(rows) != 2 || rec.LastRunID == failed.OperationID || owner.State != StateAccepted {
+					t.Fatal("decided transfer not replayed")
+				}
+				// A committed admission belonged to the dead process until its fence expires.
+				m.nowFn = func() time.Time { return owner.Deadline.Add(time.Second) }
+				if e = m.Recover(ctx); e != nil {
+					t.Fatal(e)
+				}
+			}
+			next, e := m.Issue(ctx, "owner", IssueOptions{})
+			if e != nil || next.State != StateAdopted || next.Generation != failed.Generation {
+				t.Fatalf("could not adopt original generation after crash: %v", e)
+			}
+			bundle, e := m.GetBundle(ctx, "owner", true)
+			if e != nil || bundle.Info.SHA256Fingerprint != fp || len(bundle.KeyPEM) == 0 {
+				t.Fatal("wrong bundle made current after recovery", e)
+			}
+		})
 	}
 }

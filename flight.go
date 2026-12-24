@@ -173,7 +173,7 @@ func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts
 		if isActiveOperationState(prev.State) && now.Before(prev.Deadline) {
 			return ErrConflict
 		}
-		if prev.State == StateUnknown || rec.Status == StateUnknown || prev.Order.Ordering && prev.Order.Location == "" {
+		if prev.hasUnresolvedOrder() || rec.Status == StateUnknown {
 			run.op = prev
 			return ErrOrderUnconfirmed // explicit ResetRun, not Force, acknowledges unknown outcome
 		}
@@ -240,6 +240,9 @@ func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts
 		}
 	}
 	if prev.Candidate != nil {
+		if prev.ReconcileRequired && run.manager.deployHook == nil {
+			return ErrCandidateNeedsReview // no destination can confirm the external deployment
+		}
 		if prev.State != StateDeployFailed || prev.CandidateSpec == "" || prev.CandidateSpec != op.CandidateSpec ||
 			prev.Candidate.Generation != op.Generation {
 			return ErrCandidateNeedsReview
@@ -252,9 +255,7 @@ func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts
 		op.ReconcileRequired = prev.ReconcileRequired
 		// Transfer, not duplicate, recovery material. The original failed
 		// outcome is unchanged; the new operation owns the surviving candidate.
-		prev.Candidate = nil
-		prev.CandidateSpec = ""
-		prev.CandidateReleasedBy = runID
+		prev.releaseMaterial(runID)
 		prev.ReconcileRequired = false
 		if err := putJSON(ctx, tx, CollOperations, prev.OperationID, prev); err != nil {
 			return err
@@ -349,7 +350,10 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		if err := run.validateCandidate(&bundle, m.now()); err != nil {
 			return run.failIssue(ctx, "candidate_invalid", err)
 		}
+		// The fenced checkpoint persists the validated candidate and relinquishes
+		// the order draft together. Never zero shared key bytes in place.
 		run.op.Candidate = &bundle
+		run.op.Order.releaseMaterial()
 		run.op.State = StateCandidate
 		if err := run.step(ctx, "candidate", ""); err != nil {
 			return err
@@ -395,8 +399,7 @@ func (run *flight) execute(ctx context.Context) (err error) {
 	adopted.UpdatedAt = now
 	adopted.Candidate = nil
 	adopted.ReconcileRequired = false
-	adopted.Order.KeyPEM = nil
-	adopted.Order.CSRDERR = nil
+	adopted.Order.releaseMaterial()
 
 	if err := m.store.WithTx(ctx, func(tx Tx) error {
 		latest, saved, err := run.loadOwned(ctx, tx)
@@ -543,8 +546,8 @@ func (run *flight) finishFailure(ctx context.Context, state, code string, err er
 	proposed.State = state
 	proposed.ErrorCode = code
 	proposed.ErrorDetail = detail
-	if state == StateIssueFailed {
-		proposed.Order.KeyPEM = nil
+	if state == StateIssueFailed || proposed.Candidate != nil {
+		proposed.Order.releaseMaterial()
 	}
 	proposed.FinishedAt = now
 	proposed.UpdatedAt = now
@@ -607,6 +610,9 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 		}
 		if proposed.Candidate == nil && saved.Candidate != nil {
 			proposed.Candidate = saved.Candidate
+		}
+		if proposed.Candidate != nil {
+			proposed.Order.releaseMaterial()
 			if proposed.State == StateIssueFailed {
 				proposed.State = StateDeployFailed
 			}

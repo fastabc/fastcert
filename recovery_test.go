@@ -139,6 +139,12 @@ func TestRecoverInterruptedDeploymentReusesCandidate(t *testing.T) {
 	if err != nil || prev.State != StateDeployFailed || prev.ErrorCode != "interrupted" {
 		t.Fatalf("lost interrupted deployment: state=%q err=%v", prev.State, err)
 	}
+	// No receipt can reconcile the previous external effect while its hook
+	// is unavailable. Refuse before transferring the candidate to a new run.
+	if _, err := m.Issue(ctx, rec.ID, IssueOptions{}); !errors.Is(err, ErrCandidateNeedsReview) {
+		t.Fatal("missing deployment hook treated as confirmation", err)
+	}
+	m.deployHook = func(_ context.Context, r DeployRequest) (DeployReceipt, error) { return exactReceipt(r), nil }
 	// No issuer is configured, so adoption can only succeed by reusing the candidate.
 	retry, err := m.Issue(ctx, rec.ID, IssueOptions{})
 	if err != nil || retry.State != StateAdopted {
