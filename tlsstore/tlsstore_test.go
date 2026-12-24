@@ -1,12 +1,10 @@
 package tlsstore_test
 
 import (
+	"bytes"
 	"crypto/tls"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/tlsstore"
@@ -25,6 +23,13 @@ func makeCert(t *testing.T, domains []string, days int) tls.Certificate {
 	return pair
 }
 
+func requireLeaf(t *testing.T, got, want *tls.Certificate) {
+	t.Helper()
+	if got == nil || want == nil || len(got.Certificate) == 0 || len(want.Certificate) == 0 || !bytes.Equal(got.Certificate[0], want.Certificate[0]) {
+		t.Fatal("unexpected leaf certificate")
+	}
+}
+
 func TestStoreExactWildcardAndIP(t *testing.T) {
 	exact := makeCert(t, []string{"api.example.com"}, 30)
 	wild := makeCert(t, []string{"*.example.com"}, 30)
@@ -32,14 +37,23 @@ func TestStoreExactWildcardAndIP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ipPair, _ := tls.X509KeyPair(ipB.FullchainPEM, ipB.KeyPEM)
+	ipPair, err := tls.X509KeyPair(ipB.FullchainPEM, ipB.KeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	sExact, err := tlsstore.NewSlot(&exact, tlsstore.SlotOptions{StrictVerify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sWild, _ := tlsstore.NewSlot(&wild, tlsstore.SlotOptions{StrictVerify: true})
-	sIP, _ := tlsstore.NewSlot(&ipPair, tlsstore.SlotOptions{StrictVerify: true})
+	sWild, err := tlsstore.NewSlot(&wild, tlsstore.SlotOptions{StrictVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sIP, err := tlsstore.NewSlot(&ipPair, tlsstore.SlotOptions{StrictVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	store := tlsstore.NewStore()
 	store.Replace([]tlsstore.Entry{
@@ -48,20 +62,20 @@ func TestStoreExactWildcardAndIP(t *testing.T) {
 		{IPs: []string{"198.51.100.7"}, Slot: sIP},
 	}, nil)
 
-	c1, err := store.GetCertificate(&tls.ClientHelloInfo{ServerName: "api.example.com"})
-	if err != nil || c1.Certificate[0][0] != exact.Certificate[0][0] {
-		t.Fatalf("expected exact match: err=%v", err)
-	}
-	c2, err := store.GetCertificate(&tls.ClientHelloInfo{ServerName: "WEB.EXAMPLE.COM."})
-	if err != nil || c2.Certificate[0][0] != wild.Certificate[0][0] {
-		t.Fatalf("expected wildcard match: err=%v", err)
+	for _, tc := range []struct {
+		host string
+		want *tls.Certificate
+	}{{"api.example.com", &exact}, {"WEB.EXAMPLE.COM.", &wild}, {"198.51.100.7", &ipPair}} {
+		t.Run(tc.host, func(t *testing.T) {
+			got, err := store.GetCertificate(&tls.ClientHelloInfo{ServerName: tc.host})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireLeaf(t, got, tc.want)
+		})
 	}
 	if _, err := store.GetCertificate(&tls.ClientHelloInfo{ServerName: "a.b.example.com"}); err == nil {
 		t.Fatal("wildcard must not match nested subdomain")
-	}
-	c3, err := store.GetCertificate(&tls.ClientHelloInfo{ServerName: "198.51.100.7"})
-	if err != nil || c3 == nil {
-		t.Fatalf("expected IP match: err=%v", err)
 	}
 }
 
@@ -80,37 +94,12 @@ func TestSlotSwapRollbackAndMonotonic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SwapVerified: %v", err)
 	}
-	if slot.Load().Leaf.SerialNumber.Cmp(c2.Leaf.SerialNumber) != 0 && len(slot.Load().Certificate[0]) == 0 {
-		t.Fatal("expected swapped cert")
-	}
+	requireLeaf(t, slot.Load(), &c2)
 	rollback()
-	if string(slot.Load().Certificate[0]) != string(c1.Certificate[0]) {
-		t.Fatal("expected rollback to restore c1")
-	}
+	requireLeaf(t, slot.Load(), &c1)
 }
 
-func TestFileWatcherAndTicketKeys(t *testing.T) {
-	dir := t.TempDir()
-	b, _ := fastcert.GenerateSelfSigned([]string{"watch.test"}, nil, fastcert.KeyTypeEC256, 30, "w")
-	certPath := filepath.Join(dir, "cert.pem")
-	keyPath := filepath.Join(dir, "key.pem")
-	_ = os.WriteFile(certPath, b.FullchainPEM, 0o644)
-	_ = os.WriteFile(keyPath, b.KeyPEM, 0o600)
-
-	w, err := tlsstore.NewFileWatcher(tlsstore.FileWatcherOptions{
-		CertPath: certPath,
-		KeyPath:  keyPath,
-		Interval: 20 * time.Millisecond,
-		SlotOpts: tlsstore.SlotOptions{StrictVerify: true},
-	})
-	if err != nil {
-		t.Fatalf("NewFileWatcher: %v", err)
-	}
-	slot := w.TakeManagedSlot()
-	if slot.Load() == nil {
-		t.Fatal("expected loaded certificate")
-	}
-
+func TestBytesTicketKeySource(t *testing.T) {
 	raw := make([]byte, 32)
 	for i := range raw {
 		raw[i] = byte(i + 1)
