@@ -109,14 +109,18 @@ jobs:
         run: make dist VERSION="$VERSION"
 
       - name: Verify release checksums and host binary
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           make dist-verify
           tmp_check="$(mktemp -d)"
-          tar -xzf dist/fastcert_*_linux_amd64.tar.gz -C "$tmp_check"
-          "$tmp_check"/fastcert_*_linux_amd64/fastcert version
-          "$tmp_check"/fastcert_*_linux_amd64/fastcert dns list > "$tmp_check/providers"
+          trap 'rm -rf "$tmp_check"' EXIT
+          semver="${VERSION#cmd/fastcert/}"
+          archive="fastcert_${semver#v}_linux_amd64"
+          tar -xzf "dist/${archive}.tar.gz" -C "$tmp_check"
+          "$tmp_check/$archive/fastcert" version
+          "$tmp_check/$archive/fastcert" dns list > "$tmp_check/providers"
           head -n 5 "$tmp_check/providers"
-          rm -rf "$tmp_check"
 
       - name: Stage validated release bundle
         id: bundle
