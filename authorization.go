@@ -1,0 +1,297 @@
+package fastcert
+
+import (
+	"context"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+)
+
+func (run *flight) fulfillAuthorizations(ctx context.Context, sess Session, order Order, stack NetworkStack) error {
+	type pendingAuth struct {
+		auth Authorization
+		ch   Challenge
+	}
+	var pending []pendingAuth
+	for _, authURL := range order.Authorizations {
+		auth, err := sess.GetAuthorization(ctx, authURL)
+		if err != nil {
+			return err
+		}
+		if auth.Status == "valid" {
+			continue
+		}
+		if auth.Status == "invalid" {
+			return ErrInvalidOrder
+		}
+		// The CA must not expand the host-authorized order identifiers. A
+		// wildcard authorization uses the base DNS identifier plus its flag.
+		switch auth.Type {
+		case "dns":
+			identifier := auth.Identifier
+			if auth.Wildcard && !strings.HasPrefix(identifier, "*.") {
+				identifier = "*." + identifier
+			}
+			normalized, err := normalizeCertDNSName(identifier)
+			if err != nil || !slices.Contains(run.domains, normalized) {
+				return &DiagnosticError{Detail: "CA authorization identifier is outside requested names", Err: ErrInvalidOrder}
+			}
+			auth.Identifier = normalized
+		case "ip":
+			ip, err := netip.ParseAddr(auth.Identifier)
+			if err != nil || ip.Zone() != "" || !slices.Contains(run.ips, ip.Unmap()) {
+				return &DiagnosticError{Detail: "CA authorization identifier is outside requested IPs", Err: ErrInvalidOrder}
+			}
+			auth.Identifier = ip.Unmap().String()
+		default:
+			return &DiagnosticError{Detail: "CA returned unsupported authorization identifier type", Err: ErrInvalidOrder}
+		}
+		var picked *Challenge
+		for i := range auth.Challenges {
+			if auth.Challenges[i].Type == run.op.ChallengeType {
+				picked = &auth.Challenges[i]
+				break
+			}
+		}
+		if picked == nil {
+			return &DiagnosticError{
+				Detail: "CA did not offer challenge " + run.op.ChallengeType + " for " + auth.Identifier,
+				Err:    ErrChallengeUnavailable,
+			}
+		}
+		pending = append(pending, pendingAuth{auth: auth, ch: *picked})
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	switch run.op.ChallengeType {
+	case ChallengeDNS01:
+		resolved, err := run.manager.resolveDNSProviderDetails(ctx, run.cert.DNSProvider, run.cert.DNSCredentialID)
+		if err != nil {
+			return err
+		}
+		prov := resolved.provider
+		var presented []struct {
+			index  int
+			target DNSTarget
+		}
+		defer func() {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer cancel()
+			for _, item := range presented {
+				if err := run.assertOwnership(cleanCtx); err != nil {
+					break
+				}
+				r := &run.op.DNSRecords[item.index]
+				r.CleanupAttempts++
+				if cerr := prov.CleanUp(cleanCtx, item.target); cerr != nil {
+					dnsCleanupFailed(r, run.manager.now())
+				} else {
+					dnsCleanupSucceeded(r)
+				}
+				if err := run.checkpoint(cleanCtx); err != nil {
+					break
+				}
+			}
+		}()
+
+		if err := run.step(ctx, "dns_present", ""); err != nil {
+			return err
+		}
+		for _, pa := range pending {
+			if pa.auth.Type == "ip" {
+				return &DiagnosticError{
+					Detail: "dns-01 does not support IP SAN " + pa.auth.Identifier,
+					Err:    ErrChallengeUnavailable,
+				}
+			}
+			target := BuildDNSTarget(pa.auth.Identifier, pa.ch.KeyAuthorization, run.cert.DNSZone, run.cert.DNSCNAMETarget, 60)
+			rec, target, err := prepareDNSRecord(resolved, run.cert.DNSCredentialID, target)
+			if err != nil {
+				return err
+			}
+			// Checkpoint before any possible external mutation. Even a failed
+			// Present may have succeeded remotely: retain it for exact cleanup.
+			index := len(run.op.DNSRecords)
+			run.op.DNSRecords = append(run.op.DNSRecords, rec)
+			if err := run.checkpoint(ctx); err != nil {
+				return err
+			}
+			if err := run.assertOwnership(ctx); err != nil {
+				return err
+			}
+			presented = append(presented, struct {
+				index  int
+				target DNSTarget
+			}{index, target})
+			if err := prov.Present(ctx, target); err != nil {
+				return err
+			}
+		}
+
+		if run.manager.dnsProp != nil {
+			if err := run.step(ctx, "propagation", ""); err != nil {
+				return err
+			}
+			timeout := time.Duration(run.settings.PropagationTimeoutSeconds) * time.Second
+			interval := time.Duration(run.settings.PollingIntervalSeconds) * time.Second
+			delay := time.Duration(run.settings.PropagationDelaySeconds) * time.Second
+			if tp, ok := prov.(DNSPropagationProvider); ok {
+				pt, pi := tp.PropagationWindow()
+				if pt > 0 {
+					timeout = pt
+				}
+				if pi > 0 {
+					interval = pi
+				}
+			}
+			propOpts := DNSPropagationOptions{
+				NetworkStack:         stack,
+				PropagationMode:      run.settings.PropagationMode,
+				RecursiveNameservers: run.settings.RecursiveNameservers,
+				Timeout:              timeout,
+				PollingInterval:      interval,
+				PropagationDelay:     delay,
+				Progress: func(round int, summary string, checks []DNSCheck) {
+					run.manager.broker.Publish(RunEvent{
+						Event:     "dns_progress",
+						CertID:    run.cert.ID,
+						RunID:     run.op.OperationID,
+						Stage:     "propagation",
+						State:     run.op.State,
+						Message:   summary,
+						Checks:    checks,
+						Timestamp: run.manager.now(),
+					})
+				},
+			}
+			for _, item := range presented {
+				if err := run.manager.dnsProp.Wait(ctx, item.target, propOpts); err != nil {
+					return err
+				}
+			}
+		}
+
+	case ChallengeHTTP01:
+		var tokens []struct {
+			id    string
+			token string
+		}
+		defer func() {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			for _, t := range tokens {
+				_ = run.manager.clearHTTP01Token(cleanCtx, run.op.OperationID, t.token)
+				if run.manager.challengeHook != nil {
+					_ = run.manager.challengeHook.AfterChallenge(cleanCtx, ChallengeHTTP01, t.id)
+				}
+			}
+		}()
+		for _, pa := range pending {
+			if run.manager.challengeHook != nil {
+				if err := run.manager.challengeHook.BeforeChallenge(ctx, ChallengeHTTP01, pa.auth.Identifier); err != nil {
+					return err
+				}
+			}
+			if err := run.manager.setHTTP01Token(ctx, run.op.OperationID, pa.auth.Identifier, pa.ch.Token, pa.ch.KeyAuthorization); err != nil {
+				return err
+			}
+			tokens = append(tokens, struct {
+				id    string
+				token string
+			}{id: pa.auth.Identifier, token: pa.ch.Token})
+		}
+
+	case ChallengeTLSALPN01:
+		if !run.manager.tlsALPNEnabled {
+			return ErrChallengeUnavailable
+		}
+		var entries []tlsChallengeEntry
+		defer func() {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			for i := range entries {
+				_ = run.manager.clearTLSALPNChallenge(cleanCtx, tlsChallengeID(entries[i].Host), &entries[i])
+				if run.manager.challengeHook != nil {
+					_ = run.manager.challengeHook.AfterChallenge(cleanCtx, ChallengeTLSALPN01, entries[i].Host)
+				}
+			}
+		}()
+		for _, pa := range pending {
+			host := normalizeALPNIdentifier(pa.auth.Identifier)
+			if run.manager.challengeHook != nil {
+				if err := run.manager.challengeHook.BeforeChallenge(ctx, ChallengeTLSALPN01, host); err != nil {
+					return err
+				}
+			}
+			certPEM, keyPEM, err := GenerateTLSALPNCertificate(host, pa.ch.KeyAuthorization)
+			if err != nil {
+				return err
+			}
+			if err := ValidateTLSALPNCertificate(certPEM, keyPEM, host, pa.ch.KeyAuthorization); err != nil {
+				return err
+			}
+			entry := tlsChallengeEntry{
+				Host:      host,
+				Operation: run.op.OperationID,
+				Owner:     run.op.Owner,
+				Dispatch:  run.op.Dispatch,
+				Cert:      certPEM,
+				Key:       keyPEM,
+				Expires:   run.manager.now().Add(5 * time.Minute),
+			}
+			if err := run.manager.setTLSALPNChallenge(ctx, entry); err != nil {
+				return err
+			}
+			entries = append(entries, entry)
+		}
+
+	default:
+		return ErrChallengeUnavailable
+	}
+
+	if err := run.step(ctx, "validation", ""); err != nil {
+		return err
+	}
+	for _, pa := range pending {
+		if err := run.assertOwnership(ctx); err != nil {
+			return err
+		}
+		if err := sess.AcceptChallenge(ctx, pa.ch.URL); err != nil {
+			return err
+		}
+	}
+	for _, pa := range pending {
+		if err := run.waitAuthorization(ctx, sess, pa.auth.URL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (run *flight) waitAuthorization(ctx context.Context, sess Session, authURL string) error {
+	ctx, cancel := context.WithTimeout(ctx, acmePollBudget)
+	defer cancel()
+	for {
+		auth, err := sess.GetAuthorization(ctx, authURL)
+		if err = pollResult(ctx, err); err != nil {
+			return err
+		}
+		switch auth.Status {
+		case "valid":
+			return nil
+		case "invalid", "deactivated", "revoked", "expired":
+			for _, ch := range auth.Challenges {
+				if ch.Problem != nil {
+					return ch.Problem
+				}
+			}
+			return ErrInvalidOrder
+		}
+		if err := waitPoll(ctx, run.manager.pollInterval, context.DeadlineExceeded); err != nil {
+			return err
+		}
+	}
+}
