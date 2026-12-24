@@ -36,7 +36,7 @@ func TestRenewDueRespectsAutoRenew(t *testing.T) {
 	}
 }
 
-// Exercise the public embedded lifecycle without a TaskDispatcher or manually
+// Exercise the public embedded lifecycle without a PeriodicRegistrar or manually
 // invoking RenewDue: issue once, skip a not-due tick, and rotate the serving
 // slot at a later tick. Virtual time keeps this entirely local and fast.
 func TestEmbeddedManagerRenewsAndRotatesWithoutDispatcher(t *testing.T) {

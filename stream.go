@@ -190,13 +190,6 @@ func (b *RunBroker) unregisterRun(certID, runID string) {
 	}
 }
 
-func (b *RunBroker) hasActiveRun(certID, runID string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	run, ok := b.active[certID]
-	return ok && run.runID == runID
-}
-
 // Cancel cancels an active run matching (certID, runID).
 func (b *RunBroker) Cancel(certID, runID string) bool {
 	b.mu.Lock()

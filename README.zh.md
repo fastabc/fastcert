@@ -28,7 +28,7 @@ FastCert 是一个模块化的 Go ACME 与 TLS 证书生命周期管理库。根
 
 单个域名或 IP 可用 `tlsstore.OpenServingFileSource(ctx, opts)` 加载已有证书，无需签发器或 CA 账号。用 `CertPath`、`KeyPath` 指向同目录的两个绝对路径常规文件；原子轮换时将 `RootDir` 指向稳定目录，用其内部的相对软链 `current -> versions/<id>` 发布。发布目录仅由可信运维维护；Unix 私钥权限用 0600（可信服务组可用 0640），其他平台配置等效 ACL。初始证书必须通过系统根或指定根池的链、服务端用途与 SAN 校验。Open 首次立即验证，默认**每 10 分钟**轮询。宿主可用 `ServingFileOptions.Interval` 自定间隔，也可设 `DisableReload` 只读初始证书。将 `GetCertificate` 接入宿主 TLS 配置，用 `Ready` 做就绪检查，排空后调用 `Stop()`。底层 `NewServingFileSource` 只验证，不会在调用 `Start(ctx)` 前启动轮询。验证成功后新完整握手自动换证，不中断已有连接；只在启动时读取 PEM 的第三方进程仍需自己的重载机制。新版本异常会保留最后可用证书；其验证链中的任一证书过期后，新完整握手将被拒绝。若恢复会话也须执行相同门禁，宿主应禁用 Session Ticket 或配置单独的会话恢复校验。
 
-**续签与加载是两件事。** 宿主调用 `Manager.Start(ctx)` 后，默认由进程内循环负责恢复与到期续签，不依赖 FastWorkQ、Redis、cron 或外部 worker。续签默认每小时扫描（用 `WithRenewInterval` 调整），要求证书同时启用 `enabled` 和 `auto_renew`，且签发器、挑战配置可用。显式传入任务调度器时才改由宿主调度。此间隔与 PEM 消费端的 10 分钟轮询无关。一次性 CLI 命令退出后不会替你持续调度。
+**续签与加载是两件事。** 宿主调用 `Manager.Start(ctx)` 后，默认由进程内循环负责恢复与到期续签，不依赖 FastWorkQ、Redis、cron 或外部 worker。续签默认每小时扫描（用 `WithRenewInterval` 调整），要求证书同时启用 `enabled` 和 `auto_renew`，且签发器、挑战配置可用。使用 `WithPeriodicRegistrar` 显式传入周期注册器时才改由宿主调度。此间隔与 PEM 消费端的 10 分钟轮询无关。一次性 CLI 命令退出后不会替你持续调度。
 
 ## 模块布局
 

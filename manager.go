@@ -51,8 +51,10 @@ func WithAuditHook(fn AuditHook) Option { return func(m *Manager) { m.auditHook 
 // WithChallengeHook registers pre/post challenge hooks for HTTP-01 and TLS-ALPN-01.
 func WithChallengeHook(h ChallengeHook) Option { return func(m *Manager) { m.challengeHook = h } }
 
-// WithTaskDispatcher bridges periodic work to an external queue/scheduler.
-func WithTaskDispatcher(d TaskDispatcher) Option { return func(m *Manager) { m.dispatcher = d } }
+// WithPeriodicRegistrar bridges periodic work to an external queue/scheduler.
+func WithPeriodicRegistrar(r PeriodicRegistrar) Option {
+	return func(m *Manager) { m.periodicRegistrar = r }
+}
 
 // WithSSRFPolicy overrides the default zero-trust outbound SSRF policy.
 func WithSSRFPolicy(p ssrf.Policy) Option { return func(m *Manager) { m.ssrfPolicy = p } }
@@ -140,28 +142,28 @@ func WithSNIFallback(fn func(*tls.ClientHelloInfo) (*tls.Certificate, error)) Op
 // Manager orchestrates certificate lifecycle state, ACME orders, challenges,
 // background renewals, and lock-free runtime SNI serving.
 type Manager struct {
-	store          Store
-	issuer         Issuer
-	dnsProp        DNSPropagator
-	leaser         Leaser
-	domainProof    DomainProof
-	deployHook     DeployHookFunc
-	auditHook      AuditHook
-	challengeHook  ChallengeHook
-	dispatcher     TaskDispatcher
-	ssrfPolicy     ssrf.Policy
-	trustedRoots   *x509.CertPool
-	allowLoopback  bool
-	allowPlainHTTP bool
-	hostStack      NetworkStack
-	nowFn          func() time.Time
-	syncInterval   time.Duration
-	renewInterval  time.Duration
-	pollInterval   time.Duration
-	tlsALPNEnabled bool
-	bootstrapSelf  bool
-	logger         *slog.Logger
-	sniFallback    func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+	store             Store
+	issuer            Issuer
+	dnsProp           DNSPropagator
+	leaser            Leaser
+	domainProof       DomainProof
+	deployHook        DeployHookFunc
+	auditHook         AuditHook
+	challengeHook     ChallengeHook
+	periodicRegistrar PeriodicRegistrar
+	ssrfPolicy        ssrf.Policy
+	trustedRoots      *x509.CertPool
+	allowLoopback     bool
+	allowPlainHTTP    bool
+	hostStack         NetworkStack
+	nowFn             func() time.Time
+	syncInterval      time.Duration
+	renewInterval     time.Duration
+	pollInterval      time.Duration
+	tlsALPNEnabled    bool
+	bootstrapSelf     bool
+	logger            *slog.Logger
+	sniFallback       func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 
 	sniStore   *tlsstore.Store
 	broker     *RunBroker
@@ -310,7 +312,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		return err
 	}
 	m.state = managerRunning
-	if m.dispatcher == nil {
+	if m.periodicRegistrar == nil {
 		m.wg.Add(2)
 		go m.syncLoop(runCtx)
 		go m.renewLoop(runCtx)
@@ -330,7 +332,7 @@ func (m *Manager) initialize(ctx, runCtx context.Context) error {
 	if err := m.Recover(ctx); err != nil {
 		return fmt.Errorf("fastcert: initial recovery: %w", err)
 	}
-	if m.dispatcher == nil {
+	if m.periodicRegistrar == nil {
 		return nil
 	}
 	for _, spec := range []PeriodicSpec{
@@ -338,14 +340,14 @@ func (m *Manager) initialize(ctx, runCtx context.Context) error {
 		{Name: "fastcert.renew", Interval: m.renewInterval, Run: m.runMaintenanceLeader},
 	} {
 		spec.Run = m.bindMaintenance(runCtx, spec.Run)
-		if err := m.dispatcher.RegisterPeriodic(spec); err != nil {
+		if err := m.periodicRegistrar.RegisterPeriodic(spec); err != nil {
 			return fmt.Errorf("fastcert: register %s: %w", spec.Name, err)
 		}
 	}
 	return nil
 }
 
-// Bind callbacks to this successful start attempt. A dispatcher without
+// Bind callbacks to this successful start attempt. A registrar without
 // unregister support may retain callbacks, but failed/closed attempts do no work.
 func (m *Manager) bindMaintenance(runCtx context.Context, fn func(context.Context) error) func(context.Context) error {
 	return func(ctx context.Context) error {

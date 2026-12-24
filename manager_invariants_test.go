@@ -336,13 +336,13 @@ func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
 	}
 }
 
-type fixtureDispatcher struct {
+type fixturePeriodicRegistrar struct {
 	mu     sync.Mutex
 	specs  []PeriodicSpec
 	failAt int
 }
 
-func (d *fixtureDispatcher) RegisterPeriodic(spec PeriodicSpec) error {
+func (d *fixturePeriodicRegistrar) RegisterPeriodic(spec PeriodicSpec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.specs = append(d.specs, spec)
@@ -351,15 +351,12 @@ func (d *fixtureDispatcher) RegisterPeriodic(spec PeriodicSpec) error {
 	}
 	return nil
 }
-func (*fixtureDispatcher) Dispatch(context.Context, string, func(context.Context) error) error {
-	return nil
-}
 func TestManagerStartFailureDisablesResidualCallbacks(t *testing.T) {
 	for _, failAt := range []int{1, 2} {
 		t.Run(fmt.Sprint(failAt), func(t *testing.T) {
-			d := &fixtureDispatcher{failAt: failAt}
+			d := &fixturePeriodicRegistrar{failAt: failAt}
 			var deployed atomic.Int32
-			m, _ := New(WithTaskDispatcher(d), WithDeployHook(func(_ context.Context, req DeployRequest) (DeployReceipt, error) {
+			m, _ := New(WithPeriodicRegistrar(d), WithDeployHook(func(_ context.Context, req DeployRequest) (DeployReceipt, error) {
 				deployed.Add(1)
 				return exactReceipt(req), nil
 			}))

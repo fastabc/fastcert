@@ -213,17 +213,17 @@ type AuditEvent struct {
 // AuditHook records security audit events. Returning an error fails closed on sensitive actions.
 type AuditHook func(ctx context.Context, ev AuditEvent) error
 
-// PeriodicSpec describes a recurring maintenance task for external TaskDispatcher bridges.
+// PeriodicSpec describes a recurring maintenance task for external PeriodicRegistrar implementations.
 type PeriodicSpec struct {
 	Name     string
 	Interval time.Duration
 	Run      func(ctx context.Context) error
 }
 
-// TaskDispatcher optionally lets hosts route background work onto an external queue/scheduler.
-type TaskDispatcher interface {
+// PeriodicRegistrar optionally lets hosts schedule recurring maintenance.
+// Issuance stays owned by the Manager.
+type PeriodicRegistrar interface {
 	RegisterPeriodic(spec PeriodicSpec) error
-	Dispatch(ctx context.Context, name string, fn func(ctx context.Context) error) error
 }
 
 // TLSProvider exposes runtime TLS handshake and HTTP-01 challenge hooks.

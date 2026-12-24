@@ -97,3 +97,10 @@ func TestRunBrokerSubscribeCert(t *testing.T) {
 		t.Fatal("expected SubscribeCert on closed broker to return closed channel")
 	}
 }
+
+func (b *RunBroker) hasActiveRun(certID, runID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	run, ok := b.active[certID]
+	return ok && run.runID == runID
+}
