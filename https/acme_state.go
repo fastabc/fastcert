@@ -10,9 +10,9 @@ import (
 )
 
 // resolveState validates every record before any configuration changes.
-// Known deterministic IDs and the former single-host ID are reusable only
-// for the same canonical hostname and CA. Foreign IDs and duplicate records
-// fail closed, rather than silently taking over another issuer's state.
+// The deterministic ID must correspond to the same canonical hostname
+// and CA. Foreign IDs and duplicate records fail closed, rather than
+// silently taking over another issuer's state.
 func (a *acmeSource) resolveState(ctx context.Context) ([]fastcert.CertificateRecord, error) {
 	rows, e := a.m.List(ctx)
 	if e != nil {
@@ -24,18 +24,10 @@ func (a *acmeSource) resolveState(ctx context.Context) ([]fastcert.CertificateRe
 			return nil, errors.New("https: ACME state_dir contains a foreign certificate or issuer")
 		}
 		host := r.Domains[0]
-		if seen[host] || (r.ID != acmeCertID(host) && r.ID != servingCertID) {
+		if seen[host] || r.ID != acmeCertID(host) {
 			return nil, errors.New("https: ACME state_dir contains a foreign or duplicate certificate identity")
 		}
 		seen[host] = true
-		if slot := a.slots[host]; slot != nil {
-			slot.id = r.ID
-		}
-	}
-	a.byID = make(map[string]*acmeSlot, len(a.hosts))
-	for _, host := range a.hosts {
-		slot := a.slots[host]
-		a.byID[slot.id] = slot
 	}
 	return rows, nil
 }

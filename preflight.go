@@ -202,7 +202,7 @@ func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]Prefl
 	}
 	switch rec.ChallengeType {
 	case ChallengeDNS01:
-		if _, _, err := m.resolveDNSProvider(ctx, rec.DNSProvider, rec.DNSCredentialID); err != nil {
+		if _, err := m.resolveDNSProviderDetails(ctx, rec.DNSProvider, rec.DNSCredentialID); err != nil {
 			items = append(items, PreflightItem{Check: "dns_credentials", Status: "error", Detail: "DNS-01 provider or credentials unavailable"})
 		} else {
 			items = append(items, PreflightItem{Check: "dns_credentials", Status: "ok"})

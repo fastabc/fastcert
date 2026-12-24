@@ -48,7 +48,7 @@ type acmeSource struct {
 	challenge, issuer string
 	roots             *x509.CertPool
 	// Membership is fixed once started. Only each slot's verified bundle
-	// can change. byID is resolved against durable records before renewal.
+	// can change. byID contains the deterministic certificate IDs.
 	hosts      []string
 	slots      map[string]*acmeSlot
 	byID       map[string]*acmeSlot

@@ -18,9 +18,6 @@ import (
 	"github.com/fastabc/fastkit/fsx"
 )
 
-// servingCertID is the former single-host record ID. resolveState only
-// preserves it for its original hostname, never reassigns it to another.
-const servingCertID = "https-serving"
 const acmeALPN = fastcert.ACMEProtocol
 
 func newACME(c Config, origins Origins, serving bool) (*acmeSource, error) {

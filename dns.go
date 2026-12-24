@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -101,11 +100,6 @@ type resolvedDNSProvider struct {
 	stateful           bool
 }
 
-func (m *Manager) resolveDNSProvider(ctx context.Context, providerName, credentialID string) (DNSProvider, bool, error) {
-	r, err := m.resolveDNSProviderDetails(ctx, providerName, credentialID)
-	return r.provider, r.stateful, err
-}
-
 func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, credentialID string) (resolvedDNSProvider, error) {
 	key, factory, desc := m.dnsRegistry.Resolve(providerName)
 	creds := map[string]string{}
@@ -119,8 +113,8 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 		if err != nil {
 			return resolvedDNSProvider{}, err
 		}
-		var rec DNSCredentialRecord
-		if err := unmarshalJSON(row.Data, &rec); err != nil {
+		rec, err := decodeDNSCredential(row)
+		if err != nil {
 			return resolvedDNSProvider{}, err
 		}
 		canonical, cf, cd := m.dnsRegistry.Resolve(rec.Provider)
@@ -201,7 +195,8 @@ func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecor
 			if createOnly {
 				return ErrConflict
 			}
-			if err := unmarshalJSON(row.Data, &previous); err != nil {
+			previous, err = decodeDNSCredential(row)
+			if err != nil {
 				return err
 			}
 			old, oldFactory, oldDesc := m.dnsRegistry.Resolve(previous.Provider)
@@ -217,7 +212,7 @@ func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecor
 			if old != key {
 				return fmt.Errorf("%w: credential provider cannot be changed", ErrConflict)
 			}
-			if patch && expected != credentialVersion(previous, row.Revision) {
+			if patch && expected != previous.Version {
 				return ErrPreconditionFailed
 			}
 		} else if patch {
@@ -245,11 +240,21 @@ func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecor
 	}
 	return redactDNSCredential(rec), nil
 }
-func credentialVersion(rec DNSCredentialRecord, revision uint64) string {
-	if rec.Version != "" {
-		return rec.Version
+
+// decodeDNSCredential never fabricates an optimistic concurrency token from
+// a row's storage revision. Every persisted profile owns an explicit version.
+func decodeDNSCredential(row Record) (DNSCredentialRecord, error) {
+	var rec DNSCredentialRecord
+	if err := unmarshalJSON(row.Data, &rec); err != nil {
+		return DNSCredentialRecord{}, err
 	}
-	return "legacy-" + strconv.FormatUint(revision, 10)
+	if strings.TrimSpace(rec.Version) == "" {
+		return DNSCredentialRecord{}, fmt.Errorf("%w: DNS credential record is missing its version", ErrValidation)
+	}
+	if !isSafeID(rec.ID) || rec.ID != row.ID {
+		return DNSCredentialRecord{}, fmt.Errorf("%w: DNS credential record has invalid identity", ErrValidation)
+	}
+	return rec, nil
 }
 
 // ListDNSCredentials returns all DNS credentials with secret values stripped.
@@ -260,11 +265,10 @@ func (m *Manager) ListDNSCredentials(ctx context.Context) ([]RedactedDNSCredenti
 	}
 	out := make([]RedactedDNSCredential, 0, len(rows))
 	for _, r := range rows {
-		var rec DNSCredentialRecord
-		if err := unmarshalJSON(r.Data, &rec); err != nil {
+		rec, err := decodeDNSCredential(r)
+		if err != nil {
 			return nil, err
 		}
-		rec.Version = credentialVersion(rec, r.Revision)
 		out = append(out, redactDNSCredential(rec))
 	}
 	return out, nil
@@ -296,11 +300,11 @@ func (m *Manager) deleteDNSCredential(ctx context.Context, id, expected string, 
 			if err != nil {
 				return err
 			}
-			var rec DNSCredentialRecord
-			if err := unmarshalJSON(row.Data, &rec); err != nil {
+			rec, err := decodeDNSCredential(row)
+			if err != nil {
 				return err
 			}
-			if credentialVersion(rec, row.Revision) != expected {
+			if rec.Version != expected {
 				return ErrPreconditionFailed
 			}
 		}

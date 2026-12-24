@@ -147,7 +147,7 @@ func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 		tlsOK(t, e)
 		tlsOK(t, st.Put(t.Context(), coll, acmeCertID(testDNS), raw))
 	}
-	rec := fastcert.CertificateRecord{ID: acmeCertID(testDNS), Domains: []string{testDNS}, CA: fastcert.CACustom, CustomDirectoryURL: c.ACME.DirectoryURL, CurrentGeneration: 1, CurrentInfo: info, Enabled: true}
+	rec := fastcert.CertificateRecord{ID: acmeCertID(testDNS), ConfigVersion: "fixture", IssuanceVersion: "fixture", Domains: []string{testDNS}, CA: fastcert.CACustom, CustomDirectoryURL: c.ACME.DirectoryURL, CurrentGeneration: 1, CurrentInfo: info, Enabled: true}
 	put(fastcert.CollCerts, rec)
 	put(fastcert.CollBundles, b)
 	tlsOK(t, a.adopt(t.Context(), a.slots[testDNS]))
@@ -335,7 +335,7 @@ func putACMEFixture(t *testing.T, src *acmeSource, cfg Config, ca *testTLSCA, ho
 	info, err := fastcert.InspectPEMBytes(full, time.Now())
 	tlsOK(t, err)
 	bundle := fastcert.CertificateBundle{Generation: generation, FullchainPEM: full, KeyPEM: pem, Info: info}
-	rec := fastcert.CertificateRecord{ID: id, Domains: []string{host}, CA: fastcert.CACustom, CustomDirectoryURL: cfg.ACME.DirectoryURL, CurrentGeneration: generation, CurrentInfo: info, Enabled: true, AutoRenew: true}
+	rec := fastcert.CertificateRecord{ID: id, ConfigVersion: "fixture", IssuanceVersion: "fixture", Domains: []string{host}, CA: fastcert.CACustom, CustomDirectoryURL: cfg.ACME.DirectoryURL, CurrentGeneration: generation, CurrentInfo: info, Enabled: true, AutoRenew: true}
 	st, err := fastcert.NewFileStore(cfg.ACME.StateDir, src.sealer)
 	tlsOK(t, err)
 	for coll, v := range map[string]any{fastcert.CollCerts: rec, fastcert.CollBundles: bundle} {
@@ -406,8 +406,6 @@ func TestACMEMultipleDomainsIndependentAdoption(t *testing.T) {
 	}
 }
 
-// Resolve old single-host identity without migrating its keys; then disable
-// removed names without destroying adopted data, and re-add on the same IDs.
 type rejectTestIssuer struct{ calls int }
 
 func (f *rejectTestIssuer) Open(context.Context, fastcert.AccountInput, *http.Client) (fastcert.Session, error) {
@@ -415,19 +413,21 @@ func (f *rejectTestIssuer) Open(context.Context, fastcert.AccountInput, *http.Cl
 	return nil, errors.New("local test issuer rejected issuance")
 }
 
+// Disable removed names without destroying adopted data, and re-add them
+// on the same deterministic IDs.
 func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 	c, ca := localACMEFixture(t)
 	const second = "other.example.test"
 	both := acmeTestOrigins(t, testDNS, second)
 	src, err := newACME(c, both, true)
 	tlsOK(t, err)
-	b1 := putACMEFixture(t, src, c, ca, testDNS, servingCertID, 1, 201, 48*time.Hour)
+	b1 := putACMEFixture(t, src, c, ca, testDNS, acmeCertID(testDNS), 1, 201, 48*time.Hour)
 	b2 := putACMEFixture(t, src, c, ca, second, acmeCertID(second), 2, 202, 24*time.Hour)
 	rows, err := src.resolveState(t.Context())
 	tlsOK(t, err)
 	tlsOK(t, src.configureState(t.Context(), *c.ACME, rows))
-	if src.slots[testDNS].id != servingCertID {
-		t.Fatal("legacy identity migrated without request")
+	if src.slots[testDNS].id != acmeCertID(testDNS) {
+		t.Fatal("deterministic identity changed")
 	}
 	src.Close()
 	only := acmeTestOrigins(t, testDNS)
@@ -443,7 +443,7 @@ func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 	}
 	// Disable is persisted before Manager.Start or any RenewDue call;
 	// FastCert's renewal scheduler explicitly skips non-enabled records.
-	first, err := src.m.Get(t.Context(), servingCertID)
+	first, err := src.m.Get(t.Context(), acmeCertID(testDNS))
 	tlsOK(t, err)
 	if !first.Enabled || !first.AutoRenew || first.CurrentInfo.SHA256Fingerprint != b1.Info.SHA256Fingerprint {
 		t.Fatal("remaining cert was changed")
@@ -483,7 +483,7 @@ func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 	for _, host := range []string{testDNS, second} {
 		tlsOK(t, src.adopt(t.Context(), src.slots[host]))
 	}
-	if !src.Ready() || src.slots[testDNS].id != servingCertID || src.slots[second].id != acmeCertID(second) || src.slots[second].current.Load().generation != 2 {
+	if !src.Ready() || src.slots[testDNS].id != acmeCertID(testDNS) || src.slots[second].id != acmeCertID(second) || src.slots[second].current.Load().generation != 2 {
 		t.Fatal("reordering/readding changed stored identifiers")
 	}
 	rows, err = src.m.List(t.Context())
@@ -559,11 +559,15 @@ func TestACMEDNSZoneCoversAllDomains(t *testing.T) {
 	}
 }
 
-func TestACMERejectDuplicateAndForeignIssuer(t *testing.T) {
+func TestACMERejectForeignIdentityAndIssuer(t *testing.T) {
 	c, _ := localACMEFixture(t)
-	for _, tc := range []struct{ name, id, url string }{
-		{"duplicate", servingCertID, c.ACME.DirectoryURL},
-		{"foreign issuer", acmeCertID("other.example.test"), "https://other-ca.example.test/directory"},
+	for _, tc := range []struct {
+		name, id, host, url string
+		withCurrent         bool
+	}{
+		{"former single-host identity", "https-serving", testDNS, c.ACME.DirectoryURL, false},
+		{"duplicate identity", "https-serving", testDNS, c.ACME.DirectoryURL, true},
+		{"foreign issuer", acmeCertID("other.example.test"), "other.example.test", "https://other-ca.example.test/directory", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := *c.ACME
@@ -576,21 +580,34 @@ func TestACMERejectDuplicateAndForeignIssuer(t *testing.T) {
 			src, err := newACME(c, o, true)
 			tlsOK(t, err)
 			defer src.Close()
-			_, err = src.m.Configure(t.Context(), fastcert.CertificateRecord{ID: acmeCertID(testDNS), Domains: []string{testDNS}, CA: fastcert.CACustom, CustomDirectoryURL: cfg.DirectoryURL, Enabled: true})
-			tlsOK(t, err)
-			host := testDNS
-			if tc.name == "foreign issuer" {
-				host = "other.example.test"
+			want := 1
+			if tc.withCurrent {
+				_, err = src.m.Configure(t.Context(), fastcert.CertificateRecord{ID: acmeCertID(testDNS), Domains: []string{testDNS}, CA: fastcert.CACustom, CustomDirectoryURL: cfg.DirectoryURL, Enabled: true})
+				tlsOK(t, err)
+				want++
 			}
-			_, err = src.m.Configure(t.Context(), fastcert.CertificateRecord{ID: tc.id, Domains: []string{host}, CA: fastcert.CACustom, CustomDirectoryURL: tc.url, Enabled: true})
+			_, err = src.m.Configure(t.Context(), fastcert.CertificateRecord{ID: tc.id, Domains: []string{tc.host}, CA: fastcert.CACustom, CustomDirectoryURL: tc.url, Enabled: true})
 			tlsOK(t, err)
 			if _, err := src.resolveState(t.Context()); err == nil {
-				t.Fatal("ambiguous or foreign issuer state accepted")
+				t.Fatal("foreign identity or issuer state accepted")
 			}
 			rows, err := src.m.List(t.Context())
 			tlsOK(t, err)
-			if len(rows) != 2 || !rows[0].Enabled || !rows[1].Enabled {
-				t.Fatal("rejected state altered records")
+			if len(rows) != want {
+				t.Fatal("rejected state changed row count")
+			}
+			for _, r := range rows {
+				if !r.Enabled {
+					t.Fatal("rejected state altered record")
+				}
+			}
+			if src.slots[testDNS].id != acmeCertID(testDNS) {
+				t.Fatal("foreign identity rebound existing slot")
+			}
+			src.Close()
+			// Doctor is the actual public read-only startup check; no CA call.
+			if err := doctorACME(c, o); err == nil || !strings.Contains(err.Error(), "foreign") {
+				t.Fatal("doctor did not reject foreign state", err)
 			}
 		})
 	}

@@ -1,9 +1,11 @@
 package fastcert
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,15 +22,15 @@ func TestDNSRegistryAliasesSnapshotsAndCredentials(t *testing.T) {
 	if err := m.RegisterDNSProvider("canonical", func(map[string]string) (DNSProvider, error) { return a, nil }); err != nil {
 		t.Fatal(err)
 	}
-	p, _, err := m.resolveDNSProvider(t.Context(), "alias", "")
-	if err != nil || p != a {
+	r, err := m.resolveDNSProviderDetails(t.Context(), "alias", "")
+	if err != nil || r.provider != a || r.name != "canonical" || r.stateful || r.credentialRevision != 0 || r.credentialVersion != "" {
 		t.Fatal("descriptor-first alias not resolved", err)
 	}
 	if err := m.RegisterDNSProvider("canonical", func(map[string]string) (DNSProvider, error) { return b, nil }); err != nil {
 		t.Fatal(err)
 	}
-	p, _, err = m.resolveDNSProvider(t.Context(), "alias", "")
-	if err != nil || p != b {
+	r, err = m.resolveDNSProviderDetails(t.Context(), "alias", "")
+	if err != nil || r.provider != b || r.name != "canonical" {
 		t.Fatal("alias retained stale factory", err)
 	}
 	d.Aliases[0] = "changed"
@@ -61,8 +63,126 @@ func TestDNSRegistryAliasesSnapshotsAndCredentials(t *testing.T) {
 	if err = getJSON(t.Context(), m.store, CollDNSCreds, "fixture", &material); err != nil || material.Version == "" || material.Fields["key"] != "synthetic" {
 		t.Fatal("canonical storage missing")
 	}
-	if _, _, err = m.resolveDNSProvider(t.Context(), "other", "fixture"); !errors.Is(err, ErrValidation) {
+	if _, err = m.resolveDNSProviderDetails(t.Context(), "other", "fixture"); !errors.Is(err, ErrValidation) {
 		t.Fatalf("credential ownership bypassed: %v", err)
+	}
+}
+
+type statefulDNSFixture struct{ cleanupCounter }
+
+func (*statefulDNSFixture) StatefulOnly() bool { return true }
+
+func TestDNSCredentialVersionIdentity(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	sealer, err := NewSecretBoxSealer("fixture", map[string][]byte{"fixture": bytes.Repeat([]byte{1}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sealer.Close)
+	var calls int
+	provider := &statefulDNSFixture{}
+	open := func() (*Manager, Store) {
+		t.Helper()
+		store, err := NewFileStore(dir, sealer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := New(WithStore(store))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := m.Shutdown(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+		err = m.RegisterDNSDefinition(DNSProviderDescriptor{Name: "fixture", Aliases: []string{"alias"}}, func(map[string]string) (DNSProvider, error) {
+			calls++
+			return provider, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, store
+	}
+	m, _ := open()
+	rec := DNSCredentialRecord{ID: "profile", Provider: "alias", Version: "client-attempt"}
+	saved, err := m.CreateDNSCredential(ctx, rec)
+	if err != nil || saved.Version == "" || saved.Version == rec.Version {
+		t.Fatal("server did not assign a version", err)
+	}
+	m, store := open()
+	row, err := store.Get(ctx, CollDNSCreds, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := m.resolveDNSProviderDetails(ctx, "alias", rec.ID)
+	if err != nil || r.name != "fixture" || r.provider != provider || !r.stateful || r.credentialRevision != row.Revision || r.credentialVersion != saved.Version {
+		t.Fatal("resolution did not preserve persisted identity", err)
+	}
+	listed, err := m.ListDNSCredentials(ctx)
+	if err != nil || len(listed) != 1 || listed[0].Version != saved.Version {
+		t.Fatal("version changed on reopen", err)
+	}
+	updated, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: rec.ID, Name: "updated"}, saved.Version)
+	if err != nil || updated.Version == saved.Version {
+		t.Fatal("update did not advance token", err)
+	}
+	if err := m.DeleteDNSCredentialVersion(ctx, rec.ID, saved.Version); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatal("stale deletion accepted", err)
+	}
+	if err := m.DeleteDNSCredentialVersion(ctx, rec.ID, updated.Version); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, id, version string }{
+		{"missing version", rec.ID, ""}, {"missing identity", "", "versioned"}, {"foreign identity", "other", "versioned"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Deliberately seed malformed metadata via the Store fixture, not through
+			// a public credential write path. Never adopt or repair it implicitly.
+			bad := DNSCredentialRecord{ID: tc.id, Provider: "fixture", Version: tc.version}
+			if err := putJSON(ctx, store, CollDNSCreds, rec.ID, bad); err != nil {
+				t.Fatal(err)
+			}
+			before, err := store.Get(ctx, CollDNSCreds, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			startCalls := calls
+			_, err = m.ListDNSCredentials(ctx)
+			if !errors.Is(err, ErrValidation) {
+				t.Fatal("malformed profile was listed", err)
+			}
+			_, err = m.resolveDNSProviderDetails(ctx, "alias", rec.ID)
+			if !errors.Is(err, ErrValidation) {
+				t.Fatal("malformed profile was resolved", err)
+			}
+			items, err := m.Preflight(ctx, CertificateRecord{ID: "cert", CA: CALetsEncrypt, Domains: []string{"example.test"}, ChallengeType: ChallengeDNS01, DNSProvider: "alias", DNSCredentialID: rec.ID})
+			if err != nil || !slices.ContainsFunc(items, func(p PreflightItem) bool { return p.Check == "dns_credentials" && p.Status == "error" }) {
+				t.Fatal("preflight accepted malformed profile", err)
+			}
+			_, err = m.SaveDNSCredential(ctx, rec)
+			if !errors.Is(err, ErrValidation) {
+				t.Fatal("malformed profile was rewritten", err)
+			}
+			_, err = m.UpdateDNSCredential(ctx, rec, "versioned")
+			if !errors.Is(err, ErrValidation) {
+				t.Fatal("malformed profile was patched", err)
+			}
+			if err := m.DeleteDNSCredentialVersion(ctx, rec.ID, "versioned"); !errors.Is(err, ErrValidation) {
+				t.Fatal("malformed profile acquired a version", err)
+			}
+			after, err := store.Get(ctx, CollDNSCreds, rec.ID)
+			if err != nil || before.Revision != after.Revision || !bytes.Equal(before.Data, after.Data) || calls != startCalls {
+				t.Fatal("malformed metadata was changed or used", err)
+			}
+			// Explicit unconditional SDK deletion remains an operator repair,
+			// rather than an automatically inferred version or migration.
+			if err := m.DeleteDNSCredential(ctx, rec.ID); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
