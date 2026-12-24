@@ -3,8 +3,8 @@ module github.com/fastabc/fastcert/dns/libdns/route53
 go 1.25.5
 
 require (
-	github.com/fastabc/fastcert v0.0.0
-	github.com/fastabc/fastcert/dns/libdns v0.0.0
+	github.com/fastabc/fastcert v0.2.0
+	github.com/fastabc/fastcert/dns/libdns v0.2.0
 	github.com/libdns/route53 v1.6.3
 )
 
@@ -64,7 +64,3 @@ require (
 	golang.org/x/time v0.15.0 // indirect
 	golang.org/x/tools v0.48.0 // indirect
 )
-
-replace github.com/fastabc/fastcert => ../../..
-
-replace github.com/fastabc/fastcert/dns/libdns => ..

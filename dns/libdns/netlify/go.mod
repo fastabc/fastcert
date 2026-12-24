@@ -3,8 +3,8 @@ module github.com/fastabc/fastcert/dns/libdns/netlify
 go 1.25.5
 
 require (
-	github.com/fastabc/fastcert v0.0.0
-	github.com/fastabc/fastcert/dns/libdns v0.0.0
+	github.com/fastabc/fastcert v0.2.0
+	github.com/fastabc/fastcert/dns/libdns v0.2.0
 	github.com/libdns/netlify v1.2.0
 )
 
@@ -69,7 +69,3 @@ require (
 	golang.org/x/tools v0.48.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
-
-replace github.com/fastabc/fastcert => ../../..
-
-replace github.com/fastabc/fastcert/dns/libdns => ..

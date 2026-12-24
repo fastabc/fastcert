@@ -3,8 +3,8 @@ module github.com/fastabc/fastcert/dns/libdns/linode
 go 1.25.5
 
 require (
-	github.com/fastabc/fastcert v0.0.0
-	github.com/fastabc/fastcert/dns/libdns v0.0.0
+	github.com/fastabc/fastcert v0.2.0
+	github.com/fastabc/fastcert/dns/libdns v0.2.0
 	github.com/libdns/linode v0.5.0
 )
 
@@ -51,7 +51,3 @@ require (
 	golang.org/x/tools v0.48.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 )
-
-replace github.com/fastabc/fastcert => ../../..
-
-replace github.com/fastabc/fastcert/dns/libdns => ..

@@ -3,8 +3,8 @@ module github.com/fastabc/fastcert/dns/libdns/googleclouddns
 go 1.25.5
 
 require (
-	github.com/fastabc/fastcert v0.0.0
-	github.com/fastabc/fastcert/dns/libdns v0.0.0
+	github.com/fastabc/fastcert v0.2.0
+	github.com/fastabc/fastcert/dns/libdns v0.2.0
 	github.com/libdns/googleclouddns v1.2.0
 )
 
@@ -68,7 +68,3 @@ require (
 	google.golang.org/grpc v1.72.0 // indirect
 	google.golang.org/protobuf v1.36.6 // indirect
 )
-
-replace github.com/fastabc/fastcert => ../../..
-
-replace github.com/fastabc/fastcert/dns/libdns => ..
