@@ -42,6 +42,7 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 	}
 	stack := m.effectiveStack(run.settings)
 	httpClient := buildCAHTTPClient(m.ssrfPolicy, stack, m.trustedRoots, m.allowLoopback, m.allowPlainHTTP)
+	defer httpClient.CloseIdleConnections() // This transport belongs to this issuance, including failed Open.
 
 	sess, err := m.issuer.Open(ctx, AccountInput{
 		DirectoryURL: dirURL,
@@ -120,12 +121,18 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 	}
 
 	if order.Status != "valid" {
+		if order.Status == "invalid" {
+			return CertificateBundle{}, invalidOrderError(order)
+		}
+		observed := time.Now()
 		if err := run.fulfillAuthorizations(ctx, sess, order, stack); err != nil {
 			return CertificateBundle{}, err
 		}
 
 		// Poll order until ready or valid before finalizing.
-		order, err = run.waitOrder(ctx, sess, order.Location, "ready", "valid")
+		pollCtx, stop := context.WithTimeoutCause(ctx, acmePollBudget, errOrderPollBudget)
+		order, err = run.waitOrder(pollCtx, sess, order, run.op.Order.Location, observed, "ready", "valid")
+		stop()
 		if err != nil {
 			return CertificateBundle{}, err
 		}
@@ -156,19 +163,22 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		if err := run.assertOwnership(ctx); err != nil {
 			return CertificateBundle{}, err
 		}
-		finOrder, err := sess.FinalizeOrder(ctx, order.FinalizeURL, csrDER)
-		if err != nil {
+		// xacme may poll internally during FinalizeOrder; its network calls and
+		// any subsequent explicit polling share one deadline.
+		pollCtx, stop := context.WithTimeoutCause(ctx, acmePollBudget, errOrderPollBudget)
+		defer stop()
+		finOrder, err := sess.FinalizeOrder(pollCtx, order.FinalizeURL, csrDER)
+		if err = pollResult(pollCtx, err); err != nil {
 			return CertificateBundle{}, err
 		}
 		if finOrder.CertificateURL != "" {
 			run.op.Order.CertificateURL = finOrder.CertificateURL
 		}
-		order = finOrder
-		if order.Status != "valid" && order.Location != "" {
-			order, err = run.waitOrder(ctx, sess, order.Location, "valid")
-			if err != nil {
-				return CertificateBundle{}, err
-			}
+		// RFC 8555 does not require the finalize response to repeat the
+		// order Location. Always poll the known order, never the finalize URL.
+		order, err = run.waitOrder(pollCtx, sess, finOrder, run.op.Order.Location, time.Now(), "valid")
+		if err != nil {
+			return CertificateBundle{}, err
 		}
 		if order.CertificateURL == "" {
 			order.CertificateURL = run.op.Order.CertificateURL
@@ -461,11 +471,47 @@ func (run *flight) fulfillAuthorizations(ctx context.Context, sess Session, orde
 	return nil
 }
 
+const acmePollBudget = 2 * time.Minute
+
+// An order exists but its final outcome was not observed. This classification
+// preserves its locator and blocks a new order until the operator reconciles it.
+var errOrderPollBudget = &DiagnosticError{
+	Detail: "ACME order polling budget exhausted; reconcile the existing order before retrying",
+	Err:    context.DeadlineExceeded,
+}
+
+func pollResult(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	return err
+}
+
+func waitPoll(ctx context.Context, delay time.Duration, exhausted error) error {
+	if err := pollResult(ctx, nil); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && delay >= time.Until(deadline) {
+		return exhausted // never shorten a CA's minimum wait
+	}
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return pollResult(ctx, nil)
+}
+
 func (run *flight) waitAuthorization(ctx context.Context, sess Session, authURL string) error {
-	deadline := time.Now().Add(2 * time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, acmePollBudget)
+	defer cancel()
 	for {
 		auth, err := sess.GetAuthorization(ctx, authURL)
-		if err != nil {
+		if err = pollResult(ctx, err); err != nil {
 			return err
 		}
 		switch auth.Status {
@@ -479,46 +525,44 @@ func (run *flight) waitAuthorization(ctx context.Context, sess Session, authURL 
 			}
 			return ErrInvalidOrder
 		}
-		if time.Now().After(deadline) {
-			return context.DeadlineExceeded
-		}
-		timer := time.NewTimer(run.manager.pollInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if err := waitPoll(ctx, run.manager.pollInterval, context.DeadlineExceeded); err != nil {
+			return err
 		}
 	}
 }
 
-func (run *flight) waitOrder(ctx context.Context, sess Session, orderURL string, wantStatuses ...string) (Order, error) {
-	deadline := time.Now().Add(2 * time.Minute)
+func invalidOrderError(order Order) error {
+	if order.Problem != nil {
+		return order.Problem
+	}
+	return ErrInvalidOrder
+}
+
+// observed is when the response arrived: time spent validating authorizations
+// already counts towards the first poll. Terminal responses need no extra GET.
+func (run *flight) waitOrder(ctx context.Context, sess Session, order Order, url string, observed time.Time, want ...string) (Order, error) {
 	for {
-		order, err := sess.GetOrder(ctx, orderURL)
-		if err != nil {
+		if err := pollResult(ctx, nil); err != nil {
 			return Order{}, err
 		}
-		for _, want := range wantStatuses {
-			if order.Status == want {
-				return order, nil
-			}
+		if slices.Contains(want, order.Status) {
+			return order, nil
 		}
 		if order.Status == "invalid" {
-			if order.Problem != nil {
-				return Order{}, order.Problem
-			}
+			return Order{}, invalidOrderError(order)
+		}
+		if url == "" {
 			return Order{}, ErrInvalidOrder
 		}
-		if time.Now().After(deadline) {
-			return Order{}, context.DeadlineExceeded
+		interval := max(run.manager.pollInterval, order.RetryAfter)
+		if err := waitPoll(ctx, interval-time.Since(observed), errOrderPollBudget); err != nil {
+			return Order{}, err
 		}
-		timer := time.NewTimer(run.manager.pollInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return Order{}, ctx.Err()
-		case <-timer.C:
+		var err error
+		order, err = sess.GetOrder(ctx, url)
+		if err = pollResult(ctx, err); err != nil {
+			return Order{}, err
 		}
+		observed = time.Now()
 	}
 }

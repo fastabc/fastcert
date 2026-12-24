@@ -1,6 +1,7 @@
 package xacme
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/pem"
@@ -204,22 +205,30 @@ func (s *session) FinalizeOrder(ctx context.Context, finalizeURL string, csrDER 
 }
 
 func (s *session) DownloadCertificate(ctx context.Context, certURL string) ([]byte, error) {
-	if !strings.HasPrefix(certURL, "inline://") {
-		if der, err := s.client.FetchCert(ctx, certURL, true); err == nil && len(der) > 0 {
-			var chainPEM []byte
-			for _, raw := range der {
-				chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})...)
-			}
-			return chainPEM, nil
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
-	cached := append([]byte(nil), s.certs[certURL]...)
+	cached := bytes.Clone(s.certs[certURL])
 	s.mu.Unlock()
 	if len(cached) > 0 {
-		return cached, nil
+		return cached, nil // FinalizeOrder already obtained this exact chain.
 	}
-	return nil, errors.New("xacme: certificate bundle unavailable")
+	if certURL == "" || strings.HasPrefix(certURL, "inline://") {
+		return nil, errors.New("xacme: certificate bundle unavailable")
+	}
+	der, err := s.client.FetchCert(ctx, certURL, true)
+	if err != nil {
+		return nil, translateError(err)
+	}
+	if len(der) == 0 {
+		return nil, errors.New("xacme: certificate bundle unavailable")
+	}
+	var chainPEM []byte
+	for _, raw := range der {
+		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})...)
+	}
+	return chainPEM, nil
 }
 
 func toOrder(o *xacme.Order) fastcert.Order {

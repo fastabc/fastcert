@@ -343,6 +343,9 @@ func (run *flight) execute(ctx context.Context) (err error) {
 				if errors.Is(err, ErrOrderUnconfirmed) {
 					return err
 				}
+				if errors.Is(err, errOrderPollBudget) {
+					return run.finishFailure(ctx, StateUnknown, "order_poll_timeout", err)
+				}
 				return run.failIssue(ctx, run.failureCode(err), err)
 			}
 		}
