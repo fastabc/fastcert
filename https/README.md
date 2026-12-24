@@ -1,6 +1,6 @@
 # Embeddable HTTPS runtime
 
-[简体中文](README.zh.md) · [FastCert core](../README.md)
+[简体中文](README.zh.md) · [FastCert core](../README.md) · [Cookbook](../docs/cookbook/README.md)
 
 `github.com/fastabc/fastcert/https` is an optional Go 1.26+ module for an **explicit finite allowlist of canonical HTTPS origins**. It owns transport setup, validation and certificate lifetime; the application owns the HTTP server, configured public-origin policy, request Origin/CSRF checks, authentication, forwarded-header trust, business readiness, and HTTP shutdown. It does not provide a reverse proxy, management API, or dynamic multi-tenant certificate service.
 

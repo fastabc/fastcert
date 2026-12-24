@@ -1,11 +1,11 @@
 # FastCert 存储与证书文件发布契约
 
-[English](storage.md) · 中文
+[English](storage.md) · 中文 · [Cookbook 索引](README.zh.md)
 
 FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文件落盘（`Publisher` / CLI 导出）**清晰解耦：
 
 - **内部状态账本（`Store`）**：保存证书配置与采纳状态、完整证书链与私钥（`CertificateBundle`）、ACME 账号、崩溃恢复检查点（`OrderCheckpoint`）及 DNS 凭据等，是系统唯一的持久化事实源。
-- **外部文件发布（`Publisher` / CLI `certExporter`）**：按需将已验证且采纳的证书材料原子写入宿主机目录，供反向代理、独立进程或 `tlsstore.ServingFileSource` 消费。
+- **外部文件发布（`Publisher` / CLI `certExporter`）**：按需将已验证的证书材料写入宿主机目录，供反向代理、独立进程或 `tlsstore.ServingFileSource` 消费。部署钩子可以在采纳前发布已验证的**候选证书**；后续管理导出使用已采纳 bundle。文件落盘不代表进程已加载，也不代表 Manager 已采纳。
 
 ---
 
@@ -13,7 +13,7 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
 
 ### 逻辑集合
 
-`FileStore`、`store/sql` 与 `MemoryStore` 共享 9 个逻辑集合（定义见 [`types.go`](../types.go)）：
+`FileStore`、`store/sql` 与 `MemoryStore` 共享 9 个逻辑集合（定义见 [`types.go`](../../types.go)）：
 
 | 集合名 | 常量 | 主键（`id`） | 用途 |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
 
 ### 1. 本地文件存储：`FileStore`
 
-实现见 [`store_file.go`](../store_file.go) 与 [`store_file_journal.go`](../store_file_journal.go)。
+实现见 [`store_file.go`](../../store_file.go) 与 [`store_file_journal.go`](../../store_file_journal.go)。
 
 #### 目录与文件布局
 
@@ -62,7 +62,7 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
 }
 ```
 
-- **配置 `Sealer` 时**（默认 [`SecretBoxSealer`](../sealer_default.go)，版本化 AES-256-GCM）：载荷加密后写入 `ciphertext`，并将 `fastcert_file/<len(collection)>:<collection>/<id>` 作为 AEAD AAD 绑定记录身份，防止跨集合或跨 ID 替换密文。
+- **配置 `Sealer` 时**（例如 [`SecretBoxSealer`](../../sealer_default.go)，版本化 AES-256-GCM）：载荷加密后写入 `ciphertext`，并将 `fastcert_file/<len(collection)>:<collection>/<id>` 作为 AEAD AAD 绑定记录身份，防止跨集合或跨 ID 替换密文。
 - **未配置 `Sealer` 时**：载荷以明文 JSON 字节数组（Base64 编码）写入 `plaintext`，`encrypted` 为 `false`。如果库中已有加密记录但未提供 `Sealer`，读取与写入均会显式报错，不会静默覆写或重置版本号。
 
 #### 原子提交、崩溃恢复与只读诊断
@@ -75,7 +75,7 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
 
 ### 2. SQL 数据库存储：`store/sql`
 
-实现见 [`store/sql/schema.go`](../store/sql/schema.go)、[`store/sql/store.go`](../store/sql/store.go) 与 [`store/sql/lease.go`](../store/sql/lease.go)。
+实现见 [`store/sql/schema.go`](../../store/sql/schema.go)、[`store/sql/store.go`](../../store/sql/store.go) 与 [`store/sql/lease.go`](../../store/sql/lease.go)。
 
 - 基于纯标准库 `database/sql`，支持 `DialectSQLite`（默认）、`DialectPostgres` 与 `DialectMySQL`。
 - **主账本表**（默认表名 `fastcert_ledger`，可用 `WithTableName` 自定义）：
@@ -83,7 +83,7 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
   - 配置 `Sealer` 时使用 AEAD 加密存入 `ciphertext`，默认 AAD 为 `<table>/<len(collection)>:<collection>/<id>`（可通过 `WithAADFunc` 覆盖）；未配置 `Sealer` 时仅作标准 Base64 编码（仅限非敏感测试）。
   - 写事务通过 `Fence` 写入 `CollFences` 的 256 个 SHA-256 桶实现数据库内并发串行化。
 - **可选分布式租约表**（默认表名 `fastcert_ledger_leases`，通过 `MigrateLeases` 与 `NewLeaser` 启用）：
-  - 字段：`name`（主键）、`owner`、`expires_at_ms`，用于多副本部署下的续期选主。
+  - 字段：`name`（主键）、`owner`、`expires_at_ms`，用于多副本部署的维护任务选主。物理 `owner` 字段保存本次租约获取的独立令牌，租约对象则报告配置的副本身份。
 
 ---
 
@@ -91,7 +91,7 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
 
 ### 1. `publisher.VersionedPublisher`（推荐生产原子切换）
 
-实现见 [`publisher/versioned.go`](../publisher/versioned.go)。
+实现见 [`publisher/versioned.go`](../../publisher/versioned.go)。
 
 ```text
 <baseDir>/<id>/                                               # 0700，受 allowedRoots 白名单约束
@@ -108,12 +108,12 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
 - **根目录白名单**：构造时通过 `allowedRoots` 固定允许写入的根目录，并校验路径为规范绝对路径、归属当前运维用户且权限符合 `fsx.OperatorManaged`。
 - **禁止执行 Shell**：`Publish` 明确拒绝非空 `reload_cmd`。
 - **两阶段与单调演进**：支持拆分 `Stage` → `Promote` → `Prune` 或单锁 `Publish`；基于实际 DER/证书链重新校验指纹与密钥对，拒绝低于或冲突于当前代数的回退覆盖。
-- **崩溃语义与旧版本保留**：重命名后目录 `fsync` 失败会返回 `ErrPublishPending`，需对账 `Current`/`Promote` 而非盲目回滚；成功切换后自动清理更旧版本，但始终保留 **`current` 及紧邻的前驱版本**。
+- **崩溃语义与旧版本保留**：重命名后目录 `fsync` 失败会返回 `ErrPublishPending`，需对账 `Current`/`Promote` 而非盲目回滚；成功切换后清理保留 **`current` 及其直接上一代**。清理失败可能残留更早代次，应查看 `PromoteResult.PruneError`，持匹配回执调用 `Prune` 重试，不要任意删除。
 - **审计门禁**：配置 `AuditHook` 时采用 fail-closed，审计拒绝则不落盘。
 
 ### 2. `publisher.FlatPublisher`（扁平目录镜像）
 
-实现见 [`publisher/flat.go`](../publisher/flat.go)。
+实现见 [`publisher/flat.go`](../../publisher/flat.go)。
 
 ```text
 <root>/
@@ -129,7 +129,7 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
 
 ### 3. CLI 导出与默认目录
 
-实现见 [`cmd/fastcert/internal/cli/config.go`](../cmd/fastcert/internal/cli/config.go)、[`manager.go`](../cmd/fastcert/internal/cli/manager.go) 与 [`output.go`](../cmd/fastcert/internal/cli/output.go)。
+实现见 [`cmd/fastcert/internal/cli/config.go`](../../cmd/fastcert/internal/cli/config.go)、[`manager.go`](../../cmd/fastcert/internal/cli/manager.go) 与 [`output.go`](../../cmd/fastcert/internal/cli/output.go)。
 
 - 默认工作目录 `--path` 为 `.fastcert`，内部 `FileStore` 位于 `<path>/state/`（可通过 `--sealer-key-file` 或 `--sealer-key-env` 启用 AES-256-GCM 静态加密）。
 - 导出根目录 `--out` 默认与 `--path` 相同，支持 `--layout lego|flat|versioned`：
@@ -139,16 +139,16 @@ FastCert 将证书的**内部状态持久化（`Store`）**与**外部 PEM 文�
     - `<base>.issuer.crt`（`0644`，中间链，存在时写入）
     - `<base>.json`（`0644`，含 `domain`、`cert_id`、`certUrl`、`generation`、`sans`、`ips`、`key_type`、`issuer`、`not_before`、`not_after`、`sha256_fingerprint`）
   - **`flat`** / **`versioned`**：分别直接委托给 `publisher.FlatPublisher` 与 `publisher.VersionedPublisher`。
-- CLI 的具体参数与导出命令参见 [cmd/fastcert/README.zh.md](../cmd/fastcert/README.zh.md)。
+- CLI 的具体参数与导出命令参见 [cmd/fastcert/README.zh.md](../../cmd/fastcert/README.zh.md)。
 
 ---
 
 ## 三、嵌入式 HTTPS 与运行时消费
 
-- **嵌入式 `https` 模块（ACME 模式）**（[`https/acme.go`](../https/acme.go)、[`https/acme_settings.go`](../https/acme_settings.go)）：
+- **嵌入式 `https` 模块（ACME 模式）**（[`https/acme.go`](../../https/acme.go)、[`https/acme_settings.go`](../../https/acme_settings.go)）：
   - 强制要求绝对路径的 `StateDir` 和 `SealKeyFile`，并持有状态目录锁。
   - 证书仅以加密形式持久化在 `FileStore` 中，签发/续期后经内存 `DeployHook` 直接更新运行期 TLS 槽位，**不额外向磁盘导出明文 PEM**。
-- **磁盘 PEM 消费端（`tlsstore.OpenServingFileSource`）**（[`tlsstore/serving_file.go`](../tlsstore/serving_file.go)）：
+- **磁盘 PEM 消费端（`tlsstore.OpenServingFileSource`）**（[`tlsstore/serving_file.go`](../../tlsstore/serving_file.go)）：
   - 可直接消费同目录常规文件（`CertPath` / `KeyPath`），或通过 `RootDir` 指向 `VersionedPublisher` 的稳定目录消费 `current -> versions/<id>` 原子轮换。
   - 默认每 10 分钟轮询校验并热切换新完整握手证书；新文件校验失败时保留最后有效证书，直到链中成员过期。
 

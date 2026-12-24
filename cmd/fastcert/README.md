@@ -187,7 +187,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 ## Output Layouts & State Storage
 
-Internal ACME accounts, crash-safe order checkpoints, run history, and saved DNS credentials live in `<path>/state` (a `0700` `FileStore` with cross-process locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry. For full `FileStore`, `store/sql`, and `publisher` layout and recovery contracts, see [docs/storage.md](../../docs/storage.md).
+Internal ACME accounts, crash-safe order checkpoints, run history, and saved DNS credentials live in `<path>/state` (a `0700` `FileStore` with cross-process locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry. For full `FileStore`, `store/sql`, and `publisher` layout and recovery contracts, see [docs/cookbook/storage.md](../../docs/cookbook/storage.md).
 
 ### Output Layouts (`--layout`)
 

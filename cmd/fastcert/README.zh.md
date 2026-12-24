@@ -187,7 +187,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 ## 输出布局与本地状态存储
 
-内部 ACME 账号、崩溃安全检查点、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带跨进程文件锁的 `FileStore`）。证书文件通过 `DeployHook` + `DeployReceipt` 校验后原子落盘；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。完整的 `FileStore`、`store/sql` 与发布器磁盘契约见 [docs/storage.zh.md](../../docs/storage.zh.md)。
+内部 ACME 账号、崩溃安全检查点、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带跨进程文件锁的 `FileStore`）。证书文件通过 `DeployHook` + `DeployReceipt` 校验后原子落盘；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。完整的 `FileStore`、`store/sql` 与发布器磁盘契约见 [docs/cookbook/storage.zh.md](../../docs/cookbook/storage.zh.md)。
 
 ### 三种输出布局（`--layout`）
 

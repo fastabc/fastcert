@@ -1,6 +1,6 @@
 # 可嵌入 HTTPS 运行时
 
-[English](README.md) · [FastCert 内核](../README.zh.md)
+[English](README.md) · [FastCert 内核](../README.zh.md) · [Cookbook](../docs/cookbook/README.zh.md)
 
 `github.com/fastabc/fastcert/https` 是可选 Go 1.26+ 子模块，为**显式、有限的规范 HTTPS Origin 白名单**提供传输装配、证书验证与生命周期。应用仍负责 HTTP Server、公网 Origin 策略、请求 Origin/CSRF 校验、鉴权、可信转发头、业务就绪与 HTTP 排空关闭。该模块不是反向代理、证书管理 API 或多租户动态证书服务。
 

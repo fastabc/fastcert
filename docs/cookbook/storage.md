@@ -1,11 +1,11 @@
 # FastCert Storage and Certificate Publishing Contract
 
-English · [中文](storage.zh.md)
+English · [中文](storage.zh.md) · [Cookbook](README.md)
 
 FastCert separates **internal state persistence (`Store`)** from **external PEM file publishing (`Publisher` / CLI export)**:
 
 - **Internal state ledger (`Store`)**: persists certificate records, adopted certificate chains and private keys (`CertificateBundle`), ACME accounts, crash-safe order checkpoints (`OrderCheckpoint`), and DNS credentials. This is the single source of truth.
-- **External file publishing (`Publisher` / CLI `certExporter`)**: atomically writes verified, adopted PEM materials to host directories for reverse proxies, external processes, or `tlsstore.ServingFileSource`.
+- **External file publishing (`Publisher` / CLI `certExporter`)**: writes verified PEM materials to host directories for reverse proxies, external processes, or `tlsstore.ServingFileSource`. A deployment hook may publish a verified **candidate** before adoption; a later managed export uses the adopted bundle. File publication alone is not proof that a process loaded the certificate or that the Manager adopted it.
 
 ---
 
@@ -13,7 +13,7 @@ FastCert separates **internal state persistence (`Store`)** from **external PEM 
 
 ### Logical Collections
 
-`FileStore`, `store/sql`, and `MemoryStore` share 9 logical collections (defined in [`types.go`](../types.go)):
+`FileStore`, `store/sql`, and `MemoryStore` share 9 logical collections (defined in [`types.go`](../../types.go)):
 
 | Collection | Constant | Key (`id`) | Purpose |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ FastCert separates **internal state persistence (`Store`)** from **external PEM 
 
 ### 1.1 Local Filesystem Store: `FileStore`
 
-Implemented in [`store_file.go`](../store_file.go) and [`store_file_journal.go`](../store_file_journal.go).
+Implemented in [`store_file.go`](../../store_file.go) and [`store_file_journal.go`](../../store_file_journal.go).
 
 #### Directory and File Layout
 
@@ -62,7 +62,7 @@ Each `.json` file stores a `fileEnvelope`:
 }
 ```
 
-- **With a `Sealer`** (default [`SecretBoxSealer`](../sealer_default.go), versioned AES-256-GCM): payloads are sealed into `ciphertext` with AEAD AAD bound to `fastcert_file/<len(collection)>:<collection>/<id>` to prevent cross-collection or cross-ID record swapping.
+- **With a `Sealer`** (for example [`SecretBoxSealer`](../../sealer_default.go), versioned AES-256-GCM): payloads are sealed into `ciphertext` with AEAD AAD bound to `fastcert_file/<len(collection)>:<collection>/<id>` to prevent cross-collection or cross-ID record swapping.
 - **Without a `Sealer`**: raw payload bytes are stored in `plaintext` (Base64-encoded by JSON) with `encrypted: false`. Opening encrypted records without a `Sealer` fails explicitly rather than silently overwriting or resetting revisions.
 
 #### Atomic Commits, Crash Recovery, and Read-Only Diagnostics
@@ -75,7 +75,7 @@ Each `.json` file stores a `fileEnvelope`:
 
 ### 1.2 SQL Database Store: `store/sql`
 
-Implemented in [`store/sql/schema.go`](../store/sql/schema.go), [`store/sql/store.go`](../store/sql/store.go), and [`store/sql/lease.go`](../store/sql/lease.go).
+Implemented in [`store/sql/schema.go`](../../store/sql/schema.go), [`store/sql/store.go`](../../store/sql/store.go), and [`store/sql/lease.go`](../../store/sql/lease.go).
 
 - Built purely on standard-library `database/sql`, supporting `DialectSQLite` (default), `DialectPostgres`, and `DialectMySQL`.
 - **Ledger table** (default `fastcert_ledger`, configurable via `WithTableName`):
@@ -83,7 +83,7 @@ Implemented in [`store/sql/schema.go`](../store/sql/schema.go), [`store/sql/stor
   - With a `Sealer`, values are AEAD-sealed with default AAD `<table>/<len(collection)>:<collection>/<id>` (overridable via `WithAADFunc`). Without a `Sealer`, values fall back to standard Base64 encoding (non-sensitive tests only).
   - Transactions serialize concurrent writers in-database by fencing into 256 SHA-256 buckets in `CollFences`.
 - **Optional distributed lease table** (default `fastcert_ledger_leases`, created via `MigrateLeases` and used by `NewLeaser`):
-  - Columns: `name` (primary key), `owner`, `expires_at_ms`, for multi-replica renewal leader election.
+  - Columns: `name` (primary key), `owner`, `expires_at_ms`, for multi-replica maintenance leadership. The physical `owner` column stores the per-acquisition lease token; the configured replica identity is reported by the lease object.
 
 ---
 
@@ -91,7 +91,7 @@ Implemented in [`store/sql/schema.go`](../store/sql/schema.go), [`store/sql/stor
 
 ### 2.1 `publisher.VersionedPublisher` (Recommended for Production)
 
-Implemented in [`publisher/versioned.go`](../publisher/versioned.go).
+Implemented in [`publisher/versioned.go`](../../publisher/versioned.go).
 
 ```text
 <baseDir>/<id>/                                               # 0700, constrained by allowedRoots
@@ -108,12 +108,12 @@ Key guarantees and security boundaries:
 - **Allowlisted roots**: `allowedRoots` restricts destination paths; directories must be clean absolute paths owned by the operator and compliant with `fsx.OperatorManaged`.
 - **No shell execution**: `Publish` rejects any non-empty `reload_cmd`.
 - **Two-phase and monotonic promotions**: supports `Stage` → `Promote` → `Prune` as well as single-lock `Publish`; re-verifies the X.509 chain, fingerprint, and keypair from DER bytes, and rejects stale or lower-generation regressions.
-- **Durability and retention**: a post-rename directory sync error returns `ErrPublishPending` (reconcile `Current`/`Promote` rather than blindly rolling back). After durable promotion, older generations are pruned while always retaining **`current` and its immediate predecessor**.
+- **Durability and retention**: a post-rename directory sync error returns `ErrPublishPending` (reconcile `Current`/`Promote` rather than blindly rolling back). After durable promotion, cleanup retains **`current` and its immediate predecessor**. Cleanup failure may leave older generations; inspect `PromoteResult.PruneError` and retry with the matching `Prune` receipt, not an arbitrary deletion.
 - **Audit gate**: when an `AuditHook` is configured, publication fails closed if the hook rejects the request.
 
 ### 2.2 `publisher.FlatPublisher` (Flat Directory Mirror)
 
-Implemented in [`publisher/flat.go`](../publisher/flat.go).
+Implemented in [`publisher/flat.go`](../../publisher/flat.go).
 
 ```text
 <root>/
@@ -129,7 +129,7 @@ Implemented in [`publisher/flat.go`](../publisher/flat.go).
 
 ### 2.3 CLI Export and Default Paths
 
-Implemented in [`cmd/fastcert/internal/cli/config.go`](../cmd/fastcert/internal/cli/config.go), [`manager.go`](../cmd/fastcert/internal/cli/manager.go), and [`output.go`](../cmd/fastcert/internal/cli/output.go).
+Implemented in [`cmd/fastcert/internal/cli/config.go`](../../cmd/fastcert/internal/cli/config.go), [`manager.go`](../../cmd/fastcert/internal/cli/manager.go), and [`output.go`](../../cmd/fastcert/internal/cli/output.go).
 
 - Default `--path` is `.fastcert`; the internal `FileStore` lives at `<path>/state/` (optionally encrypted via `--sealer-key-file` or `--sealer-key-env`).
 - Export directory `--out` defaults to `--path` and supports `--layout lego|flat|versioned`:
@@ -139,16 +139,16 @@ Implemented in [`cmd/fastcert/internal/cli/config.go`](../cmd/fastcert/internal/
     - `<base>.issuer.crt` (`0644`, intermediate chain when present)
     - `<base>.json` (`0644`, metadata including `domain`, `cert_id`, `certUrl`, `generation`, `sans`, `ips`, `key_type`, `issuer`, `not_before`, `not_after`, `sha256_fingerprint`)
   - **`flat`** and **`versioned`**: delegate directly to `publisher.FlatPublisher` and `publisher.VersionedPublisher`.
-- See [cmd/fastcert/README.md](../cmd/fastcert/README.md) for CLI flags and export commands.
+- See [cmd/fastcert/README.md](../../cmd/fastcert/README.md) for CLI flags and export commands.
 
 ---
 
 ## 3. Embedded `https` Runtime and Disk Consumption
 
-- **Embedded `https` ACME mode** ([`https/acme.go`](../https/acme.go), [`https/acme_settings.go`](../https/acme_settings.go)):
+- **Embedded `https` ACME mode** ([`https/acme.go`](../../https/acme.go), [`https/acme_settings.go`](../../https/acme_settings.go)):
   - Requires absolute `StateDir` and `SealKeyFile` paths and holds an exclusive directory lock on `StateDir`.
   - Persists certificates only in the encrypted `FileStore` and updates in-memory TLS slots through `DeployHook` without exporting plaintext PEM files to disk.
-- **Disk PEM consumer (`tlsstore.OpenServingFileSource`)** ([`tlsstore/serving_file.go`](../tlsstore/serving_file.go)):
+- **Disk PEM consumer (`tlsstore.OpenServingFileSource`)** ([`tlsstore/serving_file.go`](../../tlsstore/serving_file.go)):
   - Consumes regular files in one directory (`CertPath` / `KeyPath`) or atomic `current -> versions/<id>` rotations under a stable `RootDir` managed by `VersionedPublisher`.
   - Polls and validates every 10 minutes by default; invalid replacements keep the last verified chain active until a chain member expires.
 
