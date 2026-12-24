@@ -22,6 +22,9 @@ for tags in "" fastcert_acme fastcert_acme,dns_cloudflare fastcert_acme,dns_tenc
     $0 ~ /^github[.]com\/fastabc\/fastcert\/dns\// { print; bad=1; next }
     $0=="github.com/fastabc/fastcert" || $0 ~ /^github[.]com\/fastabc\/fastcert\/issuer\/xacme(\/|$)/ { next }
     $0 ~ /^golang[.]org\/x\/(crypto|sys)(\/|$)/ { next }
+    # miekg/dns selects these socket packages on some platforms.
+    # Keep x/net out of the non-DNS closure, and admit only these paths.
+    $0 ~ /^golang[.]org\/x\/net\/(bpf|internal\/(iana|socket)|ipv4|ipv6)$/ { if (!dns) { print; bad=1 }; next }
     $0 ~ /^github[.]com\/libdns\/cloudflare(\/|$)/ { if (!cfExpected) { print; bad=1 }; next }
     $0 ~ /^github[.]com\/libdns\/tencentcloud(\/|$)/ { if (!tcExpected) { print; bad=1 }; next }
     $0 ~ /^github[.]com\/(libdns\/libdns|miekg\/dns)(\/|$)/ { if (!dns) { print; bad=1 }; next }
