@@ -93,13 +93,13 @@ func certInfoFromLeaf(cert *x509.Certificate, now time.Time) CertInfo {
 	sans = append(sans, dnsNames...)
 	sans = append(sans, ips...)
 
-	issueTo := cert.Subject.CommonName
-	if issueTo == "" && len(sans) > 0 {
-		issueTo = strings.Join(sans, ", ")
+	subjectDisplayName := cert.Subject.CommonName
+	if subjectDisplayName == "" && len(sans) > 0 {
+		subjectDisplayName = strings.Join(sans, ", ")
 	}
-	issueBy := cert.Issuer.CommonName
-	if issueBy == "" && len(cert.Issuer.Organization) > 0 {
-		issueBy = strings.Join(cert.Issuer.Organization, ", ")
+	issuerDisplayName := cert.Issuer.CommonName
+	if issuerDisplayName == "" && len(cert.Issuer.Organization) > 0 {
+		issuerDisplayName = strings.Join(cert.Issuer.Organization, ", ")
 	}
 
 	sum := sha256.Sum256(cert.Raw)
@@ -107,21 +107,21 @@ func certInfoFromLeaf(cert *x509.Certificate, now time.Time) CertInfo {
 	isSelfSigned := bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil
 
 	return CertInfo{
-		DNSNames:          dnsNames,
-		IPs:               ips,
-		SANs:              sans,
-		IsIPCert:          len(ips) > 0,
-		IsSelfSigned:      isSelfSigned,
-		IssueBy:           issueBy,
-		IssueTo:           issueTo,
-		KeyType:           describePublicKey(cert.PublicKey),
-		NotBefore:         cert.NotBefore.UTC(),
-		NotAfter:          cert.NotAfter.UTC(),
-		ExpiresInSeconds:  rem,
-		Present:           true,
-		Valid:             !now.Before(cert.NotBefore) && now.Before(cert.NotAfter),
-		Serial:            cert.SerialNumber.Text(16),
-		SHA256Fingerprint: strings.ToUpper(hex.EncodeToString(sum[:])),
+		DNSNames:           dnsNames,
+		IPs:                ips,
+		SANs:               sans,
+		IsIPCert:           len(ips) > 0,
+		IsSelfSigned:       isSelfSigned,
+		IssuerDisplayName:  issuerDisplayName,
+		SubjectDisplayName: subjectDisplayName,
+		KeyType:            describePublicKey(cert.PublicKey),
+		NotBefore:          cert.NotBefore.UTC(),
+		NotAfter:           cert.NotAfter.UTC(),
+		ExpiresInSeconds:   rem,
+		Present:            true,
+		Valid:              !now.Before(cert.NotBefore) && now.Before(cert.NotAfter),
+		Serial:             cert.SerialNumber.Text(16),
+		SHA256Fingerprint:  strings.ToUpper(hex.EncodeToString(sum[:])),
 	}
 }
 

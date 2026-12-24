@@ -155,7 +155,7 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 			return CertificateBundle{}, err
 		}
 		run.op.Order.KeyPEM = leafKeyPEM
-		run.op.Order.CSRDERR = csrDER
+		run.op.Order.CSRDER = csrDER
 		if err := run.checkpoint(ctx); err != nil {
 			return CertificateBundle{}, err
 		}

@@ -268,7 +268,7 @@ func TestFileStoreCandidateTransferCrash(t *testing.T) {
 				if e = unmarshalJSON(r.Data, &op); e != nil {
 					t.Fatal(e)
 				}
-				if len(op.Order.KeyPEM) > 0 || len(op.Order.CSRDERR) > 0 {
+				if len(op.Order.KeyPEM) > 0 || len(op.Order.CSRDER) > 0 {
 					t.Fatal("order unexpectedly owns candidate material")
 				}
 				if op.Candidate != nil {

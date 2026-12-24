@@ -252,7 +252,7 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 			if isActiveOperationState(op.State) {
 				return ErrConflict
 			}
-			if op.Candidate == nil && len(op.Order.KeyPEM) == 0 && len(op.Order.CSRDERR) == 0 {
+			if op.Candidate == nil && len(op.Order.KeyPEM) == 0 && len(op.Order.CSRDER) == 0 {
 				continue
 			}
 			op.releaseMaterial("delete")

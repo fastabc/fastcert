@@ -37,7 +37,7 @@ func TestOrdinaryCLIProjectionAndReadOnlyState(t *testing.T) {
 	if _, err = m.UpdateSettings(t.Context(), fastcert.Settings{NetworkStack: fastcert.NetworkStackIPv6Only, DefaultEAB: fastcert.EABConfig{KID: "fixture", HMACKey: "marker-default"}}); err != nil {
 		t.Fatal(err)
 	}
-	op := fastcert.Operation{OperationID: "fixture-run", CertID: "safe", State: fastcert.StateIssueFailed, ErrorDetail: "token=marker-detail https://marker-diag-user:marker-diag-pass@ca.example/path?key=marker-diag-query", Order: fastcert.OrderCheckpoint{Location: "https://ca.example/marker-order", KeyPEM: []byte("marker-key"), CSRDERR: []byte("marker-csr")}, ReconcileRequired: true, DNSRecords: []fastcert.PendingDNSRecord{{CleanupStatus: "cleanup_pending", CleanupMode: "manual", CleanupAttempts: 2, CleanupClaim: "marker-claim", CleanupError: "marker-cleanup-error", Value: "marker-dns", Metadata: map[string]string{"secret": "marker-metadata"}}}}
+	op := fastcert.Operation{OperationID: "fixture-run", CertID: "safe", State: fastcert.StateIssueFailed, ErrorDetail: "token=marker-detail https://marker-diag-user:marker-diag-pass@ca.example/path?key=marker-diag-query", Order: fastcert.OrderCheckpoint{Location: "https://ca.example/marker-order", KeyPEM: []byte("marker-key"), CSRDER: []byte("marker-csr")}, ReconcileRequired: true, DNSRecords: []fastcert.PendingDNSRecord{{CleanupStatus: "cleanup_pending", CleanupMode: "manual", CleanupAttempts: 2, CleanupClaim: "marker-claim", CleanupError: "marker-cleanup-error", Value: "marker-dns", Metadata: map[string]string{"secret": "marker-metadata"}}}}
 	raw, err := json.Marshal(op)
 	if err != nil {
 		t.Fatal(err)

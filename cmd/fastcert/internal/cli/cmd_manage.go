@@ -114,7 +114,7 @@ func cmdInspect(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime
 		fmt.Fprintf(rt.Stdout, "  IPs:         %s\n", strings.Join(rec.IPs, ", "))
 	}
 	if rec.CurrentInfo.Present {
-		fmt.Fprintf(rt.Stdout, "  Issuer:      %s\n", rec.CurrentInfo.IssueBy)
+		fmt.Fprintf(rt.Stdout, "  Issuer:      %s\n", rec.CurrentInfo.IssuerDisplayName)
 		fmt.Fprintf(rt.Stdout, "  KeyType:     %s\n", rec.CurrentInfo.KeyType)
 		fmt.Fprintf(rt.Stdout, "  Valid:       %s -> %s\n",
 			rec.CurrentInfo.NotBefore.UTC().Format(time.RFC3339),

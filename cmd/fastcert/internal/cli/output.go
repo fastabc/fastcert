@@ -158,7 +158,7 @@ func (e *certExporter) exportLego(certID, primary string, b fastcert.Certificate
 		SANs:              b.Info.SANs,
 		IPs:               b.Info.IPs,
 		KeyType:           b.Info.KeyType,
-		Issuer:            b.Info.IssueBy,
+		Issuer:            b.Info.IssuerDisplayName,
 		NotBefore:         b.Info.NotBefore,
 		NotAfter:          b.Info.NotAfter,
 		SHA256Fingerprint: b.Info.SHA256Fingerprint,

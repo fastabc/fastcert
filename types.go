@@ -206,21 +206,21 @@ type CertificateRecord struct {
 
 // CertInfo summarizes parsed X.509 certificate metadata.
 type CertInfo struct {
-	DNSNames          []string  `json:"dns_names,omitempty"`
-	IPs               []string  `json:"ips,omitempty"`
-	SANs              []string  `json:"sans,omitempty"`
-	IsIPCert          bool      `json:"is_ip_cert"`
-	IsSelfSigned      bool      `json:"is_self_signed"`
-	IssueBy           string    `json:"issue_by,omitempty"`
-	IssueTo           string    `json:"issue_to,omitempty"`
-	KeyType           string    `json:"key_type,omitempty"`
-	NotBefore         time.Time `json:"not_before,omitempty"`
-	NotAfter          time.Time `json:"not_after,omitempty"`
-	ExpiresInSeconds  int64     `json:"expires_in_seconds"`
-	Present           bool      `json:"present"`
-	Valid             bool      `json:"valid"`
-	Serial            string    `json:"serial,omitempty"`
-	SHA256Fingerprint string    `json:"sha256_fingerprint,omitempty"`
+	DNSNames           []string  `json:"dns_names,omitempty"`
+	IPs                []string  `json:"ips,omitempty"`
+	SANs               []string  `json:"sans,omitempty"`
+	IsIPCert           bool      `json:"is_ip_cert"`
+	IsSelfSigned       bool      `json:"is_self_signed"`
+	IssuerDisplayName  string    `json:"issuer_display_name,omitempty"`
+	SubjectDisplayName string    `json:"subject_display_name,omitempty"`
+	KeyType            string    `json:"key_type,omitempty"`
+	NotBefore          time.Time `json:"not_before,omitempty"`
+	NotAfter           time.Time `json:"not_after,omitempty"`
+	ExpiresInSeconds   int64     `json:"expires_in_seconds"`
+	Present            bool      `json:"present"`
+	Valid              bool      `json:"valid"`
+	Serial             string    `json:"serial,omitempty"`
+	SHA256Fingerprint  string    `json:"sha256_fingerprint,omitempty"`
 }
 
 // CertificateBundle holds a complete certificate chain, private key, and parsed metadata.
@@ -259,7 +259,7 @@ type OrderCheckpoint struct {
 	CertificateURL string   `json:"certificate_url,omitempty"`
 	Authorizations []string `json:"authorizations,omitempty"`
 	KeyPEM         []byte   `json:"key_pem,omitempty"`
-	CSRDERR        []byte   `json:"csr_der,omitempty"`
+	CSRDER         []byte   `json:"csr_der,omitempty"`
 	Profile        string   `json:"profile,omitempty"`
 }
 
@@ -267,7 +267,7 @@ type OrderCheckpoint struct {
 // protocol evidence used for diagnosis and uncertainty handling.
 func (o *OrderCheckpoint) releaseMaterial() {
 	o.KeyPEM = nil
-	o.CSRDERR = nil
+	o.CSRDER = nil
 }
 
 // PendingDNSRecord tracks a presented DNS-01 TXT record for crash recovery cleanup.

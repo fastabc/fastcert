@@ -130,7 +130,7 @@ func TestACMERecoveryMaterialHasOneOwner(t *testing.T) {
 					if e = json.Unmarshal(row.Data, &op); e != nil {
 						t.Fatal(e)
 					}
-					if len(op.Order.KeyPEM) != 0 || len(op.Order.CSRDERR) != 0 {
+					if len(op.Order.KeyPEM) != 0 || len(op.Order.CSRDER) != 0 {
 						t.Fatal("retired order still owns recovery material")
 					}
 					return op
@@ -145,7 +145,7 @@ func TestACMERecoveryMaterialHasOneOwner(t *testing.T) {
 					}
 					return fc.DeployReceipt{Generation: r.Generation, OperationID: r.OperationID, SHA256Fingerprint: oldFP}, nil
 				})
-				if public, e := m.GetRun(ctx, first.OperationID); e != nil || public.Candidate == nil || len(public.Candidate.KeyPEM) != 0 || len(public.Order.KeyPEM) != 0 || len(public.Order.CSRDERR) != 0 {
+				if public, e := m.GetRun(ctx, first.OperationID); e != nil || public.Candidate == nil || len(public.Candidate.KeyPEM) != 0 || len(public.Order.KeyPEM) != 0 || len(public.Order.CSRDER) != 0 {
 					t.Fatal("unsafe public run", e)
 				}
 				var release string

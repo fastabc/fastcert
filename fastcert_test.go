@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,20 @@ func TestCertInfoAndRenewal(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("GenerateSelfSigned: %v", err)
+	}
+	if bundle.Info.IssuerDisplayName == "" || bundle.Info.SubjectDisplayName == "" {
+		t.Fatal("certificate display names missing")
+	}
+	body, err := json.Marshal(bundle.Info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["issuer_display_name"] == nil || fields["subject_display_name"] == nil || fields["issue_by"] != nil || fields["issue_to"] != nil {
+		t.Fatal("unexpected certificate display-name contract")
 	}
 	if !bundle.Info.MatchesHost("example.com") || !bundle.Info.MatchesHost("api.example.com") {
 		t.Fatal("expected exact and single-label wildcard match")
@@ -175,23 +190,33 @@ func TestManagerStateMachineSafety(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. NTP clock guard rejects time before 2024.
-	oldMgr, _ := fastcert.New(fastcert.WithClock(func() time.Time {
+	oldMgr, err := fastcert.New(fastcert.WithClock(func() time.Time {
 		return time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	}))
-	_, _ = oldMgr.Configure(ctx, fastcert.CertificateRecord{
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldMgr.Configure(ctx, fastcert.CertificateRecord{
 		ID: "c-clock", Domains: []string{"clock.example.test"}, CA: fastcert.CASelfSigned, Enabled: true,
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := oldMgr.Issue(ctx, "c-clock", fastcert.IssueOptions{}); !errors.Is(err, fastcert.ErrSystemClockInvalid) {
 		t.Fatalf("expected ErrSystemClockInvalid, got %v", err)
 	}
 
 	// 2. Ambiguous NewOrder error marks StateUnknown (order_unconfirmed) and blocks blind re-order.
 	sess := &mockSession{newOrderErr: errors.New("connection reset")}
-	mgr, _ := fastcert.New(fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return sess }}))
-	_, _ = mgr.Configure(ctx, fastcert.CertificateRecord{
+	mgr, err := fastcert.New(fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return sess }}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Configure(ctx, fastcert.CertificateRecord{
 		ID: "c-ambig", Domains: []string{"ambig.example.test"}, CA: fastcert.CACustom,
 		CustomDirectoryURL: "https://ca.example.test/dir", Enabled: true,
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	op, err := mgr.Issue(ctx, "c-ambig", fastcert.IssueOptions{})
 	if !errors.Is(err, fastcert.ErrOrderUnconfirmed) || op.State != fastcert.StateUnknown {
 		t.Fatalf("expected StateUnknown + ErrOrderUnconfirmed, got state=%s err=%v", op.State, err)
@@ -205,7 +230,7 @@ func TestManagerStateMachineSafety(t *testing.T) {
 
 	// 3. DeployHook receipt mismatch preserves Candidate and next Issue retries deploy without re-issuing.
 	var deployAttempts int
-	mgr2, _ := fastcert.New(fastcert.WithDeployHook(func(_ context.Context, req fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
+	mgr2, err := fastcert.New(fastcert.WithDeployHook(func(_ context.Context, req fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
 		deployAttempts++
 		if deployAttempts == 1 {
 			return fastcert.DeployReceipt{OperationID: req.OperationID, Generation: req.Generation, SHA256Fingerprint: "WRONG"}, nil
@@ -216,9 +241,14 @@ func TestManagerStateMachineSafety(t *testing.T) {
 			SHA256Fingerprint: req.Bundle.Info.SHA256Fingerprint,
 		}, nil
 	}))
-	_, _ = mgr2.Configure(ctx, fastcert.CertificateRecord{
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr2.Configure(ctx, fastcert.CertificateRecord{
 		ID: "c-deploy", Domains: []string{"deploy.example.test"}, CA: fastcert.CASelfSigned, Enabled: true,
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	op1, err := mgr2.Issue(ctx, "c-deploy", fastcert.IssueOptions{})
 	if err == nil || op1.State != fastcert.StateDeployFailed {
 		t.Fatalf("expected StateDeployFailed on receipt mismatch, got state=%s err=%v", op1.State, err)
@@ -243,7 +273,7 @@ func TestManagerStateMachineSafety(t *testing.T) {
 		t.Fatalf("expected reload_cmd rejection, got %v", err)
 	}
 
-	// 5. HTTP-01 handler rejects query string and serves exact active token.
+	// 5. HTTP-01 handler rejects query strings.
 	validTok := "abcdefghijklmnopqrstuv1234"
 	req := httptest.NewRequest(http.MethodGet, fastcert.HTTP01Prefix+validTok+"?x=1", nil)
 	req.Host = "example.test"
@@ -258,7 +288,10 @@ func TestFailedOrderCheckpoints(t *testing.T) {
 	for _, valid := range []bool{true, false} {
 		sess := &mockSession{alreadyValid: valid}
 		store := fastcert.NewMemoryStore()
-		m, _ := fastcert.New(fastcert.WithStore(store), fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return sess }}))
+		m, err := fastcert.New(fastcert.WithStore(store), fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return sess }}))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := m.Configure(t.Context(), fastcert.CertificateRecord{
 			ID: "order", Domains: []string{"order.example.test"}, Enabled: true,
 		}); err != nil {
