@@ -16,13 +16,15 @@ POST creates only (duplicate ID: 409). GET/list return `version`; single GET/POS
 
 ### Issuance
 
-`POST /certificates/{id}/issue` returns 202 and durable `operation_id`, not a completed certificate. Check `GET /certificates/{id}/runs/{runId}` or its `/events` stream; disconnect is not success. Reset needs the exact eligible `operation_id`, cancellation the matching active `run_id`. `Manager.Issue` is synchronous. `RunBroker` replays up to 64 events per run, evicting the oldest inactive runs first above 256; use persisted `ListRuns` for history.
+`POST /certificates/{id}/issue` returns 202 and durable `operation_id`, not a completed certificate. Check `GET /certificates/{id}/runs/{runId}` or its `/events` stream; disconnect is not success. A 409 involving an existing operation discloses its ID/state only with an independent certificate-scoped run grant; the newly accepted 202 still returns its own operation receipt. Reset needs the exact eligible `operation_id`, cancellation the matching active `run_id`. `Manager.Issue` is synchronous. `RunBroker` replays up to 64 events per run, evicting the oldest inactive runs first above 256; use persisted `ListRuns` for history.
 
 ### Read model
 
 Coarse `operation_activity` (`idle`, `active`, `attention`, `unavailable`) is independent of the serving generation. Detailed `last_run_state`, `last_run_id` and `last_error` need an affirmative certificate-scoped `certificates.runs` AuthHook check. Independently authorized `/runs` identifies the exact current operation using `is_current_operation`, including outer-router authorization. `CertInfo` uses `issuer_display_name` / `subject_display_name`.
 
 ### Credentials and settings
+
+For preflight with a named certificate ID, the server requires independent `certificates.read` on that certificate before reusing hidden configuration. Use a stateless preflight without an ID for a new specification. With no AuthHook, the host outer router remains responsible for authorization.
 
 `default_eab` / `eab` reads expose only `kid` and `configured`. Omit on edit to retain; send `{"action":"replace","kid":"…","hmac_key":"…"}` or `{"action":"clear"}` with the respective `settings.eab.write` / `certificates.eab.write` permission and configured audit approval. Unknown CA or invalid durations are rejected; zero DNS timeout/poll/delay restore 120/2/15 s. Inheriting `custom` CA requires a certificate-specific `custom_directory_url`. HTTP create defaults omitted `auto_renew` to false; edits retain omitted values.
 

@@ -16,13 +16,15 @@ POST 只创建（重复 ID 返回 409）；GET/list 返回 `version`，单条 GE
 
 ### 签发
 
-`POST /certificates/{id}/issue` 返回 202 和持久化的 `operation_id`，不代表证书已签发完成。通过 `GET /certificates/{id}/runs/{runId}` 或其 `/events` 流确认结果，断流不算成功。重置必须指定确切可重置的 `operation_id`，取消必须指定对应的活动 `run_id`。`Manager.Issue` 是同步接口。`RunBroker` 每次运行最多回放 64 条事件，超过 256 个运行时优先淘汰最早的非活动运行；持久化历史用 `ListRuns` 查询。
+`POST /certificates/{id}/issue` 返回 202 和持久化的 `operation_id`，不代表证书已签发完成。通过 `GET /certificates/{id}/runs/{runId}` 或其 `/events` 流确认结果，断流不算成功。涉及已有操作的 409 仅在对应证书获得独立 runs 读取授权时披露操作 ID 和状态；本次新受理的 202 仍返回自己的操作回执。重置必须指定确切可重置的 `operation_id`，取消必须指定对应的活动 `run_id`。`Manager.Issue` 是同步接口。`RunBroker` 每次运行最多回放 64 条事件，超过 256 个运行时优先淘汰最早的非活动运行；持久化历史用 `ListRuns` 查询。
 
 ### 读模型
 
 粗粒度 `operation_activity`（`idle`、`active`、`attention`、`unavailable`）与服役代次独立；详细 `last_run_state`、`last_run_id` 与 `last_error` 需 AuthHook 明确授予对应证书的 `certificates.runs`。独立授权的 `/runs` 用 `is_current_operation` 标识准确的当前操作，适用于外层路由授权的宿主。`CertInfo` 展示名称使用 `issuer_display_name` / `subject_display_name`。
 
 ### 凭据与设置
+
+携带证书 ID 的预检必须先取得对应证书的独立 `certificates.read` 权限，才可复用隐藏配置。新规格使用不带 ID 的无状态预检。未配置 AuthHook 时，仍由宿主外层路由负责授权。
 
 `default_eab` / `eab` 仅读出 `kid`、`configured`；更新时省略即保留，替换或清空传 `{"action":"replace","kid":"…","hmac_key":"…"}` 或 `{"action":"clear"}`，需对应 `settings.eab.write` / `certificates.eab.write` 权限和已配置的审计受理。拒绝未知 CA 和非法时长；DNS 超时/轮询/等待零值恢复 120/2/15 秒。继承 `custom` CA 时须提供证书自身的 `custom_directory_url`。HTTP 创建未传 `auto_renew` 默认为 false，编辑保持省略字段。
 

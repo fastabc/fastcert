@@ -133,10 +133,12 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := webapi.NewHandler(webapi.Config{Manager: m, AuthHook: func(r *http.Request, action string) error {
-		if r.Header.Get("Test-Permission") != action {
-			return fastcert.ErrForbidden
+		for _, grant := range strings.Split(r.Header.Get("Test-Permission"), ",") {
+			if grant == action {
+				return nil
+			}
 		}
-		return nil
+		return fastcert.ErrForbidden
 	}})
 	req := func(method, path, action, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -173,8 +175,20 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 	if req("GET", "/certificates/other/runs/"+a.ID+"/events", "certificates.runs", "").Code != 404 {
 		t.Fatal("run must belong to certificate")
 	}
-	if conflict := req("POST", "/certificates/leaf/issue", "certificates.issue", ""); conflict.Code != 409 || !strings.Contains(conflict.Body.String(), a.ID) || conflict.Header().Get("Location") != "./runs/"+a.ID {
-		t.Fatal("concurrent issuance must conflict")
+	// Issue-only permission accepts new operations but does not disclose
+	// pre-existing run identity in a conflict. Outer-router hosts get the same
+	// coarse result when no object-specific AuthHook is configured.
+	denied := req("POST", "/certificates/leaf/issue", "certificates.issue", "")
+	outer := httptest.NewRecorder()
+	webapi.NewHandler(webapi.Config{Manager: m}).ServeHTTP(outer, httptest.NewRequest(http.MethodPost, "/certificates/leaf/issue", nil))
+	for _, w := range []*httptest.ResponseRecorder{denied, outer} {
+		var body map[string]any
+		if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["operation_id"] != nil || body["state"] != nil || w.Header().Get("Location") != "" {
+			t.Fatal("conflict must expose no ungranted run metadata")
+		}
+	}
+	if conflict := req("POST", "/certificates/leaf/issue", "certificates.issue,certificates.runs", ""); conflict.Code != 409 || !strings.Contains(conflict.Body.String(), a.ID) || conflict.Header().Get("Location") != "./runs/"+a.ID {
+		t.Fatal("authorized run read must preserve conflict navigation")
 	}
 	if req("POST", "/certificates/leaf/cancel", "certificates.cancel", `{"run_id":"`+a.ID+`"}`).Code != 200 {
 		t.Fatal("cancel failed")
@@ -403,5 +417,76 @@ func TestRunShowsCleanupSummaryWithoutRecordMaterial(t *testing.T) {
 		if summary.State != fastcert.StateAdopted || !summary.ReconcileRequired || c.Pending != 3 || c.Manual != 1 || c.Exact != 1 || c.Process != 1 || c.Attempts != 4 || !c.Retry.Equal(due) {
 			t.Fatal("incorrect cleanup or issuance state", summary)
 		}
+	}
+}
+
+func TestPreflightNamedRecordUsesIndependentReadRoute(t *testing.T) {
+	m, err := fastcert.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Shutdown(context.Background())
+	if _, err := m.Configure(t.Context(), fastcert.CertificateRecord{ID: "fixture", Domains: []string{"fixture.example"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	var reads int
+	handler := webapi.NewHandler(webapi.Config{Manager: m, AuthHook: func(r *http.Request, action string) error {
+		switch action {
+		case "certificates.preflight":
+			return nil
+		case "certificates.eab.write":
+			if r.PathValue("id") == "fixture" && r.Header.Get("Test-EAB") == "1" {
+				return nil
+			}
+			return fastcert.ErrForbidden
+		case "certificates.read":
+			reads++
+			id := r.PathValue("id")
+			if r.Header.Get("Test-Read") != "1" || r.Method != http.MethodGet || r.Pattern != "GET /certificates/{id}" ||
+				r.URL.Path != "/certificates/"+id || r.RequestURI != "/cert-api/certificates/"+id+"?tenant=fixture" || r.Body != http.NoBody || r.ContentLength != 0 {
+				return fastcert.ErrForbidden
+			}
+			return nil
+		default:
+			return fastcert.ErrForbidden
+		}
+	}})
+	call := func(h http.Handler, id string, allow bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/cert-api/certificates/preflight?tenant=fixture", strings.NewReader(`{"id":"`+id+`","domains":["fixture.example"],"ca":"selfsigned","enabled":true}`))
+		if allow {
+			req.Header.Set("Test-Read", "1")
+		}
+		w := httptest.NewRecorder()
+		http.StripPrefix("/cert-api", h).ServeHTTP(w, req)
+		return w
+	}
+	for _, id := range []string{"fixture", "missing"} {
+		if w := call(handler, id, false); w.Code != 403 {
+			t.Fatalf("independent read denied for %s: %d", id, w.Code)
+		}
+	}
+	if w := call(handler, "fixture", true); w.Code != 200 {
+		t.Fatalf("exact scoped read preflight: %d %s", w.Code, w.Body)
+	}
+	if reads != 3 {
+		t.Fatalf("read checks: %d", reads)
+	}
+	for _, allowed := range []bool{false, true} {
+		req := httptest.NewRequest(http.MethodPost, "/cert-api/certificates/preflight?tenant=fixture", strings.NewReader(`{"id":"fixture","domains":["fixture.example"],"ca":"selfsigned","enabled":true,"eab":{"action":"replace","kid":"fixture","hmac_key":"local-only"}}`))
+		req.Header.Set("Test-Read", "1")
+		expected := http.StatusForbidden
+		if allowed {
+			req.Header.Set("Test-EAB", "1")
+			expected = http.StatusOK
+		}
+		w := httptest.NewRecorder()
+		http.StripPrefix("/cert-api", handler).ServeHTTP(w, req)
+		if w.Code != expected {
+			t.Fatalf("separate EAB scope check: got %d want %d", w.Code, expected)
+		}
+	}
+	// Existing outer-router deployment can grant the entire preflight route.
+	if w := call(webapi.NewHandler(webapi.Config{Manager: m}), "fixture", false); w.Code != 200 {
+		t.Fatalf("outer route preflight: %d", w.Code)
 	}
 }

@@ -157,7 +157,10 @@ func (a *api) startRun(w http.ResponseWriter, r *http.Request) {
 			// A second manager or an already-running local flight may hold the fence.
 			// Only report an operation that is confirmed in this certificate's ledger.
 			if record, e := a.cfg.Manager.Get(r.Context(), certID); e == nil && record.LastRunID != "" {
-				if op, e := a.cfg.Manager.GetRun(r.Context(), record.LastRunID); e == nil && op.CertID == certID && (!terminal(op.State) || op.State == fastcert.StateUnknown) {
+				if op, e := a.cfg.Manager.GetRun(r.Context(), record.LastRunID); e == nil &&
+					op.CertID == certID && op.OperationID == record.LastRunID &&
+					(!terminal(op.State) || op.State == fastcert.StateUnknown) &&
+					a.canDiscloseRun(r, certID, op.OperationID) {
 					w.Header().Set("Location", "./runs/"+url.PathEscape(op.OperationID))
 					_ = httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": presentation.ErrorDetail(err), "operation_id": op.OperationID, "state": op.State})
 					return
@@ -283,14 +286,15 @@ func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
 	}
 	model := rec.model()
 	if rec.ID != "" {
+		r.SetPathValue("id", rec.ID)
+		// A preflight that names a record may borrow its hidden configuration.
+		// Resolve the independent read grant before looking up the record and
+		// use the same scoped route shape as the actual certificate GET.
+		if !a.authorize(w, certificateReadProbe(r, rec.ID, ""), "certificates.read", false) {
+			return
+		}
 		old, err := a.cfg.Manager.Get(r.Context(), rec.ID)
 		if err == nil {
-			// Reusing hidden configuration requires permission on this existing record,
-			// not merely permission to validate a new, stateless specification.
-			r.SetPathValue("id", rec.ID)
-			if !a.authorize(w, r, "certificates.read", false) {
-				return
-			}
 			if rec.Directory == nil && model.CA == old.CA {
 				model.CustomDirectoryURL = old.CustomDirectoryURL
 			}
@@ -347,30 +351,7 @@ func (a *api) observedCertificate(r *http.Request, rec fastcert.CertificateRecor
 	}
 	// A collection grant is not a grant to inspect every object's run. Scope
 	// the independent probe to the same cert ID used by the run routes.
-	allowed := false
-	if act.RunState != "" && a.cfg.AuthHook != nil {
-		// An outer router may guard /runs even when AuthHook is absent.
-		// Only an explicit object-specific grant opts a list response into
-		// run details; preserve principal, host, scope query and mount prefix.
-		realPath := "/certificates/" + url.PathEscape(rec.ID) + "/runs/" + url.PathEscape(rec.LastRunID)
-		outerPath, _, _ := strings.Cut(r.RequestURI, "?")
-		prefix := strings.TrimSuffix(outerPath, r.URL.EscapedPath())
-		if prefix == outerPath {
-			prefix = ""
-		}
-		probe := r.Clone(r.Context())
-		probe.Method = http.MethodGet
-		probe.Pattern = "GET /certificates/{id}/runs/{runId}"
-		probe.URL.Path = "/certificates/" + rec.ID + "/runs/" + rec.LastRunID
-		probe.URL.RawPath = realPath
-		probe.RequestURI = prefix + probe.URL.RequestURI()
-		probe.Body = http.NoBody
-		probe.GetBody = nil
-		probe.ContentLength = 0
-		probe.SetPathValue("id", rec.ID)
-		probe.SetPathValue("runId", rec.LastRunID)
-		allowed = a.cfg.AuthHook(probe, "certificates.runs") == nil
-	}
+	allowed := act.RunState != "" && a.canDiscloseRun(r, rec.ID, rec.LastRunID)
 	if allowed {
 		view.LastRunState = act.RunState
 	} else {
@@ -378,4 +359,47 @@ func (a *api) observedCertificate(r *http.Request, rec fastcert.CertificateRecor
 		view.LastError = ""
 	}
 	return view
+}
+
+// canDiscloseRun applies the same object-specific grant to certificate
+// projections and issuance conflicts. With no hook, a host may authorize the
+// standalone run route through its own middleware; only the mutation receipt
+// for a newly accepted operation is returned independently of that grant.
+func (a *api) canDiscloseRun(r *http.Request, certID, runID string) bool {
+	return a.cfg.AuthHook != nil && certID != "" && runID != "" &&
+		a.cfg.AuthHook(certificateReadProbe(r, certID, runID), "certificates.runs") == nil
+}
+
+// Preserve principal, headers, mount and scope query, but present the method,
+// URL and matched path values of the separately authorized read. Never pass a
+// mutation body as if it were the read endpoint's input.
+func certificateReadProbe(r *http.Request, certID, runID string) *http.Request {
+	path := "/certificates/" + certID
+	escaped := "/certificates/" + url.PathEscape(certID)
+	pattern := "GET /certificates/{id}"
+	if runID != "" {
+		path += "/runs/" + runID
+		escaped += "/runs/" + url.PathEscape(runID)
+		pattern += "/runs/{runId}"
+	}
+	outerPath, _, _ := strings.Cut(r.RequestURI, "?")
+	prefix := strings.TrimSuffix(outerPath, r.URL.EscapedPath())
+	if prefix == outerPath {
+		prefix = ""
+	}
+	probe := r.Clone(r.Context())
+	probe.Method = http.MethodGet
+	probe.Pattern = pattern
+	probe.URL.Path = path
+	probe.URL.RawPath = escaped
+	probe.RequestURI = prefix + probe.URL.RequestURI()
+	probe.Body = http.NoBody
+	probe.GetBody = nil
+	probe.ContentLength = 0
+	probe.TransferEncoding = nil
+	probe.Header.Del("Content-Length")
+	probe.Header.Del("Content-Type")
+	probe.SetPathValue("id", certID)
+	probe.SetPathValue("runId", runID)
+	return probe
 }
