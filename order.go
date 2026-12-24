@@ -107,8 +107,16 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 			return CertificateBundle{}, err
 		}
 		// Ambiguous network/timeout/5xx error after checkpointing Ordering=true.
-		_ = run.markOrderUnconfirmed(ctx, ErrOrderUnconfirmed)
-		return CertificateBundle{}, ErrOrderUnconfirmed
+		return CertificateBundle{}, run.markOrderUnconfirmed(ctx, errors.Join(ErrOrderUnconfirmed, err))
+	}
+	// NewOrder may have succeeded remotely even when the response does not
+	// contain an order locator. Do not erase the write-ahead marker or use
+	// an incomplete response to mutate challenges or finalize an order.
+	if strings.TrimSpace(order.Location) == "" {
+		return CertificateBundle{}, run.markOrderUnconfirmed(ctx, &DiagnosticError{
+			Detail: "ACME order locator missing from creation response; reconcile before retrying",
+			Err:    ErrOrderUnconfirmed,
+		})
 	}
 	run.op.Order.Ordering = false
 	run.op.Order.Location = order.Location
@@ -133,6 +141,9 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		order, err = run.waitOrder(pollCtx, sess, order, run.op.Order.Location, observed, "ready", "valid")
 		stop()
 		if err != nil {
+			if errors.Is(err, ErrOrderUnconfirmed) {
+				return CertificateBundle{}, run.markOrderUnconfirmed(ctx, err)
+			}
 			return CertificateBundle{}, err
 		}
 	}
@@ -145,6 +156,14 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 	if order.Status != "valid" {
 		if err := run.step(ctx, "finalize", ""); err != nil {
 			return CertificateBundle{}, err
+		}
+		// Poll responses may omit a locator already returned by NewOrder.
+		// Record the actual finalize endpoint along with the private draft.
+		if strings.TrimSpace(order.FinalizeURL) != "" {
+			run.op.Order.FinalizeURL = order.FinalizeURL
+		}
+		if strings.TrimSpace(run.op.Order.FinalizeURL) == "" {
+			return CertificateBundle{}, &DiagnosticError{Detail: "ACME ready order has no finalize locator", Err: ErrInvalidOrder}
 		}
 		leafSigner, leafKeyPEM, err := GeneratePrivateKey(run.cert.KeyType)
 		if err != nil {
@@ -170,12 +189,17 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		// any subsequent explicit polling share one deadline.
 		pollCtx, stop := context.WithTimeoutCause(ctx, acmePollBudget, errOrderPollBudget)
 		defer stop()
-		finOrder, err := sess.FinalizeOrder(pollCtx, order.FinalizeURL, csrDER)
-		if err = pollResult(pollCtx, err); err != nil {
-			return CertificateBundle{}, err
+		finOrder, err := sess.FinalizeOrder(pollCtx, run.op.Order.FinalizeURL, csrDER)
+		if identityErr := checkOrderLocator(finOrder, run.op.Order.Location); identityErr != nil {
+			return CertificateBundle{}, run.markOrderUnconfirmed(ctx, identityErr)
 		}
+		// Some adapters download as part of finalize and return the certificate
+		// locator along with a retrieval error. Preserve it for reconciliation.
 		if finOrder.CertificateURL != "" {
 			run.op.Order.CertificateURL = finOrder.CertificateURL
+		}
+		if err = pollResult(pollCtx, err); err != nil {
+			return CertificateBundle{}, err
 		}
 		// RFC 8555 does not require the finalize response to repeat the
 		// order Location. Always poll the known order, never the finalize URL.
@@ -261,11 +285,26 @@ func invalidOrderError(order Order) error {
 	return ErrInvalidOrder
 }
 
+// A response may omit Location; it must not identify a different order.
+// A foreign terminal status is not evidence about the original operation.
+func checkOrderLocator(order Order, known string) error {
+	if order.Location != "" && order.Location != known {
+		return &DiagnosticError{
+			Detail: "ACME response refers to a different order; reconcile the original order before retrying",
+			Err:    ErrOrderUnconfirmed,
+		}
+	}
+	return nil
+}
+
 // observed is when the response arrived: time spent validating authorizations
 // already counts towards the first poll. Terminal responses need no extra GET.
 func (run *flight) waitOrder(ctx context.Context, sess Session, order Order, url string, observed time.Time, want ...string) (Order, error) {
 	for {
 		if err := pollResult(ctx, nil); err != nil {
+			return Order{}, err
+		}
+		if err := checkOrderLocator(order, url); err != nil {
 			return Order{}, err
 		}
 		if slices.Contains(want, order.Status) {

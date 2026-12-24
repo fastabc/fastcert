@@ -2,8 +2,10 @@ package prop_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fastabc/fastcert"
@@ -75,4 +77,34 @@ func TestPropagatorAuthoritativeMatch(t *testing.T) {
 	if !sawMatch {
 		t.Fatal("expected match observation callback")
 	}
+}
+
+func TestDelayOnlyDoesNotShortenRequiredWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := prop.New()
+		target := fastcert.DNSTarget{}
+		start := time.Now()
+		err := p.Wait(t.Context(), target, fastcert.DNSPropagationOptions{
+			PropagationMode: fastcert.DNSPropagationDelayOnly, PropagationDelay: 2 * time.Second, Timeout: time.Second,
+		})
+		if err == nil {
+			t.Fatalf("incomplete wait was accepted after %v", time.Since(start))
+		}
+		// A feasible delay completes fully; delay-only mode never sends a query.
+		start = time.Now()
+		err = p.Wait(t.Context(), target, fastcert.DNSPropagationOptions{
+			PropagationMode: fastcert.DNSPropagationDelayOnly, PropagationDelay: time.Second, Timeout: 2 * time.Second,
+		})
+		if err != nil || time.Since(start) != time.Second {
+			t.Fatal("valid delay failed", err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err = p.Wait(ctx, target, fastcert.DNSPropagationOptions{
+			PropagationMode: fastcert.DNSPropagationDelayOnly, PropagationDelay: time.Second, Timeout: 2 * time.Second,
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("delay ignored cancellation", err)
+		}
+	})
 }

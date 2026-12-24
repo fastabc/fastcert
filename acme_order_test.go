@@ -191,6 +191,7 @@ func TestFinalizeUnconfirmedRequiresReset(t *testing.T) {
 		cancel, expire    bool
 	}{
 		{name: "lost finalize response", finalErr: transportErr},
+		{name: "finalize downloaded unsuccessfully with known certificate locator", first: fastcert.Order{Status: "valid", CertificateURL: "https://ca/cert/1"}, finalErr: transportErr},
 		{name: "cancel during finalize", first: fastcert.Order{Status: "processing"}, cancel: true},
 		{name: "lost poll response", first: fastcert.Order{Status: "processing"}, pollErr: transportErr},
 		{name: "invalid certificate locator", first: fastcert.Order{Status: "valid"}},
@@ -220,6 +221,9 @@ func TestFinalizeUnconfirmedRequiresReset(t *testing.T) {
 				op, err := m.Issue(ctx, rec.ID, fastcert.IssueOptions{})
 				if !errors.Is(err, fastcert.ErrOrderUnconfirmed) || op.State != fastcert.StateUnknown || op.ErrorCode != "order_unconfirmed" || op.Order.Location != orderURL || !op.Order.Finalizing {
 					t.Fatalf("finalization uncertainty lost: state=%s code=%s cause=%v", op.State, op.ErrorCode, err)
+				}
+				if !tc.expire && tc.first.CertificateURL != "" && op.Order.CertificateURL != tc.first.CertificateURL {
+					t.Fatal("known certificate locator lost")
 				}
 				if tc.cancel && !errors.Is(err, context.Canceled) {
 					t.Fatalf("cancellation cause lost: %v", err)
@@ -290,6 +294,115 @@ func TestFinalizeConfirmedInvalidMayRetry(t *testing.T) {
 					if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) || bytes.Contains(row.Data, []byte(`"csr_der"`)) {
 						t.Fatal("confirmed invalid order retained private draft", err)
 					}
+				}
+			})
+		})
+	}
+}
+
+type incompleteOrderSession struct {
+	mockSession
+	initial, polled fastcert.Order
+	final           *fastcert.Order
+	finalizeURL     string
+}
+
+func (s *incompleteOrderSession) NewOrder(context.Context, fastcert.OrderRequest) (fastcert.Order, error) {
+	s.newOrders.Add(1)
+	return s.initial, nil
+}
+func (s *incompleteOrderSession) GetOrder(context.Context, string) (fastcert.Order, error) {
+	return s.polled, nil
+}
+func (s *incompleteOrderSession) FinalizeOrder(_ context.Context, url string, _ []byte) (fastcert.Order, error) {
+	s.finalized = true
+	s.finalizeURL = url
+	if s.final != nil {
+		return *s.final, nil
+	}
+	return fastcert.Order{Status: "invalid"}, nil
+}
+
+func TestUnconfirmedNewOrderWithoutLocation(t *testing.T) {
+	for _, status := range []string{"pending", "ready"} {
+		t.Run(status, func(t *testing.T) {
+			ctx := t.Context()
+			s := &incompleteOrderSession{initial: fastcert.Order{Status: status, FinalizeURL: "https://ca.example.test/final/1"}, polled: fastcert.Order{Status: "ready"}}
+			m, err := fastcert.New(fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return s }}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "missing", Domains: []string{"app.example.test"}, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			op, err := m.Issue(ctx, rec.ID, fastcert.IssueOptions{})
+			if !errors.Is(err, fastcert.ErrOrderUnconfirmed) || op.State != fastcert.StateUnknown || !op.Order.Ordering || s.finalized {
+				t.Fatalf("incomplete new order treated as known: state=%s finalized=%v cause=%v", op.State, s.finalized, err)
+			}
+			if _, err = m.Issue(ctx, rec.ID, fastcert.IssueOptions{Force: true}); !errors.Is(err, fastcert.ErrOrderUnconfirmed) || s.newOrders.Load() != 1 {
+				t.Fatal("blind reorder was not blocked", err)
+			}
+		})
+	}
+}
+
+func TestReadyOrderPreservesFinalizeLocator(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		const finalizeURL = "https://ca.example.test/final/1"
+		s := &incompleteOrderSession{initial: fastcert.Order{Status: "pending", Location: "https://ca.example.test/order/1", FinalizeURL: finalizeURL}, polled: fastcert.Order{Status: "ready"}}
+		m, err := fastcert.New(fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return s }}), fastcert.WithClock(func() time.Time { return time.Now().AddDate(30, 0, 0) }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "pending", Domains: []string{"app.example.test"}, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		op, err := m.Issue(ctx, rec.ID, fastcert.IssueOptions{})
+		if !errors.Is(err, fastcert.ErrInvalidOrder) || s.finalizeURL != finalizeURL || op.Order.FinalizeURL != finalizeURL {
+			t.Fatalf("lost known finalize locator: state=%s called=%q", op.State, s.finalizeURL)
+		}
+	})
+}
+
+func TestMismatchedOrderLocatorRequiresReconciliation(t *testing.T) {
+	const orderURL = "https://ca.example.test/order/1"
+	const foreignURL = "https://ca.example.test/order/2"
+	ready := fastcert.Order{Location: orderURL, Status: "ready", FinalizeURL: "https://ca.example.test/finalize/1"}
+	foreignReady := fastcert.Order{Location: foreignURL, Status: "ready", FinalizeURL: "https://ca.example.test/finalize/2"}
+	foreignInvalid := fastcert.Order{Location: foreignURL, Status: "invalid", CertificateURL: "https://ca.example.test/certificate/2"}
+	for _, tc := range []struct {
+		name, initial string
+		polled        fastcert.Order
+		final         *fastcert.Order
+		wantFinalized bool
+	}{
+		{"authorization poll", "pending", foreignReady, nil, false},
+		{"finalize response", "ready", fastcert.Order{}, &foreignInvalid, true},
+		{"finalization poll", "ready", foreignInvalid, &fastcert.Order{Status: "processing"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				initial := ready
+				initial.Status = tc.initial
+				s := &incompleteOrderSession{initial: initial, polled: tc.polled, final: tc.final}
+				m, err := fastcert.New(fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return s }}), fastcert.WithClock(func() time.Time { return time.Now().AddDate(30, 0, 0) }))
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "mismatch", Domains: []string{"app.example.test"}, Enabled: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				op, err := m.Issue(ctx, rec.ID, fastcert.IssueOptions{})
+				if !errors.Is(err, fastcert.ErrOrderUnconfirmed) || op.State != fastcert.StateUnknown || op.Order.Location != orderURL || s.finalized != tc.wantFinalized || op.Order.CertificateURL != "" {
+					t.Fatalf("unrelated order changed original outcome: state=%s finalized=%v cause=%v", op.State, s.finalized, err)
+				}
+				if _, err = m.Issue(ctx, rec.ID, fastcert.IssueOptions{Force: true}); !errors.Is(err, fastcert.ErrOrderUnconfirmed) || s.newOrders.Load() != 1 {
+					t.Fatal("mismatched response allowed new order", err)
 				}
 			})
 		})

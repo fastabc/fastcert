@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastkit/netx/ssrf"
@@ -86,7 +88,21 @@ func (i *Issuer) Open(ctx context.Context, in fastcert.AccountInput, httpClient 
 	if httpClient != nil {
 		client = *httpClient
 	}
+	// lego's constructor discovers the directory using context.Background.
+	// Bind only that phase to Open's context without replacing the guarded
+	// transport or making later session requests depend on the startup context.
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	discovery := &directoryTransport{base: base}
+	discovery.startup.Store(&ctx)
+	client.Transport = discovery
 	core, err := api.New(&client, i.userAgent, dirURL, in.AccountID, signer)
+	discovery.startup.Store(nil)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -97,4 +113,42 @@ func (i *Issuer) Open(ctx context.Context, in fastcert.AccountInput, httpClient 
 		}
 	}
 	return &session{core: core, in: in}, nil
+}
+
+// directoryTransport supplements the per-request HTTP context only while
+// discovering the directory. Keep cancellation alive until the response body
+// has been read/closed, not merely until its headers arrive.
+type directoryTransport struct {
+	base    http.RoundTripper
+	startup atomic.Pointer[context.Context]
+}
+
+func (t *directoryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	parent := t.startup.Load()
+	if parent == nil {
+		return t.base.RoundTrip(req)
+	}
+	if err := (*parent).Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(req.Context())
+	stop := context.AfterFunc(*parent, cancel)
+	finish := func() { stop(); cancel() }
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
+	if err != nil || resp == nil || resp.Body == nil {
+		finish()
+		return resp, err
+	}
+	resp.Body = &directoryBody{ReadCloser: resp.Body, finish: finish}
+	return resp, nil
+}
+
+type directoryBody struct {
+	io.ReadCloser
+	finish func()
+}
+
+func (b *directoryBody) Close() error {
+	defer b.finish()
+	return b.ReadCloser.Close()
 }

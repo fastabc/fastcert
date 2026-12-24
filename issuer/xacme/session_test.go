@@ -93,3 +93,65 @@ func TestCertificateDownloadUsesExactSessionCache(t *testing.T) {
 		t.Fatalf("missing URL didn't return CA error: %v calls %v", err, requests)
 	}
 }
+
+// x/crypto can report observed terminal invalidity through a typed OrderError.
+// Retain the trusted exact-order fact; do not reinterpret unrelated responses.
+func TestFinalizeObservedOrderState(t *testing.T) {
+	const base = "https://ca.example.test"
+	for _, tc := range []struct {
+		name, location                    string
+		wantInvalid, validDownloadFailure bool
+	}{
+		{"matching locator", base + "/order/1", true, false},
+		{"omitted locator", "", true, false},
+		{"different locator", base + "/order/2", false, false},
+		{"certificate download failure", base + "/order/1", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &xacme.Client{Key: key, KID: base + "/acct", DirectoryURL: base + "/dir", HTTPClient: &http.Client{
+				Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+					h := http.Header{"Replay-Nonce": {"nonce"}}
+					body := ""
+					switch r.URL.Path {
+					case "/dir":
+						body = `{"newNonce":"https://ca.example.test/nonce","newAccount":"https://ca.example.test/account","newOrder":"https://ca.example.test/new-order"}`
+					case "/nonce":
+					case "/finalize":
+						body = `{"status":"processing","finalize":"https://ca.example.test/finalize"}`
+					case "/order/1":
+						if tc.location != "" {
+							h.Set("Location", tc.location)
+						}
+						if tc.validDownloadFailure {
+							body = `{"status":"valid","certificate":"https://ca.example.test/cert/1"}`
+						} else {
+							body = `{"status":"invalid","error":{"type":"urn:ietf:params:acme:error:badCSR","detail":"synthetic rejected CSR","status":400}}`
+						}
+					case "/cert/1":
+						return &http.Response{StatusCode: http.StatusBadRequest, Header: h, Body: io.NopCloser(strings.NewReader(`{"type":"urn:ietf:params:acme:error:malformed","detail":"synthetic retrieval failure"}`)), Request: r}, nil
+					default:
+						return nil, errors.New("unexpected fixture request")
+					}
+					return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				}),
+			}}
+			s := &session{client: client, orderByFinal: map[string]string{base + "/finalize": base + "/order/1"}}
+			order, err := s.FinalizeOrder(t.Context(), base+"/finalize", []byte("synthetic"))
+			if tc.wantInvalid {
+				if err != nil || order.Status != "invalid" || order.Location != base+"/order/1" || order.Problem == nil || order.Problem.Kind != "badCSR" {
+					t.Fatalf("terminal order outcome lost: %q / %v", order.Status, err)
+				}
+			} else if tc.validDownloadFailure {
+				if err == nil || order.Status != "valid" || order.CertificateURL != base+"/cert/1" || order.Location != base+"/order/1" {
+					t.Fatal("retrieval failure lost certificate locator")
+				}
+			} else if err == nil || order.Status == "invalid" {
+				t.Fatal("foreign order state treated as this order")
+			}
+		})
+	}
+}

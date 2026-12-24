@@ -186,6 +186,21 @@ func (s *session) FinalizeOrder(ctx context.Context, finalizeURL string, csrDER 
 		der, certURL, err = s.client.CreateOrderCert(ctx, finalizeURL, csrDER, true)
 	}
 	if err != nil {
+		// x/crypto's internal poll reports an invalid order as OrderError.
+		// Only the exact known order's terminal rejection is conclusive.
+		var terminal *xacme.OrderError
+		if orderURL != "" && errors.As(err, &terminal) && terminal != nil &&
+			terminal.OrderURL == orderURL && terminal.Status == xacme.StatusInvalid {
+			return fastcert.Order{
+				Location: orderURL, Status: xacme.StatusInvalid,
+				Problem: translateProblem(terminal.Problem),
+			}, nil
+		}
+		// CreateCertFromOrder returns the certificate URL even if retrieving
+		// the already-issued chain failed. Keep that evidence with the error.
+		if certURL != "" {
+			return fastcert.Order{Location: orderURL, Status: xacme.StatusValid, CertificateURL: certURL}, translateError(err)
+		}
 		return fastcert.Order{}, translateError(err)
 	}
 	var chainPEM []byte
