@@ -2,6 +2,18 @@
 
 [Release qualification](#release-qualification)
 
+## [Unreleased]
+
+### SDK
+
+- Repository tooling uses one module inventory and separates local checkout, isolated candidate and published-source verification. This changes the release process, not the embedded API or its minimum Go versions.
+- Future SDK releases use one approved source commit for every SDK module; see the [tooling and release guide](tools/README.md) for candidate qualification and the publication boundary.
+
+### CLI
+
+- The installer and Full/Lite runtime interfaces remain unchanged. Release preparation uses an explicit archive matrix and verifies the exact checksum set before publication.
+- Future CLI Release Notes describe command, configuration, installation and upgrade changes separately from the SDK, using the exact version's changelog.
+
 ## v0.2.0 — 2026-12-24
 
 Changes since the root tag `v0.1.0`. The [root SDK](https://github.com/fastabc/fastcert/releases/tag/v0.2.0), all 12 nested SDK modules, and the [CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.2.0) are published at their own immutable `v0.2.0` versions. The 12 CLI archives and checksum file are built and published by the separate release workflow.
@@ -22,45 +34,22 @@ The root release included the embedded certificate manager, TLS store, optional 
 
 ## Release qualification
 
-FastCert uses independently versioned Go modules. A Git tag for the root does not publish any of its nested modules. Building a CLI archive from a checkout with local replaces is not proof that `go install ...@version` works.
+FastCert uses independently versioned Go modules. A Git tag for the root does not publish any nested module. The [tooling guide](tools/README.md) describes the commands, prerequisites, candidate isolation, publication checks and stop conditions; no new version is implied by the `Unreleased` section.
 
 ### Source module inventory
 
-The checked-in [module layout](scripts/module-layout.json) records all 16 modules, their minimum Go versions, and their roles:
+The single [module-role inventory](tools/modules.json) and each module's `go.mod` define the 16 modules, Go minimums and dependency graph. The root and 12 nested SDK modules, plus the CLI module, are independently published. `store/sql/integration` and `test/pebble` are test modules, not release products. FastKit is the root's only external Go module dependency.
 
-- Root `github.com/fastabc/fastcert`, independently consumable, Go 1.25.5, only FastKit as a Go module dependency.
-- Primary source-release closure: root, `issuer/xacme`, `dns/prop`, `dns/libdns`, then `https`. These contain the embedded runtime and its optional ACME and selected DNS features.
-- Optional compatibility issuer/DNS modules and six isolated cloud DNS modules have their own source release gates. The CLI needs its actual full source dependency closure before releasing its nested module tag.
-- `store/sql/integration` and `test/pebble` are test modules, not release products.
-
-Development sibling replacements are explicit and checked against this inventory. The published v0.2.0 source modules now pin their real dependencies without local replacements; only integration modules retain test wiring. Candidate rehearsals never replace published versions with fake pins in checked-in manifests.
+A candidate verification can use exact proposed FastCert versions through a temporary file proxy. It is **not** evidence that public source tags or their checksums exist. Synthetic candidate checksums stay out of the original manifests. Published-source verification uses exact tags, fresh consumer caches and normal checksum verification; missing real versions or sums must not be treated as candidate success.
 
 ### Local and CI qualification
 
-```sh
-# Use the installed Go 1.25.5 executable to repeat the root's minimum gate.
-make check-module-layout test-root
-make check-root-platforms
+Local checks cover the module minimums (Go 1.25.5, 1.26.0 and 1.27.5), root and optional-module vet/race, production/test dependency boundaries, feature-tag combinations, isolated Pebble flows, and independent consumers. Six cross-platform root build/test targets are compile-only where they are not native. PostgreSQL/MySQL integrations are opt-in; the default suite is not proof that those services were tested.
 
-# Use Go 1.27.5+ for all independently versioned optional modules.
-make test-submodules test-https-consumer test-source-consumers
-make test-pebble
-make dist VERSION=v0.0.0-dryrun && make dist-verify
-```
+The CLI matrix supports Full and Lite across Linux, macOS and Windows on amd64 and arm64: 12 archives, a strict SHA256SUMS set and native smoke checks. Only smoke tests on the available native platforms prove runtime execution; cross builds alone do not. See the [tool command reference](tools/README.md) for the current gates.
 
-- Root dependency checks cover the exact module graph and production/test import closure, not just a package count. HTTPS checks cover default, ACME-only, Cloudflare-only, TencentCloud-only and dual-DNS import graphs, including tests. The default does not link the root Manager, protocol issuer or DNS; HTTP-01/TLS-ALPN-only ACME does not link the DNS adapter or propagation checker. Tagged requirements can remain in the module metadata. Lightweight libdns and CLI lite exclude heavy cloud drivers; the full CLI includes all six. The CLI binary check uses its production main graph; tests may deliberately instantiate other drivers. The libdns aggregate definition is checked against its generated single source of truth.
-- Each feature-tag suite runs vet/race exactly once per configuration. Ordinary nested modules are separate; the Pebble test module is included once by `make test-all`. `check-root-platforms` compiles production and test packages for Linux, macOS and Windows (amd64/arm64). Non-native targets are compile-only, not filesystem/network runtime qualification.
-- `test-https-consumer` resolves the current source checkout with explicit local replacements. `test-source-consumers` separately creates five temporary Go module ZIPs from the candidate tracked and non-ignored untracked files; nested-module boundaries are respected and the LICENSE is copied when required. A content-derived `v0.2.0-testrelease.g...` is used only in the temporary archive manifests. The actual checked-in manifests never change. Separate root and HTTPS consumer modules use fresh module caches and a local file-only proxy, no replacements, known external checksums, and normal module hash verification. Real FastKit and external modules use their pinned versions and checksums; only the synthetic FastCert versions lack public checksum entries. Missing real checksums or cached dependencies fail closed. Cache prewarming is separate from the rehearsal; no external CA/DNS or production system is accessed.
-- The root consumer generates an ephemeral self-signed certificate, exercises the public core API, and rejects malformed PEM. The HTTPS consumer builds and executes all five feature variants, checks configuration locally, and uses actual temporary loopback proxy/TLS requests and an ephemeral private CA. This proves candidate source packaging and independent consumption, not the availability of a real remote tag.
-- GitHub CI is validation-only on master and pull requests. The Go 1.25.5 matrix entry runs native vet and race tests for the root and its matching submodules. A separate job checks root dependencies and compiles six platform targets. The CLI release workflow still supports a manual dry run; a dispatch never publishes, including when manually dispatched on a tag ref.
+### Actual source and CLI publication (separate authorization)
 
-**Minimum-version check.** Point `GO` at the exact Go binary (1.25.5, 1.26.0 or 1.27.5) and run `make check-module-minimum`. It selects the modules declaring that minimum and runs readonly vet and race tests; it rejects a version matching no modules. The Pebble test executable is built with its own Go 1.26.0; its child CLI is built with the independent CLI minimum (1.27.5). A full newer-toolchain feature matrix is separate. The opt-in PostgreSQL/MySQL integration uses isolated test databases; a successful default test run alone does not certify these services.
+For future versions, select one explicit version and approved signed source commit; prepare and verify the candidate and its exact, non-empty SDK and CLI changelog sections before any tag is created. SDK tags go first as an atomic batch, followed by verified real source consumption, then the separate CLI trigger tag `cmd/fastcert/vX.Y.Z`. The release workflow verifies their common commit independently and uses the approved version's notes and verified archives. SDK Release title is `vX.Y.Z (SDK)` (not Latest); CLI title is `vX.Y.Z (CLI)` (Latest only for a stable version). Manual workflow dispatch does not publish.
 
-### Actual source publication (separate authorization)
-
-1. FastKit must already have its required real version and verified checksums. Run `make check-source-release SOURCE_MODULE=.` for the root manifest, and verify the actual root candidate under the minimum Go. Publish an approved immutable signed root revision/tag such as `v0.2.0` only after CI. The root source tag does not trigger CLI archive publication.
-2. Once the actual root version is reachable, pin real dependencies in each source module and update its go.sum without local replacements. Check each manifest closure with `make check-source-release SOURCE_MODULE=issuer/xacme` (and similarly dns/prop and dns/libdns), then verify independent consumption before publishing their directory-prefixed tags, e.g. `issuer/xacme/v0.2.0`. Each module version is independently immutable.
-3. Pin those published versions in `https`; run `make https-release-check` (static manifest closure; expected to refuse a checkout with sibling replaces), verify its actual reachable dependencies, then publish `https/v0.2.0`. After its tag is reachable, run `make https-release-consumer-check HTTPS_RELEASE=v0.2.0` with normal checksum policy. It uses a fresh module cache and no overrides. Update external hosts only after this proof.
-4. Optional issuer/provider source releases follow their own dependency order. The CLI must use real reachable versions of all its dependencies. Run `make check-source-release SOURCE_MODULE=cmd/fastcert`. Only pushing an approved `cmd/fastcert/vX.Y.Z` tag triggers the CLI artifact publication workflow. It refuses unresolved local/source manifest replacements, proves a fresh-cache version-qualified `go install` of the tagged lite CLI, reruns the validation suites, builds full/lite 12 archives, and verifies checksums before upload. A GitHub Release containing these archives is distinct from the source root tag. The legacy root-tagged CLI release remains usable; new explicit installer selections use the actual nested CLI Release tag.
-
-These gates never create or move real tags, upload archives, publish DNS records or update consumers automatically. Cross-module release and deployment require separate authorization.
+The already published v0.2.0 followed the earlier dependency-ordered release process. Its tags legitimately point at different reviewed commits; the future shared-commit rules are not retroactive. Public tags are immutable: a failed upload can be retried with the same verified source and artifacts; a source correction after tag publication requires a new version. Do not retag, force push, or publish just because a candidate passes.

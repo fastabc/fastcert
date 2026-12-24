@@ -93,10 +93,8 @@ HTTP Host 不在允许范围时拒绝（421）；原生 TLS 还拒绝未知 SNI 
 
 DNS 凭据文件是严格的 JSON 字符串字段对象。服务商仅支持规范名 `cloudflare`（`api_token`）及 `tencentcloud`（`secret_id`、`secret_key`）并加相应的 `dns_*` 标签。TXT TTL 为 600 秒。采用最小区域权限，不把凭据值写入应用配置，不在日志输出凭据、挑战或 PEM 私钥。本运行时为白名单中的具体规范域名分别维护采纳证书与续签记录，共享签发配置和单写者状态锁；沿用 Manager 串行签发/续签，并非并行下单。原单域、相同名称与签发器的有效记录原位保留。移除域名时停止该记录的管理与续签、保留加密状态及私钥，重新加入同一域名可复用记录。异属/重复名称或签发器不符拒绝采纳状态。HTTP-01 按白名单内挑战 Host 匹配，ALPN 按对应 SNI 和挑战协议匹配，不支持通配符、IP ACME、按需签发、跨机共享签发状态或自动降级明文。
 
-## 验证与发布
+## 验证与发布验收
 
-从 FastCert 根目录执行 `make check-root-deps test-https test-https-consumer`，核验根模块依赖不变、默认及可选标签导入/测试，并以独立应用 Module 使用公共 API、三种标签组合构建、无副作用的 proxy 配置检查，以及真实本机双域代理/TLS 请求（隔离私有测试 CA）与拒绝未知 SNI/错配 Host 的回归。这个本地消费者显式使用兄弟源码替换、现有依赖缓存；不是发布版可用性证明，不访问公共 CA 或真实 DNS 写接口。
+从 FastCert 根目录参阅[开发与发布工具](../tools/README.md)，其中涵盖默认、ACME-only、Cloudflare-only、TencentCloud-only 和双 DNS 五种组合的验证，以及独立应用模块、临时私有 CA、loopback TLS 实测。本地 checkout 验证使用显式兄弟源码关联；候选验证使用拟发布版本的临时源码归档、全新消费缓存且无消费者 replace。两者都不证明公开模块已可下载，也不请求公共 CA 或真实 DNS 签发。
 
-源码模块发布顺序为：已发布 FastKit → 包含 TLS Store 的 FastCert 根 → `issuer/xacme`、`dns/prop`、`dns/libdns` → 独立 `https`。Go 嵌套 Module 使用带目录前缀的标签（如 `https/vX.Y.Z`），根标签不可替代。先固定实际可解析版本，发布前执行 `make https-release-check`，拒绝本地 replace、exclude、占位与测试版本。获批 HTTPS 标签可解析后，执行 `make https-release-consumer-check HTTPS_RELEASE=vX.Y.Z`（替换为实际版本），使用新 Module Cache、可信校验策略、不带替换实际构建默认/ACME/双 DNS 标签变体。现有 CLI checkout 打包和源码独立发布是不同门禁；以上命令不创建标签、不发布。
-
-独立候选源码彩排使用 `make test-source-consumers`，从 5 个临时源码 archive、全新缓存、无 replace 验证；不等于远端真实标签已发布。正式源标签与 CLI 制品的发布顺序及门禁见[源模块发布验收](../CHANGELOG.md#release-qualification)。
+独立 HTTPS 源码模块使用带目录前缀的 Go tag（`https/vX.Y.Z`），根标签不可代替。未来版本以同一个获批源码提交准备所有 SDK 模块，不提交本地 replace 或临时候选校验和。SDK 标签发布后，使用全新缓存和正常 Go 校验策略，在五种特性组合下验证真实 HTTPS 版本及其依赖闭包。具体步骤、命令、实际发布源码验证及单独的 CLI 触发标签见[开发与发布工具](../tools/README.md)及[发布验收](../CHANGELOG.md#release-qualification)。已发布的 v0.2.0 标签保持不变。

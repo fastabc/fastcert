@@ -20,44 +20,32 @@ env:
   GOWORK: "off"
   GOFLAGS: "-mod=readonly"
   GOPROXY: "https://proxy.golang.org,direct"
+  GOPRIVATE: ""
   GOTOOLCHAIN: local
+  PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
   test:
-    name: test / go ${{ matrix.go }}
+    name: Candidate / Go 1.27.x
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        go: ["1.27.x"]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
-          go-version: ${{ matrix.go }}
+          go-version: "1.27.x"
           check-latest: true
           cache-dependency-path: "**/go.sum"
-
-      - name: Root module (root dependency allowlist + vet + race)
-        run: make test-root
-
-      - name: All submodules (including CLI full & lite)
-        run: make test-submodules test-https-consumer
-
-      - name: Offline no-replace candidate source consumption
+      - name: Verify module inventory and tool regression tests
+        run: make check
+      - name: Exercise candidate source, all feature suites, private Pebble and independent consumers
         run: |
-          for mod in . issuer/xacme dns/prop dns/libdns https; do
-            go -C "$mod" mod download all
-          done
-          make test-source-consumers
-
-      - name: Pebble E2E suite (core + CLI)
-        run: make test-pebble
-
-      - name: Build CLI binary
-        run: make build-cli && ./bin/fastcert version
+          # When manifests are coordinated, test their exact prospective version
+          # through a disposable proxy, even before real tags are present.
+          version="$(python3 tools/fastcert.py modules version || printf '%s' 'v0.0.0-dryrun')"
+          make test-candidate VERSION="$version"
 
   root-minimum:
     name: root / Go 1.25.5 / dependencies and cross compile
@@ -65,27 +53,42 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: "1.25.5"
           cache-dependency-path: go.sum
-      # The minimum-version matrix covers native vet and race for the root too.
       - name: Root dependency allowlist and six compile-only platform targets
         run: make check-root-deps check-root-platforms
 
   module-minimum:
     name: modules / minimum Go ${{ matrix.go }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         go: ["1.25.5", "1.26.0"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
+          cache: false
+      - name: Save exact minimum toolchain path
+        run: printf 'MINIMUM_GO=%s\n' "$(command -v go)" >> "$GITHUB_ENV"
+      # Candidate assembly uses the largest supported Go floor; execution then
+      # uses the separately installed exact minimum. Pebble's child CLI can
+      # use the installed 1.27.5 executable without a toolchain download.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
-      - name: Vet and race-test matching modules at their declared Go version
-        run: make check-module-minimum
+      - name: Vet and race-test modules at their declared minimum in candidate scope
+        run: |
+          python3 tools/fastcert.py modules check
+          version="$(python3 tools/fastcert.py modules version || printf '%s' 'v0.0.0-dryrun')"
+          python3 tools/fastcert.py candidate run "$version" -- make check-module-minimum GO="$MINIMUM_GO"

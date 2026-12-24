@@ -27,7 +27,7 @@ Supported flags / env vars in [`get.sh`](../../get.sh): `--full` / `--lite` (`FA
 
 ### Download Prebuilt Binaries (GitHub Releases)
 
-New CLI GitHub Releases use actual `cmd/fastcert/vX.Y.Z` tags; the existing legacy root-tagged CLI archive remains supported by the installer. A root source tag does not trigger binary publication. See [release qualification](../../CHANGELOG.md#release-qualification).
+New CLI GitHub Releases use actual `cmd/fastcert/vX.Y.Z` tags and the title `vX.Y.Z (CLI)`. A stable CLI Release is Latest; SDK releases and prereleases are not. The existing legacy root-tagged CLI archive remains supported by the installer. A root source tag does not trigger binary publication. See the [release tooling guide](../../tools/README.md) and [release qualification](../../CHANGELOG.md#release-qualification); a local archive or candidate test alone does not prove a published CLI release.
 
 Prebuilt archives for `linux`, `darwin`, and `windows` (`amd64` / `arm64`) are published on [GitHub Releases](https://github.com/fastabc/fastcert/releases) in two variants alongside `SHA256SUMS`:
 - `fastcert_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows) — all 32 built-in `libdns` providers

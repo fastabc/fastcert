@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 
 ### 下载预构建二进制（GitHub Releases）
 
-新增 CLI GitHub Release 使用真正的 `cmd/fastcert/vX.Y.Z` 标签；历史根标签 CLI 归档仍支持安装。根源码 tag 不触发二进制制品发布。详见[发布验收](../../CHANGELOG.md#release-qualification)。
+新版 CLI GitHub Release 使用真正的 `cmd/fastcert/vX.Y.Z` 标签，标题为 `vX.Y.Z (CLI)`。仅稳定版 CLI Release 设为 Latest，SDK Release 和预发布均不设 Latest；历史根标签 CLI 归档仍支持安装。根源码 tag 不触发二进制制品发布。参阅[开发与发布工具](../../tools/README.md)及[发布验收](../../CHANGELOG.md#release-qualification)；本地归档或候选测试不能证明 CLI 已发布。
 
 [GitHub Releases](https://github.com/fastabc/fastcert/releases) 提供 `linux`、`darwin`、`windows`（`amd64` / `arm64`）两种变体的预编译包与 `SHA256SUMS` 校验清单：
 - `fastcert_<version>_<os>_<arch>.tar.gz`（Windows 为 `.zip`）— 内置全部 32 家 `libdns` 提供商

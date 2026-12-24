@@ -143,7 +143,7 @@ work="$(mktemp -d)"
 | [`dns/lego`](dns/README.zh.md) | 1.26.0 | 默认仅适配器；`lego_dns_curated`（8 家）或 `lego_dnslight lego_dns_<name>`（252 家） |
 | [`cmd/fastcert`](cmd/fastcert/README.zh.md) | 1.27.5 | 独立 CLI；完整版 32 家 libdns + manual DNS，`fastcert_lite` 为 26 家 + manual |
 
-最终应用的最低 Go 版本取决于所选模块依赖闭包。构建标签隔离的是实际导入和二进制内容，模块图仍可能含可选传递依赖。[模块清单](scripts/module-layout.json)还包含独立集成测试模块；[DNS 指南](dns/README.zh.md)列有完整厂商列表及实测体积差异。
+最终应用的最低 Go 版本取决于所选模块依赖闭包。构建标签隔离的是实际导入和二进制内容，模块图仍可能含可选传递依赖。[模块角色清单](tools/modules.json)还包含独立集成测试模块；[DNS 指南](dns/README.zh.md)列有完整厂商列表及实测体积差异。
 
 ### 添加自定义 / 未内置的 DNS-01 提供商
 
@@ -168,20 +168,19 @@ work="$(mktemp -d)"
 | [DNS 提供商](dns/README.zh.md) | 驱动选型、构建标签、体积实测及自定义注册 |
 | [CLI](cmd/fastcert/README.zh.md) | 安装、配置、命令及输出布局 |
 | [CHANGELOG](CHANGELOG.md) | 版本变化、独立源码标签及发布验收 |
+| [开发与发布工具](tools/README.md) | 模块矩阵、候选验证、构建及发布流程 |
 
 ## 开发与测试
 
 ```sh
-make check-root-deps check-module-layout check-root-platforms
-make test-root          # 根模块 vet + race
-make test-submodules    # 可选模块及特性标签测试
-make test-pebble        # 隔离 ACME/DNS 端到端测试
-make test-all           # 完整测试，各执行一次
-make test-source-consumers
+python3 tools/fastcert.py modules list
+python3 tools/fastcert.py modules matrix
+make test-all           # 本地验证套件
+make test-tools         # 工具回归测试
 make bench
 ```
 
-按各模块声明的最低 Go 版本验证。真实源码发布、独立消费、本机及交叉平台门禁见[发布验收](CHANGELOG.md#release-qualification)。这些测试不会发布源码或访问外部 CA/DNS。
+按各模块声明的最低 Go 版本验证。[工具指南](tools/README.md)区分本地、候选与实际发布源码验证，[发布验收](CHANGELOG.md#release-qualification)说明授权发布边界。这些验证命令不会创建标签、发布制品或请求公共 CA、真实 DNS 服务签发。
 
 ## 许可证
 

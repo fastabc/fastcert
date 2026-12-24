@@ -1,0 +1,18 @@
+{
+  ".": "sdk",
+  "issuer/xacme": "sdk",
+  "dns/prop": "sdk",
+  "dns/libdns": "sdk",
+  "https": "sdk",
+  "issuer/lego": "sdk",
+  "dns/lego": "sdk",
+  "dns/libdns/azure": "sdk",
+  "dns/libdns/googleclouddns": "sdk",
+  "dns/libdns/linode": "sdk",
+  "dns/libdns/netlify": "sdk",
+  "dns/libdns/oraclecloud": "sdk",
+  "dns/libdns/route53": "sdk",
+  "cmd/fastcert": "cli",
+  "store/sql/integration": "integration",
+  "test/pebble": "integration"
+}

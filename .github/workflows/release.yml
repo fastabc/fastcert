@@ -26,16 +26,24 @@ env:
   GOWORK: "off"
   GOFLAGS: "-mod=readonly"
   GOPROXY: "https://proxy.golang.org,direct"
+  GOPRIVATE: ""
   GOTOOLCHAIN: local
+  PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
   validate:
     name: Test, build and verify release archives
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     outputs:
       commit: ${{ steps.meta.outputs.commit }}
       version: ${{ steps.meta.outputs.version }}
+      sdk-title: ${{ steps.meta.outputs.sdk_title }}
+      sdk-tag: ${{ steps.meta.outputs.sdk_tag }}
+      cli-title: ${{ steps.meta.outputs.cli_title }}
+      cli-tag: ${{ steps.meta.outputs.cli_tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      cli-latest: ${{ steps.meta.outputs.cli_latest }}
       artifact-name: ${{ steps.bundle.outputs.name }}
     steps:
       - uses: actions/checkout@v7
@@ -43,102 +51,108 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.27.x"
-          check-latest: true
+          go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
 
-      - name: Resolve release metadata
+      - name: Resolve exact release metadata
         id: meta
         env:
           DRYRUN_VERSION: ${{ inputs.version }}
         run: |
           commit="$(git rev-parse HEAD)"
-          if [[ "${GITHUB_EVENT_NAME}" == push && "${GITHUB_REF}" == refs/tags/cmd/fastcert/v* ]]; then
-            ver="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/cmd/fastcert/v* ]]; then
+            ver="${GITHUB_REF_NAME#cmd/fastcert/}"
           else
-            ver="$DRYRUN_VERSION"
-            ver="${ver:-v0.0.0-dryrun}"
+            ver="${DRYRUN_VERSION:-v0.0.0-dryrun}"
           fi
-          semver="${ver#cmd/fastcert/}"
-          [[ "$semver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "invalid release version" >&2; exit 1; }
-          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
-          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          python3 tools/fastcert.py release metadata "$ver" --ref "$commit" > "$RUNNER_TEMP/fastcert-release.json"
+          python3 - "$RUNNER_TEMP/fastcert-release.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              m = json.load(f)
+          for k in ("commit", "version", "prerelease"):
+              print(f"{k}={str(m[k]).lower() if isinstance(m[k], bool) else m[k]}")
+          for component in ("sdk", "cli"):
+              for k, v in m[component].items():
+                  print(f"{component}_{k}={str(v).lower() if isinstance(v, bool) else v}")
+          PY
 
-      # The nested CLI tag is also a Go source-module version. Never upload
-      # archives for a real tag whose source depends on checkout replacements.
-      - name: Qualify the actual CLI source manifest
+      - name: Require complete immutable SDK and CLI tag set at the approved commit
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
-        run: make check-source-release SOURCE_MODULE=cmd/fastcert
+        env:
+          SOURCE_VERSION: ${{ steps.meta.outputs.version }}
+          SOURCE_COMMIT: ${{ steps.meta.outputs.commit }}
+        run: |
+          python3 tools/fastcert.py modules check --release --version "$SOURCE_VERSION"
+          python3 tools/fastcert.py release verify-tags "$SOURCE_VERSION" --commit "$SOURCE_COMMIT" --remote origin
+          python3 tools/fastcert.py release-notes "$SOURCE_VERSION" --component sdk --ref "$SOURCE_COMMIT" > "$RUNNER_TEMP/release-notes-sdk.md"
+          python3 tools/fastcert.py release-notes "$SOURCE_VERSION" --component cli --ref "$SOURCE_COMMIT" > "$RUNNER_TEMP/release-notes-cli.md"
 
-      - name: Independently resolve the actual tagged CLI source
+      - name: Independently resolve and test actual published source modules and CLI variants
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
         env:
-          SOURCE_TAG: ${{ steps.meta.outputs.version }}
+          SOURCE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          scratch="$(mktemp -d)"
-          trap 'chmod -R u+w "$scratch"; rm -rf "$scratch"' EXIT
-          export GOMODCACHE="$scratch/modcache" GOBIN="$scratch/bin"
-          version="${SOURCE_TAG#cmd/fastcert/}"
-          (cd "$scratch" && go install -tags fastcert_lite "github.com/fastabc/fastcert/cmd/fastcert@$version")
-          "$GOBIN/fastcert" version
-          "$GOBIN/fastcert" dns list > "$scratch/providers"
-          test -s "$scratch/providers"
+          python3 tools/fastcert.py check consumer --mode published --component sdk --version "$SOURCE_VERSION"
+          python3 tools/fastcert.py check consumer --mode published --component cli --version "$SOURCE_VERSION"
 
-      - name: Test root module (root dependency allowlist + race)
-        run: make test-root
-
-      - name: Test all submodules (including CLI full & lite)
-        run: make test-submodules test-https-consumer
-
-      - name: Offline no-replace candidate source consumption
-        run: |
-          for mod in . issuer/xacme dns/prop dns/libdns https; do
-            go -C "$mod" mod download all
-          done
-          make test-source-consumers
-
-      - name: Run Pebble end-to-end conformance suite
-        run: make test-pebble
-
-      - name: Build cross-platform CLI release archives (full & lite)
+      - name: Validate tool tests and candidate source, including all feature and private CA suites
         env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: make dist VERSION="$VERSION"
-
-      - name: Verify release checksums and host binary
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
+          SOURCE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          make dist-verify
-          tmp_check="$(mktemp -d)"
-          trap 'rm -rf "$tmp_check"' EXIT
-          semver="${VERSION#cmd/fastcert/}"
-          archive="fastcert_${semver#v}_linux_amd64"
-          tar -xzf "dist/${archive}.tar.gz" -C "$tmp_check"
-          "$tmp_check/$archive/fastcert" version
-          "$tmp_check/$archive/fastcert" dns list > "$tmp_check/providers"
-          head -n 5 "$tmp_check/providers"
+          make check
+          make test-candidate VERSION="$SOURCE_VERSION"
 
-      - name: Stage validated release bundle
+      - name: Build real tagged CLI artifacts
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
+        env:
+          SOURCE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python3 tools/fastcert.py dist build --published --version "$SOURCE_VERSION" --output "$RUNNER_TEMP/fastcert-dist"
+
+      - name: Build candidate-only CLI artifacts (manual dry run)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SOURCE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python3 tools/fastcert.py candidate run "$SOURCE_VERSION" -- python3 tools/fastcert.py dist build --version "$SOURCE_VERSION" --output "$RUNNER_TEMP/fastcert-dist"
+
+      - name: Validate exact archive matrix, checksums and native full/lite binaries
+        env:
+          SOURCE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python3 tools/fastcert.py dist verify --complete --version "$SOURCE_VERSION" --output "$RUNNER_TEMP/fastcert-dist"
+          python3 tools/fastcert.py dist smoke --version "$SOURCE_VERSION" --output "$RUNNER_TEMP/fastcert-dist"
+
+      - name: Stage verified release bundle and pinned notes
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
         id: bundle
+        env:
+          SOURCE_VERSION: ${{ steps.meta.outputs.version }}
+          SOURCE_COMMIT: ${{ steps.meta.outputs.commit }}
         run: |
-          mkdir -p "$RUNNER_TEMP/release-bundle"
-          cp dist/*.tar.gz dist/*.zip dist/SHA256SUMS "$RUNNER_TEMP/release-bundle/"
-          git rev-parse HEAD > "$RUNNER_TEMP/release-bundle/COMMIT"
+          python3 tools/fastcert.py dist bundle --published --output "$RUNNER_TEMP/fastcert-dist" --destination "$RUNNER_TEMP/release-bundle" --commit "$SOURCE_COMMIT" --version "$SOURCE_VERSION" --sdk-notes "$RUNNER_TEMP/release-notes-sdk.md" --cli-notes "$RUNNER_TEMP/release-notes-cli.md"
           echo "name=fastcert-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
         with:
           name: ${{ steps.bundle.outputs.name }}
           path: ${{ runner.temp }}/release-bundle/
           if-no-files-found: error
           retention-days: 3
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: fastcert-dryrun-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fastcert-dist/
+          if-no-files-found: error
+          retention-days: 3
 
   publish:
-    name: Publish GitHub Release
+    name: Publish SDK and CLI GitHub Releases
     needs: validate
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
     runs-on: ubuntu-latest
@@ -146,28 +160,80 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.5"
+          cache: false
       - uses: actions/download-artifact@v8
         with:
           name: ${{ needs.validate.outputs.artifact-name }}
           path: ${{ runner.temp }}/release-bundle
-
-      - name: Verify bundle commit and checksums
-        working-directory: ${{ runner.temp }}/release-bundle
+      - name: Verify tag set, bundle identity, checksums and notes against immutable source
         env:
-          CANDIDATE_COMMIT: ${{ needs.validate.outputs.commit }}
+          SOURCE_VERSION: ${{ needs.validate.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
-          test -n "$CANDIDATE_COMMIT"
-          test "$(cat COMMIT)" = "$CANDIDATE_COMMIT"
-          sha256sum -c SHA256SUMS
-
-      - name: Publish release assets
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            ${{ runner.temp }}/release-bundle/*.tar.gz
-            ${{ runner.temp }}/release-bundle/*.zip
-            ${{ runner.temp }}/release-bundle/SHA256SUMS
-          fail_on_unmatched_files: true
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
+          python3 tools/fastcert.py release verify-tags "$SOURCE_VERSION" --commit "$SOURCE_COMMIT" --remote origin
+          python3 tools/fastcert.py dist verify-bundle --published --output "$RUNNER_TEMP/release-bundle" --commit "$SOURCE_COMMIT" --version "$SOURCE_VERSION"
+          python3 tools/fastcert.py release-notes "$SOURCE_VERSION" --component sdk --ref "$SOURCE_COMMIT" > "$RUNNER_TEMP/recomputed-sdk.md"
+          python3 tools/fastcert.py release-notes "$SOURCE_VERSION" --component cli --ref "$SOURCE_COMMIT" > "$RUNNER_TEMP/recomputed-cli.md"
+          cmp "$RUNNER_TEMP/recomputed-sdk.md" "$RUNNER_TEMP/release-bundle/SDK.md"
+          cmp "$RUNNER_TEMP/recomputed-cli.md" "$RUNNER_TEMP/release-bundle/CLI.md"
+      - name: Publish SDK and verified CLI artifacts without overwriting existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_VERSION: ${{ needs.validate.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.validate.outputs.commit }}
+          SDK_TAG: ${{ needs.validate.outputs.sdk-tag }}
+          SDK_TITLE: ${{ needs.validate.outputs.sdk-title }}
+          CLI_TAG: ${{ needs.validate.outputs.cli-tag }}
+          CLI_TITLE: ${{ needs.validate.outputs.cli-title }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          CLI_LATEST: ${{ needs.validate.outputs.cli-latest }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/release-bundle"
+          state="$RUNNER_TEMP/publication-state.json"
+          preflight() {
+            python3 tools/fastcert.py release publication-check "$SOURCE_VERSION" --commit "$SOURCE_COMMIT" --bundle "$bundle" > "$state"
+          }
+          state_true() {
+            python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))[sys.argv[2]] is True else 1)' "$state" "$1"
+          }
+          pre=()
+          if [[ "$PRERELEASE" == true ]]; then pre+=(--prerelease); fi
+          preflight
+          if ! state_true sdk_exists; then
+            gh release create "$SDK_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$SDK_TITLE" --notes-file "$bundle/SDK.md" --latest=false "${pre[@]}"
+            preflight
+          fi
+          if ! state_true cli_exists; then
+            # A partial upload remains a draft. A retry can resume only if the
+            # existing release and every uploaded digest match this bundle.
+            gh release create "$CLI_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$CLI_TITLE" --notes-file "$bundle/CLI.md" --draft --latest=false "${pre[@]}"
+            preflight
+          fi
+          missing=()
+          while IFS= read -r name; do
+            [[ -z "$name" ]] || missing+=("$bundle/$name")
+          done < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["missing_assets"]))' "$state")
+          if ((${#missing[@]})); then
+            # No --clobber. A concurrently uploaded asset is a conflict, not
+            # permission to replace the bytes of an existing release.
+            gh release upload "$CLI_TAG" --repo "$GITHUB_REPOSITORY" "${missing[@]}"
+          fi
+          preflight
+          state_true cli_complete
+          if state_true cli_draft; then
+            gh release edit "$CLI_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$CLI_LATEST"
+            preflight
+            state_true cli_complete
+            if state_true cli_draft; then echo "CLI release still a draft" >&2; exit 1; fi
+          fi
+          # Existing complete public releases are not edited on retry; a
+          # subsequent release might legitimately have become Latest.
