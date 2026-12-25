@@ -2,21 +2,28 @@
 
 Run these commands from the repository root. The Python 3.11+ standard-library
 dispatcher is `tools/fastcert.py`; it needs Git and the applicable Go toolchains,
-but no Python packages. The Makefile provides convenience targets. The public
-binary installer remains [get.sh](../get.sh), separate from repository tooling.
+but no Python packages. Use FastRelease v0.1.3 for the generic release gates,
+available on `PATH` or through the Make variable `FASTRELEASE=/absolute/path/to/fastrelease`.
+In [CI](../.github/workflows/ci.yml) and the [release workflow](../.github/workflows/release.yml),
+the upstream installer Action is pinned to a full commit SHA. The separate
+release version and runner archive SHA-256 pins verify the downloaded executable;
+upgrade all three together. Do not copy the FastRelease installer into this
+repository. FastCert's public binary installer is [get.sh](../get.sh), separate
+from the FastRelease installer and development tooling.
 
 ## Inventory and local checks
 
 ```sh
-python3 tools/fastcert.py modules list
-python3 tools/fastcert.py modules matrix
-python3 tools/fastcert.py modules topology
+make module-matrix
+make fastrelease-plan
+make fastrelease-check
 python3 tools/fastcert.py modules check
 make test-tools
 ```
 
-[modules.json](modules.json) specifies only module roles; module paths, Go
-minimums and dependencies come from the Git-managed manifests. The inventory
+[release-policy.json](release-policy.json) is the single source of truth for
+module roles (`sdk`, `cli`, `test`) and `fastrelease` constraints; module paths,
+Go minimums and dependencies come from the Git-managed manifests. The inventory
 contains 16 Go modules: root + 12 nested SDK modules + CLI (14 publishable), and
 two integration-only modules. Integration modules are never tagged as release
 products. Unknown modules, mismatched module paths, invalid dependency edges
@@ -67,22 +74,51 @@ python3 tools/fastcert.py candidate tidy-check "$VERSION"
 python3 tools/fastcert.py modules check --release --version "$VERSION"
 # Optional focused check inside the isolated checkout/proxy/cache.
 python3 tools/fastcert.py candidate run "$VERSION" -- make test-root
-# Complete candidate validation and independent consumers.
+# Generic independent SDK qualification at both Go floors.
+make fastrelease-candidate FASTRELEASE_VERSION="$VERSION" GO=/path/to/go1.25.5
+make fastrelease-candidate FASTRELEASE_VERSION="$VERSION" GO=/path/to/go1.26.0
+# FastCert-specific candidate suite, HTTPS consumer and Full/Lite CLI smoke.
 python3 tools/fastcert.py check consumer --mode candidate --version "$VERSION" --component all
 ```
 
 Prepare changes validated source metadata only. The read-only tidy check reports
 drift. The Make targets `make tidy VERSION=...`, `make tidy-check VERSION=...`
-map to these explicit operations; `make test-candidate VERSION=...` runs the
-complete candidate consumer gate. `make test-workspace VERSION=...` runs
-the test suite in a disposable candidate checkout without the independent
-consumer stage. Review and commit actual metadata; do not add local replaces or manufacture
-published-module sums. After the source tags have actually been published,
-`check consumer --mode published --version "$VERSION" --component sdk` checks
-real Go version resolution and independent SDK consumption (including HTTPS
-feature variants) with fresh caches and normal checksum verification. The CLI
-component checks version-qualified Full/Lite Go installation; use it only after
-the CLI source tag is reachable.
+map to these explicit operations. `make test-candidate VERSION=...` runs the
+FastCert-specific native/feature/HTTPS consumer and CLI smoke gates, not the
+generic independent SDK verification that moved to FastRelease. Together with
+the two FastRelease candidate runs, this covers both kinds of qualification.
+`make test-workspace VERSION=...` runs the test suite inside the disposable
+candidate checkout without the independent HTTPS consumer/CLI smoke stage.
+Use a Go toolchain supporting every module (at least 1.27.5) for full-suite
+candidate and dist builds. Review and commit actual metadata; do not add local
+replaces or manufacture published-module sums. After the source tags have actually been published,
+the published SDK gate qualifies every tagged SDK at its exact Go floor via
+FastRelease v0.1.3, then checks the full HTTPS feature consumer matrix and root
+dependency purity. The root uses its original committed independent fixture;
+12 optional targets are explicitly build-only. The gate requires a clean
+checkout of the exact root tag commit, not unrelated or historical source.
+
+Prepare the two installed SDK toolchains (no automatic toolchain downloads)
+and the Go 1.27.5+ CLI/HTTPS test toolchain:
+
+```sh
+export FASTCERT_SDK_GO_1255=/absolute/path/to/go1.25.5
+export FASTCERT_SDK_GO_1260=/absolute/path/to/go1.26.0
+export GO=/absolute/path/to/go1.27.5
+# Public Go modules only; use the reviewed public checksum/proxy configuration.
+export GOENV=off GOPRIVATE= GONOSUMDB= GONOPROXY=none
+export GOPROXY=https://proxy.golang.org,direct
+python3 tools/fastcert.py check consumer --mode published --version "$VERSION" --component sdk
+```
+
+Use an installed FastRelease v0.1.3 from `PATH` or the `FASTRELEASE` environment
+variable. The gate prefetches external dependencies per Go floor, then checks
+the complete published target set, frozen fixture/policy/commit, public
+proxy+SumDB, independent direct VCS provenance and exact module checksums.
+The standalone CLI component consumes the real exact tagged CLI via the same
+native Full/Lite build and smoke helpers as dist; use only after its tag is
+reachable. The release workflow's published dist build plus native smoke
+already covers that CLI proof, so it does not repeat the independent install.
 
 ## Binary artifacts
 
@@ -124,7 +160,7 @@ on those platforms.
 
 ```sh
 # FULL_SHA is the full, reviewed and signed commit SHA, not a moving branch.
-python3 tools/fastcert.py release plan "$VERSION"
+make fastrelease-plan FASTRELEASE_VERSION="$VERSION"
 python3 tools/fastcert.py release notes "$VERSION" --component sdk --ref "$FULL_SHA"
 python3 tools/fastcert.py release notes "$VERSION" --component cli --ref "$FULL_SHA"
 python3 tools/fastcert.py release metadata "$VERSION" --ref "$FULL_SHA"
@@ -150,6 +186,8 @@ python3 tools/fastcert.py release tag "$VERSION" --commit "$FULL_SHA" --ci-run "
 python3 tools/fastcert.py release push "$VERSION" --commit "$FULL_SHA" --component sdk --ci-run "$CI_RUN" --dry-run
 # With explicit authorization, repeat that command with --apply instead.
 python3 tools/fastcert.py release verify-tags "$VERSION" --commit "$FULL_SHA" --remote origin --component sdk
+# Optional early verification; --apply below always reruns the full SDK and
+# HTTPS publication gate and requires the two SDK toolchains described above.
 python3 tools/fastcert.py check consumer --mode published --version "$VERSION" --component sdk
 # Only after verified SDK consumption, preview the separate CLI trigger push.
 python3 tools/fastcert.py release push "$VERSION" --commit "$FULL_SHA" --component cli --ci-run "$CI_RUN" --dry-run
@@ -157,8 +195,9 @@ python3 tools/fastcert.py release push "$VERSION" --commit "$FULL_SHA" --compone
 ```
 
 4. Only the separate `cmd/fastcert/vX.Y.Z` tag triggers the publishing workflow.
-   It verifies all 14 remote tags at C, checks real published modules/CLI
-   installation, and verifies artifacts. It renders both notes from C and
+   It verifies all 14 remote tags at C, checks every published SDK at its
+   exact Go floor plus the HTTPS feature matrix, builds real tagged Full/Lite
+   CLI artifacts, and verifies the archives and native CLI smoke. It renders both notes from C and
    seals the version, commit, notes and checksum manifest into the validated
    artifact bundle. The publish job rechecks it and compares the notes against
    C, not new branch HEAD files. Manual dispatch verifies dry-run archives only,
@@ -191,3 +230,51 @@ release assets or perform production deployment. See also the
 [SDK overview](../README.md), [HTTPS integration](../https/README.md),
 [CLI guide](../cmd/fastcert/README.md) and
 [release qualification](../CHANGELOG.md#release-qualification).
+
+## Read-only release gates via `fastrelease`
+
+[release-policy.json](release-policy.json) declares the committed Go SDK/CLI/test
+roles, same-commit `sdk-first` ordering (`[13 SDK, cmd/fastcert]` with the
+`cmd/fastcert/v*` trigger pattern), root fixture and explicit `build_only_targets`
+used by `fastrelease` (`--policy-path tools/release-policy.json`) in CI and
+release validation.
+
+```sh
+make fastrelease-check
+make fastrelease-check RELEASE_CHECK=1 VERSION=vX.Y.Z
+make fastrelease-plan
+make fastrelease-status
+make fastrelease-prefetch GO=/path/to/go1.25.5
+make fastrelease-candidate GO=/path/to/go1.25.5
+make fastrelease-candidate GO=/path/to/go1.26.0
+make fastrelease-verify VERSION=vX.Y.Z GO=/path/to/go1.25.5
+make fastrelease-verify VERSION=vX.Y.Z GO=/path/to/go1.26.0
+```
+
+Use an explicit future release version in place of the placeholder. Unless a
+target is supplied, these candidate and published verification Make targets
+select modules at the Go floor of the supplied toolchain. The root fixture at
+`tools/testdata/root_consumer_test.go` is shared with FastRelease; its remaining
+12 nested SDK targets are build-only in the generic gate. This must not replace
+the FastCert-specific HTTPS feature-variant consumer tests.
+
+| Tool | FastCert-specific responsibility retained |
+| --- | --- |
+| `fastcert.py` | Standard-library dispatcher for local development and approved release operations |
+| `inventory.py` | Working-tree manifest and Go floor checks, policy/role lookup, shared version grammar, static candidate pin validation |
+| `candidate.py` | Disposable working-tree candidate, trusted checksums, future pin metadata preparation/tidy, native and CLI rehearsal |
+| `checks.py` | HTTPS/DNS/CLI feature matrices, independent HTTPS consumers, orchestration of exact-floor FastRelease SDK verification, Pebble tests |
+| `dist.py` | Shared CLI dependency/build-info/provider gates, native smoke, standalone published CLI verification, archives and sealed SDK/CLI bundle |
+| `release.py` | Signed immutable tag operations, tag cohort CI checks, dual notes, remote Release/asset conflict preflight |
+
+The generic inventory/plan/status and SDK artifact qualification are FastRelease
+commands. Do not remove the FastCert-specific gates or add another role policy.
+GitHub Release publication itself stays in the protected workflow.
+
+**Historical v0.2.0:** this release predates the current same-commit policy,
+with staged source tags and consumer fixture path
+`scripts/testdata/root_consumer_test.go` in the tagged tree. For a historical
+replay, use a separately reviewed historical policy with the old path and
+staged release ordering; the new committed policy must not be forced on that
+cohort. Do not weaken the current policy, copy a substitute into the old
+tagged tree, or move already published tags.

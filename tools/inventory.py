@@ -7,17 +7,22 @@ contacts a module proxy. It intentionally does not prove remote publication.
 """
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
+import stat
 import subprocess
+import tempfile
 
 
 BASE = "github.com/fastabc/fastcert"
 FASTKIT = "github.com/fastabc/fastkit"
 ROLES = frozenset(("sdk", "cli", "integration"))
-POLICY = "tools/modules.json"
+POLICY = "tools/release-policy.json"
+_POLICY_ROLE_MAP = {"sdk": "sdk", "cli": "cli", "test": "integration"}
 _GO_FLOOR = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?")
 _VERSION = re.compile(
     r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -32,15 +37,45 @@ def go_version(value: str) -> tuple[int, int, int]:
     return tuple((parts + [0])[:3])
 
 
-def release_version(value: str) -> bool:
-    """Canonical release pin shape (not proof that the version is published)."""
+def remove_tree(path: Path) -> None:
+    """Remove a tool-owned directory tree, including read-only Go module caches."""
+    if not path.exists():
+        return
+    for root, dirs, files in os.walk(path, topdown=True):
+        for name in [root, *(os.path.join(root, d) for d in dirs), *(os.path.join(root, f) for f in files)]:
+            try:
+                if not os.path.islink(name):
+                    mode = os.stat(name).st_mode
+                    os.chmod(name, mode | (stat.S_IRWXU if os.path.isdir(name) else stat.S_IWUSR))
+            except FileNotFoundError:
+                pass
+    shutil.rmtree(path)
+
+
+@contextmanager
+def scratch(prefix: str, *, dir: Path | None = None):
+    """Create and reliably remove a tool-owned temporary directory."""
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=None if dir is None else str(dir))).resolve()
+    try:
+        yield path
+    finally:
+        remove_tree(path)
+
+
+def canonical_version(value: str, *, build_metadata=False) -> bool:
+    """Shared SemVer syntax; each caller owns its contextual version policy."""
     if not isinstance(value, str) or not _VERSION.fullmatch(value):
         return False
-    if value == "v0.0.0" or "-testrelease" in value:
+    if not build_metadata and "+" in value:
         return False
     # Numeric prerelease identifiers may not have leading zeroes.
     prerelease = value.split("+", 1)[0].partition("-")[2]
     return not any(len(p) > 1 and p.isdigit() and p.startswith("0") for p in prerelease.split("."))
+
+
+def release_version(value: str) -> bool:
+    """Canonical release pin shape (not proof that the version is published)."""
+    return canonical_version(value, build_metadata=True) and value != "v0.0.0" and "-testrelease" not in value
 
 
 def _valid_directory(value: str) -> bool:
@@ -71,14 +106,17 @@ def policy(root: Path) -> dict[str, str]:
     if path.is_symlink() or path.resolve() != path:
         raise ValueError("module role policy must be a regular in-repository file")
     try:
-        roles = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+        doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
     except (OSError, UnicodeError, ValueError) as exc:
         raise ValueError(f"cannot read module role policy: {exc}") from exc
-    if not isinstance(roles, dict):
-        raise ValueError("module role policy must map directories to roles")
-    for directory, role in roles.items():
-        if not _valid_directory(directory) or not isinstance(role, str) or role not in ROLES:
-            raise ValueError(f"invalid module role policy entry: {directory!r} -> {role!r}")
+    if not isinstance(doc, dict) or not isinstance(doc.get("roles"), dict):
+        raise ValueError("module role policy must contain a roles object mapping directories to roles")
+    roles = {}
+    for directory, raw_role in doc["roles"].items():
+        mapped = _POLICY_ROLE_MAP.get(raw_role) if isinstance(raw_role, str) else None
+        if not _valid_directory(directory) or mapped not in ROLES:
+            raise ValueError(f"invalid module role policy entry: {directory!r} -> {raw_role!r}")
+        roles[directory] = mapped
     if roles.get(".") != "sdk" or list(roles.values()).count("cli") != 1:
         raise ValueError("module policy requires root SDK and exactly one CLI")
     return roles
@@ -204,14 +242,6 @@ def topology(modules: dict[str, dict], targets=()) -> list[str]:
     return result
 
 
-def matrix(modules: dict[str, dict]) -> dict[str, list[str]]:
-    """Group the complete inventory by the Go floor, sorted numerically."""
-    groups = {}
-    for directory, mod in sorted(modules.items()):
-        groups.setdefault(mod["floor"], []).append(directory)
-    return dict(sorted(groups.items(), key=lambda item: go_version(item[0])))
-
-
 def _validate_replacements(root: Path, modules: dict[str, dict]) -> dict[str, set[str]]:
     by_path = {record["path"]: directory for directory, record in modules.items()}
     replaced = {}
@@ -317,15 +347,15 @@ def current_version(root: Path, go: str | None = None) -> str:
 
 
 def main(argv, root: Path) -> int:
-    """Dispatch the read-only module command under tools/fastcert.py."""
+    """Dispatch module manifest check/version under tools/fastcert.py.
+
+    Read-only inventory listing, Go floor matrix and release topology planning
+    live in fastrelease (modules/plan/status).
+    """
     parser = argparse.ArgumentParser(description=__doc__, prog="fastcert.py modules")
     parser.add_argument("--go", help="Go executable used only to parse manifests")
     subcommands = parser.add_subparsers(dest="command", required=True)
-    subcommands.add_parser("list", help="list module directories, paths, roles and Go minima (JSON)")
-    subcommands.add_parser("matrix", help="group module directories by Go minimum (JSON)")
     subcommands.add_parser("version", help="print the single coherent static release version (no local replaces)")
-    graph = subcommands.add_parser("topology", help="list dependencies before their consumers (JSON)")
-    graph.add_argument("targets", nargs="*", metavar="DIR")
     check = subcommands.add_parser("check", help="validate the local inventory or a static release closure")
     check.add_argument("--release", action="store_true")
     check.add_argument("--version")
@@ -335,19 +365,10 @@ def main(argv, root: Path) -> int:
         if args.command == "version":
             print(current_version(root, args.go))
             return 0
-        if args.command == "check":
-            mods = validate(root, args.targets, args.release, args.version, args.go)
-            selected = args.targets or [d for d, m in mods.items() if m["role"] != "integration"]
-            count = len(topology(mods, selected))
-            print(f"module inventory verified: {len(mods)} modules; static {'release' if args.release else 'local'} closure {count}")
-            return 0
-        mods = validate(root, go=args.go)
-        if args.command == "list":
-            print(json.dumps([{"dir": d, "path": m["path"], "floor": m["floor"], "role": m["role"]} for d, m in mods.items()], indent=2))
-        elif args.command == "matrix":
-            print(json.dumps(matrix(mods), indent=2))
-        else:
-            print(json.dumps(topology(mods, args.targets), indent=2))
+        mods = validate(root, args.targets, args.release, args.version, args.go)
+        selected = args.targets or [d for d, m in mods.items() if m["role"] != "integration"]
+        count = len(topology(mods, selected))
+        print(f"module inventory verified: {len(mods)} modules; static {'release' if args.release else 'local'} closure {count}")
         return 0
     except ValueError as exc:
         parser.error(str(exc))

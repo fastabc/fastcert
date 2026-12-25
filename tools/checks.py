@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 
+import dist
 import inventory
+from dist import CLI_TAGS, assert_cli_packages, heavy, within
 
 BASE = inventory.BASE
 KIT = inventory.FASTKIT
@@ -20,24 +21,16 @@ HTTPS_TAGS = ("", "fastcert_acme", "fastcert_acme,dns_cloudflare",
               "fastcert_acme,dns_cloudflare,dns_tencentcloud")
 LIBDNS_TAGS = ("", "all_dns")
 LEGO_DNS_TAGS = ("", "lego_dns_curated", "lego_dnslight lego_dns_cloudflare")
-CLI_TAGS = ("", "fastcert_lite")
 TAG_MATRIX = {
     "https": HTTPS_TAGS,
     "dns/libdns": LIBDNS_TAGS,
     "dns/lego": LEGO_DNS_TAGS,
     "cmd/fastcert": CLI_TAGS,
 }
-CLOUD = ("route53", "azure", "googleclouddns", "oraclecloud", "linode", "netlify")
 X_NET_DNS = frozenset("golang.org/x/net/" + p for p in
                      ("bpf", "internal/iana", "internal/socket", "ipv4", "ipv6"))
 PLATFORMS = ("linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64",
              "windows/amd64", "windows/arm64")
-HEAVY = (
-    "github.com/aws/aws-sdk-go", "github.com/aws/aws-sdk-go-v2", "github.com/aws/smithy-go",
-    "github.com/Azure/azure-sdk-for-go", "github.com/AzureAD/microsoft-authentication-library-for-go",
-    "github.com/oracle/oci-go-sdk", "github.com/linode/linodego", "github.com/netlify/open-api",
-    "google.golang.org/api", "cloud.google.com/go/dns",
-) + tuple("github.com/libdns/" + p for p in CLOUD) + tuple(BASE + "/dns/libdns/" + p for p in CLOUD)
 LEGO_DNS_FORBIDDEN = re.compile(
     r"github[.]com/go-acme/lego/v5/providers/dns/|alibabacloud-go|bce-sdk-go|"
     r"softlayer-go|tencentcloud-sdk-go|govultr|aws-sdk-go|azure-sdk-for-go|oci-go-sdk"
@@ -47,10 +40,6 @@ LEGO_DNS_FORBIDDEN = re.compile(
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
-
-
-def within(path: str, base: str) -> bool:
-    return path == base or path.startswith(base + "/")
 
 
 def within_test(path: str, base: str) -> bool:
@@ -175,10 +164,6 @@ def https_deps(r):
         assert_https_packages(r.packages("https", tags=tags, tests=True), tags)
 
 
-def heavy(path):
-    return any(within(path, family) for family in HEAVY)
-
-
 def libdns_deps(r):
     reject({row["Path"] for row in r.modules("dns/libdns")}, heavy, "dns/libdns modules")
     reject(r.packages("dns/libdns", tags="all_dns", tests=True), heavy, "dns/libdns all_dns")
@@ -186,17 +171,6 @@ def libdns_deps(r):
 
 def lego_dns_deps(r):
     reject(r.packages("dns/lego"), lambda p: bool(LEGO_DNS_FORBIDDEN.search(p)), "dns/lego default")
-
-
-def assert_cli_packages(paths, tags):
-    require(tags in CLI_TAGS, f"unsupported CLI tags {tags!r}")
-    reject(paths, lambda p: within(p, BASE + "/issuer/lego") or within(p, BASE + "/dns/lego")
-           or p.startswith("github.com/go-acme/lego"), f"CLI {tags or 'full'}")
-    if tags:
-        reject(paths, heavy, "CLI lite")
-    else:
-        for provider in CLOUD:
-            require(BASE + "/dns/libdns/" + provider in paths, f"full CLI missing provider {provider}")
 
 
 def cli_deps(r):
@@ -212,29 +186,12 @@ def feature_deps(r):
     print("DNS/CLI provider feature boundaries verified", flush=True)
 
 
-@contextmanager
-def scratch(prefix):
-    """Erase only a tool-owned temporary root, including read-only Go cache dirs."""
-    with tempfile.TemporaryDirectory(prefix=prefix) as raw:
-        path = Path(raw)
-        try:
-            yield path
-        finally:
-            for base, dirs, files in os.walk(path, topdown=True):
-                os.chmod(base, os.stat(base).st_mode | 0o700)
-                if os.name == "nt":
-                    for f in files:
-                        p = Path(base) / f
-                        if not p.is_symlink():
-                            p.chmod(p.stat().st_mode | 0o200)
-
-
 def root_platforms(r, targets=()):
     targets = tuple(targets or PLATFORMS)
     supported = set(r.run(".", "tool", "dist", "list", capture=True).splitlines())
     require(len(targets) == len(set(targets)) and all(t in supported for t in targets),
             f"unsupported or duplicate root platform target: {targets}")
-    with scratch("fastcert-root-platforms-") as tmp:
+    with inventory.scratch("fastcert-root-platforms-") as tmp:
         for i, target in enumerate(targets):
             goos, goarch = target.split("/")
             out = tmp / f"target-{i}"
@@ -398,21 +355,17 @@ def consumer_requirements(records, target):
     return {records[d]["path"]: d for d in dirs}
 
 
-def assert_consumer_graph(rows, records, name, version, *, published):
+def assert_consumer_graph(rows, records, version, *, published):
     paths = {row["Path"]: row for row in rows}
     require(len(paths) == len(rows), "duplicate consumer module paths")
-    expected = consumer_requirements(records, "." if name == "root" else "https")
+    expected = consumer_requirements(records, "https")
     require(KIT in paths, "consumer lacks FastKit")
     actual = {p for p in paths if within(p, BASE)}
-    require(actual == set(expected), f"{name} consumer internal graph differs: {sorted(actual)}")
-    if name == "root":
-        require(set(paths) == set(expected) | {KIT, "example.test/fastcert-root"},
-                "root consumer contains additional modules")
+    require(actual == set(expected), f"HTTPS consumer internal graph differs: {sorted(actual)}")
     if published:
         require(all(paths[p].get("Version") == version and not paths[p].get("Replace") for p in expected),
                 "consumer does not resolve exact same-version internal releases")
         require(not any(row.get("Replace") for row in rows), "no-replace consumer has an override")
-
 
 def verify_candidate_sums(sumfile, trusted_file, version, records):
     trusted = set(Path(trusted_file).read_text().splitlines())
@@ -447,174 +400,167 @@ def consumer_environment(r, mode, tmp):
     return env
 
 
-def init_consumer(r, tmp, mode, name, version, records):
-    target = "." if name == "root" else "https"
-    cr = Runner(tmp, r.go, consumer_environment(r, mode, tmp))
-    if name == "root":
-        shutil.copyfile(r.root / "tools/testdata/root_consumer_test.go", tmp / "root_consumer_test.go")
-    else:
+def https_consumer(r, mode, version, records):
+    with inventory.scratch(f"fastcert-{mode}-https-consumer-") as tmp:
+        cr = Runner(tmp, r.go, consumer_environment(r, mode, tmp))
         source = r.root / "https/examples/server"
         for file in ("main.go", "main_test.go", "proxy.json"):
             shutil.copyfile(source / file, tmp / file)
-    cr.run(".", "mod", "init", "example.test/fastcert-" + name)
-    floor = records[target]["floor"]
-    module = records[target]["path"]
-    pin = "v0.0.0" if mode == "local" else version
-    cr.run(".", "mod", "edit", f"-go={floor}", f"-require={module}@{pin}")
-    if mode == "local":
-        for path, directory in consumer_requirements(records, target).items():
-            cr.run(".", "mod", "edit", f"-replace={path}={r.root / directory}")
-    elif mode == "candidate":
-        shutil.copyfile(r.env["FASTCERT_CANDIDATE_SUMS"], tmp / "go.sum")
-    cr.run(".", "mod", "tidy", f"-go={floor}")
-    cr.run(".", "mod", "verify")
-    manifest = json.loads(cr.run(".", "mod", "edit", "-json", capture=True))
-    require(not manifest.get("Exclude"), "consumer has dependency exclude")
-    if mode != "local":
-        require(not manifest.get("Replace"), "consumer has dependency replace")
-    if mode == "candidate":
-        verify_candidate_sums(tmp / "go.sum", r.env["FASTCERT_CANDIDATE_SUMS"], version, records)
-    assert_consumer_graph(cr.modules("."), records, name, version, published=mode != "local")
-    return cr
-
-
-def run_consumer(r, mode, name, version, records):
-    with scratch(f"fastcert-{mode}-{name}-consumer-") as tmp:
-        cr = init_consumer(r, tmp, mode, name, version, records)
-        if name == "root":
-            cr.run(".", "test", "-mod=readonly", "-race", "-count=1", ".")
-        else:
-            binary = tmp / ("consumer.exe" if os.name == "nt" else "consumer")
-            for tags in HTTPS_TAGS:
-                print(f"{mode} HTTPS consumer tags={tags or 'default'}", flush=True)
-                cr.run(".", "build", "-mod=readonly", "-tags", tags, "-trimpath",
-                       "-o", str(binary), ".", extra={"CGO_ENABLED": "0"})
-                print(cr.binary(binary, "-config", "proxy.json", "-check", cwd=tmp).strip(), flush=True)
-                cr.run(".", "test", "-mod=readonly", "-race", "-count=1", "-tags", tags, ".")
-                cr.run(".", "version", "-m", str(binary))
-        print(f"independent {mode} {name} consumer passed", flush=True)
-
-
-def sdk_downloads(r, mode, version, records):
-    require(mode in ("published", "candidate"), "SDK downloads require a versioned proxy/tag")
-    sdk = sorted(row["path"] for row in records.values() if row["role"] == "sdk")
-    with scratch(f"fastcert-{mode}-sdk-") as tmp:
-        cr = Runner(tmp, r.go, consumer_environment(r, mode, tmp))
-        cr.run(".", "mod", "init", "example.test/fastcert-sdk")
-        if mode == "candidate":
+        cr.run(".", "mod", "init", "example.test/fastcert-https")
+        floor = records["https"]["floor"]
+        module = records["https"]["path"]
+        pin = "v0.0.0" if mode == "local" else version
+        cr.run(".", "mod", "edit", f"-go={floor}", f"-require={module}@{pin}")
+        if mode == "local":
+            for path, directory in consumer_requirements(records, "https").items():
+                cr.run(".", "mod", "edit", f"-replace={path}={r.root / directory}")
+        elif mode == "candidate":
             shutil.copyfile(r.env["FASTCERT_CANDIDATE_SUMS"], tmp / "go.sum")
-        requested = {p + "@" + version for p in sdk}
-        rows = json_stream(cr.run(".", "mod", "download", "-json", *sorted(requested), capture=True))
-        require(len(rows) == len(sdk) and {row.get("Path", "") + "@" + row.get("Version", "") for row in rows} == requested,
-                "SDK download set does not match exact source inventory/version")
-        for row in rows:
-            require(not row.get("Error") and row.get("Sum", "").startswith("h1:") and
-                    row.get("GoModSum", "").startswith("h1:"), "SDK download missing verified checksums")
-            mod = json.loads(cr.run(".", "mod", "edit", "-json", row["GoMod"], capture=True))
-            require(mod.get("Module", {}).get("Path") == row["Path"] and
-                    not mod.get("Replace") and not mod.get("Exclude") and not mod.get("Toolchain"),
-                    f"downloaded SDK module has invalid identity/overrides: {row['Path']}")
-            require(all(req["Version"] == version for req in mod.get("Require", []) or []
-                        if within(req["Path"], BASE)),
-                    f"downloaded SDK module contains mismatched internal release pins: {row['Path']}")
+        cr.run(".", "mod", "tidy", f"-go={floor}")
+        cr.run(".", "mod", "verify")
+        manifest = json.loads(cr.run(".", "mod", "edit", "-json", capture=True))
+        require(not manifest.get("Exclude"), "consumer has dependency exclude")
+        if mode != "local":
+            require(not manifest.get("Replace"), "consumer has dependency replace")
         if mode == "candidate":
             verify_candidate_sums(tmp / "go.sum", r.env["FASTCERT_CANDIDATE_SUMS"], version, records)
-        print(f"{mode} SDK module downloads verified: {len(sdk)} exact modules at {version}", flush=True)
+        assert_consumer_graph(cr.modules("."), records, version, published=mode != "local")
+        binary = tmp / ("consumer.exe" if os.name == "nt" else "consumer")
+        for tags in HTTPS_TAGS:
+            print(f"{mode} HTTPS consumer tags={tags or 'default'}", flush=True)
+            cr.run(".", "build", "-mod=readonly", "-tags", tags, "-trimpath",
+                   "-o", str(binary), ".", extra={"CGO_ENABLED": "0"})
+            print(cr.binary(binary, "-config", "proxy.json", "-check", cwd=tmp).strip(), flush=True)
+            cr.run(".", "test", "-mod=readonly", "-race", "-count=1", "-tags", tags, ".")
+            cr.run(".", "version", "-m", str(binary))
+        print(f"independent {mode} HTTPS consumer passed", flush=True)
 
 
-def assert_cli_build_info(info, module, version, tags):
-    modules = {}
-    for line in info.splitlines():
-        fields = line.split()
-        if not fields:
-            continue
-        require(fields[0] != "=>", "installed CLI has a dependency override")
-        if fields[0] in ("mod", "dep") and len(fields) >= 3:
-            require(fields[1] not in modules, "installed CLI contains duplicate module entries")
-            modules[fields[1]] = fields[2]
-    require(modules.get(module) == version, "installed CLI source version does not match requested version")
-    require(all(pin == version for p, pin in modules.items() if within(p, BASE)),
-            "installed CLI contains mismatched internal source versions")
-    assert_cli_packages(set(modules), tags)
+SDK_TOOLCHAINS = {"1.25.5": "FASTCERT_SDK_GO_1255", "1.26.0": "FASTCERT_SDK_GO_1260"}
 
 
-def smoke_cli(r, binary, base, tags):
-    # Only local informational commands, never issuance.
-    smoke_env = {k: v for k, v in r.env.items() if not k.startswith("FASTCERT_")}
-    smoke_env.update(HOME=str(base), XDG_CONFIG_HOME=str(base / "config"))
-    expected = 26 if tags else 32
-    output = r.binary(binary, "version", cwd=base, env=smoke_env)
-    require(f"({expected} built-in libdns providers)" in output, "installed CLI provider count mismatch")
-    provider_list = r.binary(binary, "dns", "list", "--json", cwd=base, env=smoke_env)
-    names = [x["name"] for x in json.loads(provider_list)]
-    require(len(names) == expected + 1 and len(set(names)) == len(names) and "manual" in names,
-            "installed CLI provider inventory mismatch")
-    require(all((provider in names) == (not tags) for provider in CLOUD),
-            "installed CLI cloud provider inventory mismatch")
+def sdk_targets(records):
+    targets = {floor: {} for floor in SDK_TOOLCHAINS}
+    for directory, row in records.items():
+        if row["role"] == "sdk":
+            require(row["floor"] in targets, f"no approved SDK verification toolchain for {directory}")
+            targets[row["floor"]][directory] = row["path"]
+    require(all(targets.values()), "missing SDK verification floor")
+    return targets
+
+
+def sdk_git(r, *args):
+    return subprocess.check_output(["git", *args], cwd=r.root, text=True,
+                                   env=dict(r.env, GIT_NO_REPLACE_OBJECTS="1")).strip()
+
+
+def published_sdk_source(r, version):
+    commit = sdk_git(r, "rev-parse", "HEAD")
+    require(sdk_git(r, "rev-parse", f"refs/tags/{version}^{{commit}}") == commit,
+            "published SDK verification requires checkout of the exact root tag commit")
+    require(not sdk_git(r, "status", "--porcelain=v1", "--untracked-files=all"),
+            "published SDK verification requires clean tagged source")
+    return commit
+
+
+def assert_sdk_report(report, version, commit, floor, expected, policy_digest, policy_blob, fixture_blob):
+    require(report.get("version") == version and report.get("policy_sha256") == policy_digest
+            and report.get("policy_blob") == policy_blob
+            and report.get("scope") in ("public-proxy-sumdb-and-direct-origin+mixed-build-only",
+                                        "public-proxy-sumdb-and-direct-origin+build-only-no-fixture",
+                                        "public-proxy-sumdb-and-direct-origin"),
+            "SDK verification report lacks exact public provenance or policy identity")
+    rows = report.get("targets", [])
+    require(isinstance(rows, list) and len(rows) == len(expected)
+            and all(isinstance(row, dict) for row in rows)
+            and {row.get("directory") for row in rows} == set(expected),
+            "SDK verification report does not cover every exact target")
+    for row in rows:
+        directory = row["directory"]
+        require(row.get("module") == expected[directory] and row.get("version") == version
+                and row.get("commit") == commit and row.get("go") == "go" + floor
+                and all(re.fullmatch(r"h1:[A-Za-z0-9+/]{43}=", row.get(k) or "")
+                        for k in ("sum", "go_mod_sum")),
+                f"{directory}: SDK report lacks exact source/toolchain/checksum identity")
+        if directory == ".":
+            require(row.get("scope") == "fixture-tests" and row.get("fixture_blob") == fixture_blob
+                    and row.get("tests_passed", 0) > 0 and not row.get("tests_skipped"),
+                    "root SDK fixture was not fully executed from the tagged source")
+        else:
+            require(row.get("scope") == "build-only-no-fixture" and row.get("packages_built"),
+                    f"{directory}: missing build-only SDK package qualification")
+
+
+def verify_published_sdk(r, version, records):
+    """Use FastRelease for exact published SDKs; keep FastCert HTTPS features separate."""
+    targets = sdk_targets(records)
+    commit = published_sdk_source(r, version)
+    policy_file = r.root / inventory.POLICY
+    policy_digest = hashlib.sha256(policy_file.read_bytes()).hexdigest()
+    policy_blob = sdk_git(r, "rev-parse", f"{commit}:{inventory.POLICY}")
+    fixture_blob = sdk_git(r, "rev-parse", f"{commit}:tools/testdata/root_consumer_test.go")
+    tool = r.env.get("FASTRELEASE", "fastrelease")
+    env = dict(r.env, GOWORK="off", GOTOOLCHAIN="local")
+    go_paths = {}
+    for floor, key in SDK_TOOLCHAINS.items():
+        go = Path(r.env.get(key, ""))
+        require(go.is_absolute() and go.is_file(), f"set {key} to the installed Go {floor} executable")
+        go_paths[floor] = str(go)
+    def run(*args):
+        return subprocess.check_output([tool, *args], cwd=r.root, env=env, text=True)
+    require(run("version").strip() == "v0.1.3", "published SDK verification requires FastRelease v0.1.3")
+    policy_args = ("--repo", ".", "--policy-path", inventory.POLICY)
+    for floor, expected in targets.items():
+        go = go_paths[floor]
+        run("prefetch", *policy_args, "--ref", commit, "--match-go", "--network", "--timeout", "20m", "--go", go)
+        report = json.loads(run("verify", *policy_args, "--published", "--version", version,
+                                "--match-go", "--network", "--trust-fixtures", "--timeout", "20m", "--go", go))
+        assert_sdk_report(report, version, commit, floor, expected, policy_digest, policy_blob, fixture_blob)
+        print(f"published SDK Go {floor}: verified {len(expected)} exact targets with public and direct-source evidence", flush=True)
+    # FastRelease verifies the root manifest and fixture. Preserve FastCert's
+    # exact complete transitive module/package purity gate from the same checkout.
+    root_deps(r)
+    https_consumer(r, "published", version, records)
+    require(published_sdk_source(r, version) == commit, "published SDK source changed during verification")
 
 
 def candidate_cli_smoke(r, version):
-    with scratch("fastcert-candidate-cli-") as tmp:
+    with inventory.scratch("fastcert-candidate-cli-") as tmp:
         for i, tags in enumerate(CLI_TAGS):
             base = tmp / f"variant-{i}"
             base.mkdir()
             binary = base / ("fastcert.exe" if os.name == "nt" else "fastcert")
             r.run("cmd/fastcert", "build", "-mod=readonly", "-trimpath", "-tags", tags,
                   "-ldflags", f"-X main.version={version}", "-o", str(binary), ".")
-            smoke_cli(r, binary, base, tags)
+            artifact = dist.matrix(version, (dist.host_platform(),), ("lite" if tags else "full",))[0]
+            dist.smoke_binary(binary, artifact, version, base, dist.smoke_environment(base, r.env))
             print(f"candidate checkout CLI {tags or 'full'} smoke passed", flush=True)
-
-
-def cli_install(r, version, records):
-    module = next(row["path"] for row in records.values() if row["role"] == "cli")
-    with scratch("fastcert-published-cli-") as tmp:
-        for i, tags in enumerate(CLI_TAGS):
-            base = tmp / f"variant-{i}"
-            bin_dir = base / "bin"
-            bin_dir.mkdir(parents=True)
-            env = consumer_environment(r, "published", base)
-            env["GOBIN"] = str(bin_dir)
-            cr = Runner(base, r.go, env)
-            cr.run(".", "install", "-tags", tags, module + "@" + version)
-            binary = bin_dir / ("fastcert.exe" if os.name == "nt" else "fastcert")
-            info = cr.run(".", "version", "-m", str(binary), capture=True)
-            assert_cli_build_info(info, module, version, tags)
-            smoke_cli(cr, binary, base, tags)
-            print(f"published CLI {tags or 'full'} source installation verified: {version}", flush=True)
-
-
-def run_consumers(r, mode, component, version, records):
-    if component in ("sdk", "all") and mode != "local":
-        sdk_downloads(r, mode, version, records)
-    if component in ("root", "sdk", "all"):
-        run_consumer(r, mode, "root", version, records)
-    if component in ("https", "sdk", "all"):
-        run_consumer(r, mode, "https", version, records)
-    if mode == "published" and component in ("cli", "all"):
-        cli_install(r, version, records)
 
 
 def consumers(r, mode, component, version):
     if mode == "local":
-        require(not version, "local consumer does not accept a published version")
-        require(component != "cli", "use test-cli for a checkout-backed CLI test")
-        run_consumers(r, mode, component, version, validate_layout(r))
-    else:
-        require(inventory.release_version(version), "a valid explicit release version is required")
-        if mode == "published":
-            run_consumers(r, mode, component, version, validate_layout(r))
-        else:
-            import candidate
-            with candidate.workspace(r.root, version, go=r.go) as (checkout, env):
-                cr = Runner(checkout, r.go, env)
-                records = validate_layout(cr)
-                if component == "all":
-                    test_all(cr)
-                    candidate_cli_smoke(cr, version)
-                elif component == "cli":
-                    test_cli(cr)
-                    candidate_cli_smoke(cr, version)
-                run_consumers(cr, mode, component, version, records)
+        require(not version and component == "https", "local consumer supports only HTTPS; root SDK uses FastRelease")
+        https_consumer(r, mode, version, validate_layout(r))
+        return
+    require(inventory.release_version(version), "a valid explicit release version is required")
+    if mode == "published":
+        require(component in ("sdk", "cli", "all"),
+                "published consumer supports --component sdk, cli or all")
+        records = validate_layout(r)
+        if component in ("sdk", "all"):
+            verify_published_sdk(r, version, records)
+        if component in ("cli", "all"):
+            dist.published_cli_smoke(version, r.go, r.env)
+        return
+    require(component in ("https", "all"), "candidate consumer supports --component https or all (use fastrelease candidate for SDKs)")
+    import candidate
+    with candidate.workspace(r.root, version, go=r.go) as (checkout, env):
+        cr = Runner(checkout, r.go, env)
+        records = validate_layout(cr)
+        if component == "all":
+            test_all(cr)
+            candidate_cli_smoke(cr, version)
+        https_consumer(cr, mode, version, records)
 
 
 def main(argv, root):
@@ -635,7 +581,7 @@ def main(argv, root):
     platforms.add_argument("targets", nargs="*", help="compile-only GOOS/GOARCH targets")
     consumer = commands.add_parser("consumer")
     consumer.add_argument("--mode", choices=("local", "published", "candidate"), required=True)
-    consumer.add_argument("--component", choices=("root", "https", "sdk", "cli", "all"), default="all")
+    consumer.add_argument("--component", choices=("https", "sdk", "cli", "all"), default="all")
     consumer.add_argument("--version")
     args = parser.parse_args(argv)
     runner = Runner(root)

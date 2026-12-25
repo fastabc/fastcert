@@ -19,7 +19,6 @@ import inventory
 REPO = "fastabc/fastcert"
 GITHUB = f"https://github.com/{REPO}"
 CLI_DIR = "cmd/fastcert"
-VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?\Z")
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}(#{2,3})(?!#)[ \t]+(.+?)\s*$")
@@ -33,9 +32,7 @@ class ReleaseError(ValueError):
 
 
 def version(value):
-    match = VERSION.fullmatch(value)
-    if match is None or any(p.isdecimal() and len(p) > 1 and p[0] == "0"
-                            for p in (match[4] or "").split(".")):
+    if not inventory.canonical_version(value):
         raise ReleaseError("expected canonical vMAJOR.MINOR.PATCH[-PRERELEASE]")
     return value
 
@@ -556,8 +553,6 @@ def push_tags(root, value, commit, remote, component, *, apply=False, ci_run=Non
 def main(argv, root):
     parser = argparse.ArgumentParser(prog="fastcert.py release", allow_abbrev=False)
     subs = parser.add_subparsers(dest="action", required=True)
-    p = subs.add_parser("plan", allow_abbrev=False)
-    p.add_argument("version", type=version)
     p = subs.add_parser("metadata", allow_abbrev=False)
     p.add_argument("version", type=version)
     p.add_argument("--ref", default="HEAD")
@@ -594,16 +589,6 @@ def main(argv, root):
         return 0
     if opt.action == "metadata":
         result = metadata(root, value, opt.ref)
-    elif opt.action == "plan":
-        result = metadata(root, value, "HEAD")
-        modules = inventory.records(root)
-        specs = tag_specs(modules, value)
-        by_path = {m["path"]: d for d, m in modules.items()}
-        result.update(tags=specs, clean=not bool(git(root, "status", "--porcelain=v1").strip()),
-                      dependencies={s["dir"]: sorted(by_path[p] for p in modules[s["dir"]]["requires"] if p in by_path)
-                                    for s in specs},
-                      go_minimum={s["dir"]: modules[s["dir"]]["floor"] for s in specs},
-                      pre_tag_ci="candidate", trigger="cli", push_order=["sdk", "cli"])
     elif opt.action == "tag":
         result = tag_candidate(root, value, opt.commit, opt.remote, apply=opt.apply, ci_run=opt.ci_run, allowed_signers=opt.allowed_signers)
     elif opt.action == "push":

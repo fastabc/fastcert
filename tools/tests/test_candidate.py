@@ -46,7 +46,7 @@ class CandidateFixture(unittest.TestCase):
         self.write("go.mod", f"module {BASE}\n\ngo {self.floor}\n")
         self.write("kit.go", "package fastcert\nconst Value=42\n")
         self.write("LICENSE","fixture license\n")
-        self.write("tools/modules.json",json.dumps({".":"sdk","sdk":"sdk","cmd/fastcert":"cli","tests/integration":"integration"}))
+        self.write("tools/release-policy.json",json.dumps({"roles":{".":"sdk","sdk":"sdk","cmd/fastcert":"cli","tests/integration":"test"}}))
         for d, role in (("sdk","sdk"),("cmd/fastcert","cli"),("tests/integration","integration")):
             self.write(d+"/go.mod", f"module {BASE}/{d}\n\ngo {self.floor}\n\nrequire {BASE} v0.1.0\n")
         self.write("sdk/sdk.go", f'package sdk\nimport "{BASE}"\nconst V=fastcert.Value\n')

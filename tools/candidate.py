@@ -24,14 +24,12 @@ import zipfile
 
 import inventory
 
-VERSION_RE = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?")
 CANDIDATE_ENV = "FASTCERT_CANDIDATE_VERSION"
 TRUSTED_ENV = "FASTCERT_CANDIDATE_SUMS"
 
 
 def version_arg(value, *, writeback=False):
-    match = VERSION_RE.fullmatch(value)
-    if not match or any(re.fullmatch(r"0[0-9]+", x) for x in (match[1] or "").split(".")):
+    if not inventory.canonical_version(value):
         raise ValueError("invalid candidate version (expected vX.Y.Z[-prerelease])")
     if value == "v0.0.0" or writeback and ("-testrelease" in value or value.startswith("v0.0.0-")):
         raise ValueError("placeholder or rehearsal version cannot prepare source manifests")
@@ -373,7 +371,8 @@ def prewarm(temp, proxy, cache, trusted, go, normal_env, published, version):
     fetch_dependencies(go, warm, run_env, cache, proxy, trusted, graph_missing, archives=False)
 
 
-def go_version(value):
+def toolchain_version(value):
+    """Read the toolchain-reported Go version (which may have a go prefix or RC suffix)."""
     match = re.match(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?", value)
     if not match:
         raise ValueError("invalid Go toolchain version: " + value)
@@ -381,11 +380,11 @@ def go_version(value):
 
 
 def seed_checkout(checkout, records, published, version, trusted, env, go):
-    current = go_version(run(go, "env", "GOVERSION", env=env, capture=True).strip())
+    current = toolchain_version(run(go, "env", "GOVERSION", env=env, capture=True).strip())
     # Copy the trusted union so independently loaded dependency paths cannot
     # obtain unseeded real sums via sumdb. This seed stays in the temp tree.
     for directory, record in records.items():
-        if go_version(record["floor"]) > current:
+        if inventory.go_version(record["floor"]) > current:
             continue
         path = checkout / directory
         sums = path / "go.sum"
@@ -406,21 +405,6 @@ def init_git(checkout, env):
         "-c", "user.name=Candidate", "-c", "user.email=candidate@example.invalid",
         "-c", "core.hooksPath=" + str(checkout / ".git" / "disabled-hooks"),
         "-c", "commit.gpgsign=false", "commit", "-qm", "disposable candidate", env=env)
-
-
-def remove_tree(path):
-    # The Go cache is intentionally read-only after extraction. Temporary
-    # files are owned by this tool; make cleanup work on all host platforms.
-    if not path.exists():
-        return
-    for root, dirs, files in os.walk(path, topdown=True):
-        for name in [root, *(os.path.join(root, d) for d in dirs), *(os.path.join(root, f) for f in files)]:
-            try:
-                if not os.path.islink(name):
-                    os.chmod(name, os.stat(name).st_mode | stat.S_IWUSR)
-            except FileNotFoundError:
-                pass
-    shutil.rmtree(path)
 
 
 @contextmanager
@@ -474,7 +458,7 @@ def workspace(root, version, *, go=None):
         init_git(checkout, env)
         yield checkout, env
     finally:
-        remove_tree(temp)
+        inventory.remove_tree(temp)
 
 
 def tidy(root, version, *, check=False, go=None):
@@ -487,8 +471,8 @@ def tidy(root, version, *, check=False, go=None):
     original = {path: read(path) for path in paths}
     changes = {}
     with workspace(root, version, go=executable) as (checkout, env):
-        current = go_version(run(executable, "env", "GOVERSION", env=env, capture=True).strip())
-        if any(go_version(rec["floor"]) > current for rec in records.values()):
+        current = toolchain_version(run(executable, "env", "GOVERSION", env=env, capture=True).strip())
+        if any(inventory.go_version(rec["floor"]) > current for rec in records.values()):
             raise ValueError("prepare/tidy-check requires toolchain supporting every module")
         trusted = sum_records(read(Path(env[TRUSTED_ENV])))
         for directory in inventory.topology(records):

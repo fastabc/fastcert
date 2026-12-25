@@ -143,7 +143,7 @@ work="$(mktemp -d)"
 | [`dns/lego`](dns/README.zh.md) | 1.26.0 | 默认仅适配器；`lego_dns_curated`（8 家）或 `lego_dnslight lego_dns_<name>`（252 家） |
 | [`cmd/fastcert`](cmd/fastcert/README.zh.md) | 1.27.5 | 独立 CLI；完整版 32 家 libdns + manual DNS，`fastcert_lite` 为 26 家 + manual |
 
-最终应用的最低 Go 版本取决于所选模块依赖闭包。构建标签隔离的是实际导入和二进制内容，模块图仍可能含可选传递依赖。[模块角色清单](tools/modules.json)还包含独立集成测试模块；[DNS 指南](dns/README.zh.md)列有完整厂商列表及实测体积差异。
+最终应用的最低 Go 版本取决于所选模块依赖闭包。构建标签隔离的是实际导入和二进制内容，模块图仍可能含可选传递依赖。[模块角色策略](tools/release-policy.json)还包含独立集成测试模块；[DNS 指南](dns/README.zh.md)列有完整厂商列表及实测体积差异。
 
 ### 添加自定义 / 未内置的 DNS-01 提供商
 
@@ -173,14 +173,13 @@ work="$(mktemp -d)"
 ## 开发与测试
 
 ```sh
-python3 tools/fastcert.py modules list
-python3 tools/fastcert.py modules matrix
+make fastrelease-check fastrelease-plan
 make test-all           # 本地验证套件
 make test-tools         # 工具回归测试
 make bench
 ```
 
-按各模块声明的最低 Go 版本验证。[工具指南](tools/README.md)区分本地、候选与实际发布源码验证，[发布验收](CHANGELOG.md#release-qualification)说明授权发布边界。这些验证命令不会创建标签、发布制品或请求公共 CA、真实 DNS 服务签发。
+通用发版门禁使用 FastRelease v0.1.3，并按各模块声明的最低 Go 版本验证。[工具指南](tools/README.md)区分本地、候选与实际发布源码验证，[发布验收](CHANGELOG.md#release-qualification)说明授权发布边界。这些验证命令不会创建标签、发布制品或请求公共 CA、真实 DNS 服务签发。
 
 ## 许可证
 

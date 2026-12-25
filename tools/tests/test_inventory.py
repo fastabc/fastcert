@@ -13,11 +13,49 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import inventory
+import candidate
+import dist
+import release
 
 
 BASE = inventory.BASE
 KIT = inventory.FASTKIT
 VERSION = "v0.2.0"
+
+
+class VersionSyntaxTest(unittest.TestCase):
+    def test_shared_version_syntax_and_contexts(self):
+        for value in ("v1.2.3", "v1.2.3-alpha.1", "v1.2.3-rc.0"):
+            self.assertTrue(inventory.release_version(value))
+            self.assertEqual(candidate.version_arg(value, writeback=True), value)
+            self.assertEqual(dist.version_of(value), value)
+            self.assertEqual(release.publication_version(value), value)
+        for value in ("", "v01.2.3", "v1.2.3-01", "v1.2.3-rc..1", "v1.2.3-", "v1.2.3/other", "v1.2.3\n"):
+            self.assertFalse(inventory.release_version(value))
+            for parse in (candidate.version_arg, dist.version_of, release.version):
+                with self.subTest(value=value, parse=parse), self.assertRaises(ValueError):
+                    parse(value)
+        metadata = "v1.2.3+incompatible"
+        self.assertTrue(inventory.release_version(metadata))
+        for parse in (candidate.version_arg, dist.version_of, release.version):
+            with self.subTest(parse=parse), self.assertRaises(ValueError):
+                parse(metadata)
+        rehearsal = "v0.0.0-dryrun"
+        self.assertEqual(candidate.version_arg(rehearsal), rehearsal)
+        self.assertEqual(dist.version_of("cmd/fastcert/" + rehearsal), rehearsal)
+        self.assertEqual(release.version(rehearsal), rehearsal)
+        with self.assertRaises(ValueError):
+            candidate.version_arg(rehearsal, writeback=True)
+        with self.assertRaises(ValueError):
+            release.publication_version(rehearsal)
+        self.assertFalse(inventory.release_version("v0.0.0"))
+        for parse in (candidate.version_arg, dist.version_of, release.publication_version):
+            with self.subTest(parse=parse), self.assertRaises(ValueError):
+                parse("v0.0.0")
+        self.assertEqual(release.version("v0.0.0"), "v0.0.0")  # metadata-only preview
+        self.assertEqual(candidate.toolchain_version("go1.27rc1"), (1, 27, 0))
+        with self.assertRaises(ValueError):
+            inventory.go_version("go1.27rc1")
 
 
 @unittest.skipUnless(shutil.which("go") and shutil.which("git"), "Go and Git are required")
@@ -41,7 +79,8 @@ class InventoryTest(unittest.TestCase):
     def write_policy(self):
         p = self.root / inventory.POLICY
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(self.roles), encoding="utf-8")
+        policy_roles = {d: ("test" if r == "integration" else r) for d, r in self.roles.items()}
+        p.write_text(json.dumps({"roles": policy_roles}), encoding="utf-8")
 
     def mod(self, directory, floor, requirements=(), *, extra="", path=None):
         p = self.root / directory / "go.mod"
@@ -65,9 +104,6 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(records["tools-bin"]["role"], "cli")
         self.assertEqual(records["optional/driver"]["floor"], "1.26.0")
         self.assertEqual(records["test/local"]["manifest"]["Replace"][0]["New"]["Path"], "../..")
-        self.assertEqual(inventory.matrix(records), {
-            "1.25.5": ["."], "1.26.0": ["optional/driver", "test/local"], "1.27.5": ["tools-bin"]
-        })
         self.assertEqual(inventory.topology(records, ["tools-bin"]), [".", "optional/driver", "tools-bin"])
         # A test-only manifest's local replacement and placeholder do not
         # block a valid static release closure.
@@ -76,12 +112,7 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in before}, before)
         self.assertEqual(list(self.root.rglob("go.sum")), [])
 
-    def test_cli_inventories_are_json_and_check_is_read_only(self):
-        for command, expected in (("list", list), ("matrix", dict), ("topology", list)):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(inventory.main([command], self.root), 0)
-            self.assertIsInstance(json.loads(out.getvalue()), expected)
+    def test_cli_check_and_version_are_read_only(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(inventory.main(["check", "--release", "--version", VERSION], self.root), 0)
         self.assertIn("4 modules", out.getvalue())
@@ -131,12 +162,12 @@ class InventoryTest(unittest.TestCase):
         self.roles["tools-bin"] = "sdk"
         self.write_policy()
         self.assert_invalid("exactly one CLI")
-        (self.root / inventory.POLICY).write_text('{".":"sdk",".":"sdk","tools-bin":"cli"}', encoding="utf-8")
+        (self.root / inventory.POLICY).write_text('{"roles":{".":"sdk",".":"sdk","tools-bin":"cli"}}', encoding="utf-8")
         self.assert_invalid("duplicate JSON key")
 
     def test_path_policy_and_floor_use_manifest_as_authority(self):
         self.mod("optional/driver", "1.25.5", [(BASE, VERSION)])
-        self.assertIn("optional/driver", inventory.matrix(inventory.validate(self.root))["1.25.5"])
+        self.assertEqual(inventory.validate(self.root)["optional/driver"]["floor"], "1.25.5")
         self.mod("optional/driver", "1.28.0", [(BASE, VERSION)])
         self.assert_invalid("Go minimum below dependency")
         self.mod("optional/driver", "1.26.0", [(BASE, VERSION)], path="github.com/fastabc/wrong")
@@ -232,6 +263,17 @@ class InventoryTest(unittest.TestCase):
             self.assertTrue(inventory.release_version(version), version)
         for version in ("v0.0.0", "0.3.0", "v01.0.0", "v0.3.0-testrelease.g123", "v0.1.0-alpha.01", "v0.1.0/../bad"):
             self.assertFalse(inventory.release_version(version), version)
+
+    def test_scratch_cleans_readonly_module_cache(self):
+        with inventory.scratch("fastcert-ro-cache-") as tmp:
+            nested = tmp / "modcache" / "pkg"
+            nested.mkdir(parents=True)
+            item = nested / "go.mod"
+            item.write_text("module example.test/ro\n", encoding="utf-8")
+            item.chmod(0o444)
+            nested.chmod(0o555)
+            created = tmp
+        self.assertFalse(created.exists())
 
 
 if __name__ == "__main__":

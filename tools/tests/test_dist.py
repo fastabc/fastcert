@@ -62,8 +62,13 @@ elif args[0] == "version":
     print("\\tbuild\\tGOOS=" + os.environ.get("DIST_TEST_GOOS", os.environ["GOOS"]))
     print("\\tbuild\\tGOARCH=" + os.environ["GOARCH"])
     print("\\tbuild\\tCGO_ENABLED=0")
-    if pathlib.Path(args[-1]).read_bytes().endswith(b"-lite"):
+    lite = pathlib.Path(args[-1]).read_bytes().endswith(b"-lite")
+    print("\\tdep\\tgithub.com/fastabc/fastcert\\tv0.2.1\\th1:" + "C"*43 + "=")
+    if lite:
         print("\\tbuild\\t-tags=fastcert_lite")
+    else:
+        for name in ("route53", "azure", "googleclouddns", "oraclecloud", "linode", "netlify"):
+            print("\\tdep\\tgithub.com/fastabc/fastcert/dns/libdns/" + name + "\\tv0.2.1\\th1:" + "D"*43 + "=")
 else:
     if args[0] == "install":
         assert args[-1] == "github.com/fastabc/fastcert/cmd/fastcert@v0.2.1"
@@ -85,8 +90,10 @@ else:
         script = "#!/usr/bin/env python3\\nimport json,sys\\n"
         script += f"n={count}\\n"
         script += "if sys.argv[1]=='version': print(f'fastcert v0.2.1 ({n} built-in libdns providers)')\\n"
-        script += "else: print(json.dumps([{'name': str(i)} for i in range(n)] + [{'name':'manual'}]))\\n"
+        script += "else: print(json.dumps([{'name': str(i)} for i in range(26)] + [{'name': p} for p in ('route53','azure','googleclouddns','oraclecloud','linode','netlify')[:n-26]] + [{'name':'manual'}]))\\n"
+        script += "# fixture-lite" if count == 26 else "# fixture-full"
         path.write_text(script)
+        path.chmod(0o755)
     else:
         path.write_bytes(("fixture-" + os.environ["GOOS"] + "-" + os.environ["GOARCH"] + ("-lite" if "-tags" in args else "-full")).encode())
 """, encoding="utf-8")
@@ -306,6 +313,77 @@ else:
             with self.assertRaises(ValueError):
                 self.build("--published", "--platform", "linux/amd64", "--variant", "lite")
         self.assertFalse(self.output.exists())
+
+    def test_published_build_info_requires_same_source_and_variant_dependencies(self):
+        digest = "h1:" + "A" * 43 + "="
+        def dep(module, version=self.version):
+            return f"\tdep\t{module}\t{version}\t{digest}\n"
+
+        for variant in dist.VARIANTS:
+            artifact = dist.matrix(self.version, ("linux/amd64",), (variant,))[0]
+            body = (f"\tpath\t{dist.MODULE}\n\tmod\t{dist.MODULE}\t{self.version}\t{digest}\n"
+                    + dep(dist.BASE) + "\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n\tbuild\tCGO_ENABLED=0\n")
+            clouds = "".join(dep(dist.BASE + "/dns/libdns/" + p) for p in dist.CLOUD)
+            if variant == "full":
+                body += clouds
+            else:
+                body += "\tbuild\t-tags=fastcert_lite\n"
+            dist.verify_published_build_info(body, self.version, artifact)
+            cases = [
+                body + dep(dist.BASE),                         # duplicate dependency
+                body + dep(dist.MODULE),                       # duplicate main module
+                body + "\t=>\t../../local\n",                # replaced dependency
+                body.replace(dep(dist.BASE), dep(dist.BASE, "v0.2.0")),
+                body + dep(dist.BASE + "/issuer/lego"),         # forbidden issuer
+                body + dep("github.com/go-acme/lego/v5"),       # forbidden external provider family
+                body.replace(digest, "h1:bad", 1),              # exact main checksum is required
+                body.replace("GOOS=linux", "GOOS=windows"),
+                body.replace("GOARCH=amd64", "GOARCH=arm64"),
+                body.replace("CGO_ENABLED=0", "CGO_ENABLED=1"),
+                body + "\tbuild\tGOOS=linux\n",                 # duplicate setting
+            ]
+            if variant == "full":
+                cases += [body.replace(clouds, ""), body + "\tbuild\t-tags=fastcert_lite\n"]
+            else:
+                cases += [body + dep("github.com/aws/aws-sdk-go-v2"), body + clouds,
+                          body.replace("\tbuild\t-tags=fastcert_lite\n", "")]
+            for bad in cases:
+                with self.subTest(variant=variant, bad=bad), self.assertRaises(ValueError):
+                    dist.verify_published_build_info(bad, self.version, artifact)
+
+    def test_native_smoke_requires_cloud_provider_names_not_only_count(self):
+        for variant in dist.VARIANTS:
+            artifact = dist.matrix(self.version, ("linux/amd64",), (variant,))[0]
+            names = [str(i) for i in range(26)] + ["manual"]
+            if variant == "full":
+                names.extend(dist.CLOUD)
+            version = f"fastcert {self.version} ({dist.PROVIDERS[variant]} built-in libdns providers)"
+            def run_smoke(items):
+                listing = json.dumps([{"name": name} for name in items])
+                with patch.object(dist.subprocess, "check_output", side_effect=[version, listing]):
+                    dist.smoke_binary(self.base / "unused", artifact, self.version, self.base, {})
+            run_smoke(names)
+            # Preserve the correct total and uniqueness while breaking the
+            # exact expensive-provider membership, which a count alone misses.
+            bad = list(names)
+            if variant == "full":
+                bad[bad.index(dist.CLOUD[0])] = "not-a-cloud-provider"
+            else:
+                bad[0] = dist.CLOUD[0]
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                run_smoke(bad)
+
+    @unittest.skipIf(sys.platform == "win32", "synthetic executable uses a POSIX shebang")
+    def test_independent_published_cli_smoke_reuses_verified_native_installs(self):
+        with patch.dict(os.environ, DIST_TEST_EXECUTABLE="1"):
+            dist.published_cli_smoke(self.version, str(self.go), dict(os.environ))
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual(sum(row[0][0] == "mod" for row in calls), 1)
+        self.assertEqual(sum(row[0][0] == "install" for row in calls), 2)
+        self.assertEqual(sum(row[0][0] == "version" for row in calls), 2)
+        self.assertEqual(len({row[3] for row in calls}), 1)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(Path(calls[0][3]).exists())
 
     @unittest.skipIf(sys.platform == "win32", "POSIX installer fixture needs shell tools")
     def test_native_smoke_executes_both_variants_and_installer(self):

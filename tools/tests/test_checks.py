@@ -11,6 +11,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import checks
+import dist
 
 BASE = checks.BASE
 KIT = checks.KIT
@@ -77,7 +78,7 @@ class DependencyGates(unittest.TestCase):
                 checks.assert_https_packages(paths | {"github.com/libdns/" + other}, tags)
 
     def test_feature_cli_rejects_mixed_lego_and_heavy_graphs(self):
-        cloud = {BASE + "/dns/libdns/" + p for p in checks.CLOUD}
+        cloud = {BASE + "/dns/libdns/" + p for p in dist.CLOUD}
         checks.assert_cli_packages(cloud | {BASE}, "")
         for p in cloud:
             with self.assertRaisesRegex(ValueError, "missing provider"):
@@ -208,15 +209,17 @@ class Consumers(unittest.TestCase):
         }
 
     def test_exact_consumer_graph_and_no_replace(self):
-        graph = [{"Path": "example.test/fastcert-root"}, {"Path": BASE, "Version": VERSION}, {"Path": KIT}]
-        checks.assert_consumer_graph(graph, self.records, "root", VERSION, published=True)
+        graph = [{"Path": "example.test/fastcert-https"}, {"Path": KIT},
+                 *[{"Path": self.records[d]["path"], "Version": VERSION} for d in (".", "https", "issuer/xacme")]]
+        checks.assert_consumer_graph(graph, self.records, VERSION, published=True)
         for bad in ({"Path": BASE, "Version": "v0.2.0"},
                     {"Path": BASE, "Version": VERSION, "Replace": {"Path": "../.."}}):
             with self.assertRaises(ValueError):
-                checks.assert_consumer_graph([graph[0], bad, graph[2]], self.records, "root", VERSION, published=True)
-        with self.assertRaises(ValueError):
-            checks.assert_consumer_graph(graph + [{"Path": "example.test/extra"}], self.records,
-                                         "root", VERSION, published=True)
+                checks.assert_consumer_graph([*graph[:2], bad, *graph[3:]], self.records, VERSION, published=True)
+        for bad in ([*graph, {"Path": BASE + "/unrelated", "Version": VERSION}],
+                    graph[:-1], graph + [graph[0]]):
+            with self.assertRaises(ValueError):
+                checks.assert_consumer_graph(bad, self.records, VERSION, published=True)
 
     def test_candidate_sum_seed_only_exact_synthetic_exemption(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -246,37 +249,123 @@ class Consumers(unittest.TestCase):
             self.assertEqual(env["GOENV"], "off")
             self.assertTrue(env["GOMODCACHE"].startswith(tmp))
 
-    def test_candidate_sdk_legacy_does_not_repeat_full_matrix(self):
+    def test_candidate_mode_delegates_sdk_gate_to_fastrelease(self):
         @contextmanager
         def workspace(*args, **kwargs):
             yield Path.cwd(), {"GOPROXY": "off"}
         r = checks.Runner(Path.cwd())
+        with self.assertRaisesRegex(ValueError, "fastrelease candidate"):
+            checks.consumers(r, "candidate", "sdk", VERSION)
         with mock.patch.dict(sys.modules, candidate=types.SimpleNamespace(workspace=workspace)), \
                 mock.patch.object(checks, "validate_layout", return_value=self.records), \
                 mock.patch.object(checks, "test_all") as all_tests, \
                 mock.patch.object(checks, "candidate_cli_smoke") as smoke, \
-                mock.patch.object(checks, "run_consumers") as consumer:
-            checks.consumers(r, "candidate", "sdk", VERSION)
+                mock.patch.object(checks, "verify_published_sdk") as verification, \
+                mock.patch.object(checks, "https_consumer") as consumer:
+            checks.consumers(r, "candidate", "https", VERSION)
             all_tests.assert_not_called()
             smoke.assert_not_called()
-            consumer.assert_called_once()
+            verification.assert_not_called()
+            consumer.assert_called_once_with(mock.ANY, "candidate", VERSION, self.records)
             consumer.reset_mock()
             checks.consumers(r, "candidate", "all", VERSION)
             all_tests.assert_called_once()
             smoke.assert_called_once()
-            consumer.assert_called_once()
+            verification.assert_not_called()
+            consumer.assert_called_once_with(mock.ANY, "candidate", VERSION, self.records)
 
-    def test_cli_installed_metadata_is_immutable_and_complete(self):
-        module = BASE + "/cmd/fastcert"
-        body = f"\tmod\t{module}\t{VERSION}\th1:fixture\n\tdep\t{BASE}\t{VERSION}\th1:fixture\n"
-        checks.assert_cli_build_info(body, module, VERSION, "fastcert_lite")
-        full = body + "".join(f"\tdep\t{BASE}/dns/libdns/{p}\t{VERSION}\th1:fixture\n" for p in checks.CLOUD)
-        checks.assert_cli_build_info(full, module, VERSION, "")
-        for bad in (body.replace(VERSION, "v0.2.0"), body + "\t=>\t../..\n"):
+    def sdk_report(self, floor):
+        targets = checks.sdk_targets(self.records)[floor]
+        rows = []
+        for directory, module in targets.items():
+            row = dict(directory=directory, module=module, version=VERSION, commit="a"*40, go="go"+floor,
+                       sum="h1:"+"A"*43+"=", go_mod_sum="h1:"+"A"*43+"=")
+            if directory == ".":
+                row.update(scope="fixture-tests", fixture_blob="c"*40, tests_passed=1)
+            else:
+                row.update(scope="build-only-no-fixture", packages_built=[module])
+            rows.append(row)
+        return dict(version=VERSION, policy_sha256="p"*64, policy_blob="b"*40,
+                    scope="public-proxy-sumdb-and-direct-origin", targets=rows)
+
+    def test_sdk_report_rejects_partial_wrong_source_or_skipped_fixture(self):
+        floor = "1.25.5"
+        def validate(report):
+            checks.assert_sdk_report(report, VERSION, "a"*40, floor, checks.sdk_targets(self.records)[floor],
+                                     "p"*64, "b"*40, "c"*40)
+        report = self.sdk_report(floor)
+        validate(report)
+        for mutate in (lambda d: d.update(targets=[]),
+                       lambda d: d.update(scope="local-file-proxy-candidate"),
+                       lambda d: d.update(policy_blob="wrong"),
+                       lambda d: d["targets"][0].update(commit="other"),
+                       lambda d: d["targets"][0].update(fixture_blob="wrong"),
+                       lambda d: d["targets"][0].update(tests_passed=0),
+                       lambda d: d["targets"][0].update(tests_skipped=["TestRoot"]),
+                       lambda d: d["targets"][0].update(go="go1.27.5")):
+            bad = self.sdk_report(floor)
+            mutate(bad)
             with self.assertRaises(ValueError):
-                checks.assert_cli_build_info(bad, module, VERSION, "fastcert_lite")
+                validate(bad)
+        floor = "1.26.0"
+        report = self.sdk_report(floor)
+        validate(report)
+        report["targets"][0]["packages_built"] = []
         with self.assertRaises(ValueError):
-            checks.assert_cli_build_info(body, module, VERSION, "")
+            validate(report)
+
+    def test_publication_requires_both_sdk_toolchains_and_full_report_before_https(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            policy = root / checks.inventory.POLICY
+            policy.parent.mkdir()
+            policy.write_text("{}")
+            env = {"FASTRELEASE": "/explicit/fastrelease"}
+            r = checks.Runner(root, go="/installed/go1.27.5", env=env)
+            with mock.patch.object(checks, "published_sdk_source", return_value="a"*40), \
+                    mock.patch.object(checks, "sdk_git", side_effect=["b"*40, "c"*40]), \
+                    mock.patch.object(checks.subprocess, "check_output") as call:
+                with self.assertRaisesRegex(ValueError, "FASTCERT_SDK_GO_1255"):
+                    checks.verify_published_sdk(r, VERSION, self.records)
+                call.assert_not_called()
+            for floor, key in checks.SDK_TOOLCHAINS.items():
+                executable = root / ("go"+floor)
+                executable.touch()
+                r.env[key] = str(executable)
+
+            def report(command, **kwargs):
+                if command[1] == "version":
+                    return "v0.1.3\n"
+                if command[1] == "prefetch":
+                    self.assertIn("--ref", command)
+                    self.assertIn("a"*40, command)
+                    return "{}"
+                self.assertEqual(command[1], "verify")
+                self.assertIn("--published", command)
+                self.assertIn("--network", command)
+                self.assertIn("--trust-fixtures", command)
+                self.assertIn("--match-go", command)
+                floor = Path(command[-1]).name.removeprefix("go")
+                value = self.sdk_report(floor)
+                value["policy_sha256"] = checks.hashlib.sha256(policy.read_bytes()).hexdigest()
+                return json.dumps(value)
+            with mock.patch.object(checks, "published_sdk_source", return_value="a"*40), \
+                    mock.patch.object(checks, "sdk_git", side_effect=["b"*40, "c"*40]), \
+                    mock.patch.object(checks.subprocess, "check_output", side_effect=report) as call, \
+                    mock.patch.object(checks, "root_deps") as deps, \
+                    mock.patch.object(checks, "https_consumer") as consumer:
+                checks.verify_published_sdk(r, VERSION, self.records)
+                self.assertEqual([c.args[0][1] for c in call.call_args_list],
+                                 ["version", "prefetch", "verify", "prefetch", "verify"])
+                deps.assert_called_once_with(r)
+                consumer.assert_called_once_with(r, "published", VERSION, self.records)
+            with mock.patch.object(checks, "published_sdk_source", return_value="a"*40), \
+                    mock.patch.object(checks, "sdk_git", side_effect=["b"*40, "c"*40]), \
+                    mock.patch.object(checks.subprocess, "check_output", side_effect=["v0.1.3", "{}", "{}"]), \
+                    mock.patch.object(checks, "https_consumer") as consumer:
+                with self.assertRaisesRegex(ValueError, "provenance"):
+                    checks.verify_published_sdk(r, VERSION, self.records)
+                consumer.assert_not_called()
 
 
 if __name__ == "__main__":

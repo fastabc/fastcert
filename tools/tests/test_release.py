@@ -263,8 +263,8 @@ class ReleaseTest(unittest.TestCase):
         allowed.write_text("fixture@example.invalid " + key.with_suffix(".pub").read_text(), encoding="utf-8")
         self.git("config", "user.signingkey", str(key))
         self.git("config", "gpg.ssh.allowedSignersFile", str(allowed))
-        roles = {".": "sdk", "optional/driver": "sdk", "cmd/fastcert": "cli", "test/local": "integration"}
-        self.write("tools/modules.json", json.dumps(roles))
+        roles = {".": "sdk", "optional/driver": "sdk", "cmd/fastcert": "cli", "test/local": "test"}
+        self.write("tools/release-policy.json", json.dumps({"roles": roles}))
         self.write("go.mod", f"module {BASE}\n\ngo 1.25.5\n\nrequire {inventory.FASTKIT} v0.2.0\n")
         self.write("optional/driver/go.mod", f"module {BASE}/optional/driver\n\ngo 1.26.0\n\nrequire {BASE} {VERSION}\n")
         self.write("cmd/fastcert/go.mod", f"module {BASE}/cmd/fastcert\n\ngo 1.27.5\n\nrequire {BASE}/optional/driver {VERSION}\n")

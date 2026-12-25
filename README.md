@@ -143,7 +143,7 @@ Use only the optional modules you need:
 | [`dns/lego`](dns/README.md) | 1.26.0 | Adapter-only by default; `lego_dns_curated` (8 providers) or `lego_dnslight lego_dns_<name>` (252 providers) |
 | [`cmd/fastcert`](cmd/fastcert/README.md) | 1.27.5 | Standalone CLI; full (32 libdns providers + manual DNS) or `fastcert_lite` (26 + manual) |
 
-The Go minimum of the final application is determined by its selected module closure. Go build tags isolate imports and the actual binary, not necessarily every transitive entry in the module graph. The [module-role inventory](tools/modules.json) includes the separate integration-test modules. The [DNS guide](dns/README.md) lists all providers and measured binary size differences.
+The Go minimum of the final application is determined by its selected module closure. Go build tags isolate imports and the actual binary, not necessarily every transitive entry in the module graph. The [module-role policy](tools/release-policy.json) includes the separate integration-test modules. The [DNS guide](dns/README.md) lists all providers and measured binary size differences.
 
 ### Adding Custom / Unbundled DNS-01 Providers
 
@@ -173,14 +173,13 @@ See [management API and FastUI](docs/cookbook/management.md) for API contracts, 
 ## Development
 
 ```sh
-python3 tools/fastcert.py modules list
-python3 tools/fastcert.py modules matrix
+make fastrelease-check fastrelease-plan
 make test-all           # local validation suites
 make test-tools         # tooling regression tests
 make bench
 ```
 
-Use the declared Go minimum for each module. The [tooling guide](tools/README.md) distinguishes local, candidate and published-source checks; see [release qualification](CHANGELOG.md#release-qualification) for the publication boundary. These validation commands do not create tags, publish releases or request certificates from a public CA or real DNS provider.
+Install FastRelease v0.1.3 for the generic release gates and use the declared Go minimum for each module. The [tooling guide](tools/README.md) distinguishes local, candidate and published-source checks; see [release qualification](CHANGELOG.md#release-qualification) for the publication boundary. These validation commands do not create tags, publish releases or request certificates from a public CA or real DNS provider.
 
 ## License
 

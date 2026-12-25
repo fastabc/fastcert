@@ -19,10 +19,20 @@ import zipfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from inventory import BASE, canonical_version, scratch
+
 PLATFORMS = tuple(f"{osname}/{arch}" for osname in ("linux", "darwin", "windows") for arch in ("amd64", "arm64"))
 VARIANTS = ("full", "lite")
 PROVIDERS = {"full": 32, "lite": 26}
-MODULE = "github.com/fastabc/fastcert/cmd/fastcert"
+CLI_TAGS = ("", "fastcert_lite")
+CLOUD = ("route53", "azure", "googleclouddns", "oraclecloud", "linode", "netlify")
+HEAVY = (
+    "github.com/aws/aws-sdk-go", "github.com/aws/aws-sdk-go-v2", "github.com/aws/smithy-go",
+    "github.com/Azure/azure-sdk-for-go", "github.com/AzureAD/microsoft-authentication-library-for-go",
+    "github.com/oracle/oci-go-sdk", "github.com/linode/linodego", "github.com/netlify/open-api",
+    "google.golang.org/api", "cloud.google.com/go/dns",
+) + tuple("github.com/libdns/" + p for p in CLOUD) + tuple(BASE + "/dns/libdns/" + p for p in CLOUD)
+MODULE = BASE + "/cmd/fastcert"
 PREFIX = "cmd/fastcert/"
 MANIFEST = "manifest.json"
 SUMS = "SHA256SUMS"
@@ -34,16 +44,12 @@ SMALL_LIMIT = 4 * 1024 * 1024
 BINARY_LIMIT = 512 * 1024 * 1024
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
-VERSION = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 
 
 def version_of(raw: str) -> str:
     value = raw.removeprefix(PREFIX)
-    if len(value) > 96 or not VERSION.fullmatch(value) or value == "v0.0.0":
+    if len(value) > 96 or not canonical_version(value) or value == "v0.0.0":
         raise ValueError("invalid archive version (expected vX.Y.Z[-prerelease]; v0.0.0-dryrun is allowed)")
-    pre = value.partition("-")[2]
-    if any(part.isdigit() and len(part) > 1 and part.startswith("0") for part in pre.split(".")):
-        raise ValueError("invalid numeric prerelease identifier")
     return value
 
 
@@ -367,11 +373,50 @@ def published_cache(go: str, version: str, work: Path, env: dict[str, str]) -> d
     return dict(env, GOMODCACHE=str(cache))
 
 
+def within(path: str, base: str) -> bool:
+    return path == base or path.startswith(base + "/")
+
+
+def heavy(path: str) -> bool:
+    return any(within(path, family) for family in HEAVY)
+
+
+def assert_cli_packages(paths: set[str], tags: str) -> None:
+    """Shared production CLI package/module boundary for source and binary checks."""
+    if tags not in CLI_TAGS:
+        raise ValueError(f"unsupported CLI tags {tags!r}")
+    forbidden = sorted(p for p in paths if within(p, BASE + "/issuer/lego") or
+                       within(p, BASE + "/dns/lego") or p.startswith("github.com/go-acme/lego"))
+    if forbidden:
+        raise ValueError(f"unexpected dependency in CLI {tags or 'full'}: {', '.join(forbidden)}")
+    if tags:
+        forbidden = sorted(p for p in paths if heavy(p))
+        if forbidden:
+            raise ValueError(f"unexpected dependency in CLI lite: {', '.join(forbidden)}")
+    else:
+        for provider in CLOUD:
+            if BASE + "/dns/libdns/" + provider not in paths:
+                raise ValueError(f"full CLI missing provider {provider}")
+
+
 def verify_published_build_info(info: str, version: str, artifact: Artifact) -> None:
     rows = [line.split("\t")[1:] for line in info.splitlines() if line.startswith("\t")]
     if sum(row[:2] == ["path", MODULE] for row in rows) != 1 or not any(
             len(row) == 4 and row[:3] == ["mod", MODULE, version] and re.fullmatch(r"h1:[A-Za-z0-9+/]{43}=", row[3]) for row in rows):
         raise ValueError("published binary does not prove its exact source module and version")
+    modules = {}
+    for line in info.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        if fields[0] == "=>":
+            raise ValueError("published CLI has a dependency override")
+        if fields[0] in ("mod", "dep"):
+            if len(fields) < 3 or fields[1] in modules:
+                raise ValueError("ambiguous published CLI module metadata")
+            modules[fields[1]] = fields[2]
+    if modules.get(MODULE) != version or any(pin != version for path, pin in modules.items() if within(path, BASE)):
+        raise ValueError("published CLI contains mismatched internal source versions")
     settings = {}
     for row in rows:
         if len(row) == 2 and row[0] == "build":
@@ -383,6 +428,7 @@ def verify_published_build_info(info: str, version: str, artifact: Artifact) -> 
     if (settings.get("GOOS") != artifact.goos or settings.get("GOARCH") != artifact.goarch or
             settings.get("CGO_ENABLED") != "0" or settings.get("-tags", "") != expected_tags):
         raise ValueError("published binary platform or build variant metadata mismatch")
+    assert_cli_packages(set(modules), expected_tags)
 
 
 def published_binary(go: str, version: str, artifact: Artifact, work: Path, env: dict) -> Path:
@@ -482,18 +528,18 @@ def build(root: Path, dest: Path, version: str, platforms: tuple[str, ...], vari
     env = go_environment()
     if published:
         env = published_environment(env)
-    with tempfile.TemporaryDirectory(prefix=".fastcert-build-", dir=dest.parent) as temp:
-        staging = Path(temp) / "output"
+    with scratch(".fastcert-build-", dir=dest.parent) as temp:
+        staging = temp / "output"
         staging.mkdir()
         if published:
             # No inherited GOMODCACHE, persisted GOENV or candidate cache can
             # supply modules to the publish invocation.
-            env = published_cache(os.environ.get("GO", "go"), version, Path(temp), env)
+            env = published_cache(os.environ.get("GO", "go"), version, temp, env)
         for artifact in plans:
             print(f"Building {artifact.archive}", flush=True)
-            with tempfile.TemporaryDirectory(prefix="target-", dir=temp) as work:
-                build_one(root, version, artifact, Path(work), staging / artifact.archive, published, env)
-        after, after_dirty = git_state(root, Path(temp))
+            with scratch("target-", dir=temp) as work:
+                build_one(root, version, artifact, work, staging / artifact.archive, published, env)
+        after, after_dirty = git_state(root, temp)
         if after != commit or (published and after_dirty):
             raise ValueError("source checkout changed during artifact build")
         metadata = manifest_for(version, commit, dirty or after_dirty, "published" if published else "checkout", plans, staging)
@@ -524,6 +570,32 @@ def smoke_binary(binary: Path, artifact: Artifact, version: str, work: Path, env
     names = {row["name"] for row in rows}
     if len(rows) != len(names) or "manual" not in names or len(names) != PROVIDERS[artifact.variant] + 1:
         raise ValueError(f"native {artifact.variant} provider listing differs from the release contract")
+    if any((provider in names) != (artifact.variant == "full") for provider in CLOUD):
+        raise ValueError(f"native {artifact.variant} cloud provider listing differs from the release contract")
+
+
+def smoke_environment(work: Path, source: dict[str, str] | None = None) -> dict[str, str]:
+    """Run only informational commands without consuming ambient credentials or state."""
+    keys = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL"}
+    env = {k: v for k, v in (os.environ if source is None else source).items() if k.upper() in keys}
+    return dict(env, HOME=str(work), USERPROFILE=str(work), TMPDIR=str(work), TEMP=str(work), TMP=str(work),
+                XDG_CONFIG_HOME=str(work / "config"))
+
+
+def published_cli_smoke(version: str, go: str, source: dict[str, str]) -> None:
+    """Independent native Full/Lite source installations without creating release artifacts."""
+    version = version_of(version)
+    if version == "v0.0.0-dryrun":
+        raise ValueError("published CLI smoke requires an actual version")
+    env = published_environment(dict(source, GOWORK="off", GOTOOLCHAIN="local", CGO_ENABLED="0"))
+    with scratch("fastcert-published-cli-") as root:
+        env = published_cache(go, version, root, env)
+        for artifact in matrix(version, (host_platform(),)):
+            work = root / artifact.variant
+            work.mkdir()
+            binary = published_binary(go, version, artifact, work, dict(env, GOOS=artifact.goos, GOARCH=artifact.goarch))
+            smoke_binary(binary, artifact, version, work, smoke_environment(work, source))
+            print(f"published CLI {artifact.variant} source installation verified: {version}", flush=True)
 
 
 def extract_binary(directory: Path, artifact: Artifact, target: Path) -> None:
@@ -587,15 +659,13 @@ def smoke(root: Path, directory: Path, version: str | None) -> None:
     native = [a for a in plans if a.platform == host_platform()]
     if {a.variant for a in native} != set(VARIANTS):
         raise ValueError("native smoke requires both full and lite host archives")
-    keys = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL"}
-    env = {k: v for k, v in os.environ.items() if k.upper() in keys}
     with tempfile.TemporaryDirectory(prefix="fastcert-smoke-") as temp:
         for artifact in native:
             work = Path(temp) / artifact.variant
             work.mkdir()
             # No actual cloud credentials, config or .env files are read by the
             # CLI runtime or fixture installer during the smoke test.
-            child = dict(env, HOME=str(work), USERPROFILE=str(work), TMPDIR=str(work), TEMP=str(work), TMP=str(work))
+            child = smoke_environment(work)
             binary = work / artifact.binary
             extract_binary(directory, artifact, binary)
             smoke_binary(binary, artifact, metadata["version"], work, child)

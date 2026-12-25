@@ -38,7 +38,7 @@ FastCert uses independently versioned Go modules. A Git tag for the root does no
 
 ### Source module inventory
 
-The single [module-role inventory](tools/modules.json) and each module's `go.mod` define the 16 modules, Go minimums and dependency graph. The root and 12 nested SDK modules, plus the CLI module, are independently published. `store/sql/integration` and `test/pebble` are test modules, not release products. FastKit is the root's only external Go module dependency.
+The single [module-role policy](tools/release-policy.json) and each module's `go.mod` define the 16 modules, Go minimums and dependency graph. The root and 12 nested SDK modules, plus the CLI module, are independently published. `store/sql/integration` and `test/pebble` are test modules, not release products. FastKit is the root's only external Go module dependency.
 
 A candidate verification can use exact proposed FastCert versions through a temporary file proxy. It is **not** evidence that public source tags or their checksums exist. Synthetic candidate checksums stay out of the original manifests. Published-source verification uses exact tags, fresh consumer caches and normal checksum verification; missing real versions or sums must not be treated as candidate success.
 

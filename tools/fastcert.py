@@ -16,22 +16,19 @@ COMMANDS = {
     "check": "checks",
     "dist": "dist",
     "release": "release",
-    "release-notes": "release",
 }
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
-        print("usage: python3 tools/fastcert.py {modules,candidate,check,dist,release,release-notes} ...")
+        print("usage: python3 tools/fastcert.py {modules,candidate,check,dist,release} ...")
         print("Run a command with --help; see tools/README.md. Release writes require explicit approval and --apply.")
         return 0
     command = args.pop(0)
     if command not in COMMANDS:
         print(f"unknown tooling command: {command}", file=sys.stderr)
         return 2
-    if command == "release-notes":
-        args.insert(0, "notes")
     try:
         module = importlib.import_module(COMMANDS[command])
         return int(module.main(args, ROOT) or 0)
