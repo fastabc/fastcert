@@ -16,6 +16,7 @@ from dist import CLI_TAGS, assert_cli_packages, heavy, within
 
 BASE = inventory.BASE
 KIT = inventory.FASTKIT
+FASTRELEASE_VERSION = "v0.1.5"
 HTTPS_TAGS = ("", "fastcert_acme", "fastcert_acme,dns_cloudflare",
               "fastcert_acme,dns_tencentcloud",
               "fastcert_acme,dns_cloudflare,dns_tencentcloud")
@@ -339,6 +340,23 @@ def vet_all(r):
             r.run(directory, "vet", "-mod=readonly", "-tags", tags, "./...")
 
 
+def fmt_check(r):
+    raw = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.go"],
+        cwd=r.root,
+    ).decode("utf-8")
+    sources = sorted(name for name in raw.split("\0") if name and (r.root / name).is_file())
+    if not sources:
+        return
+    gofmt_name = "gofmt.exe" if os.name == "nt" else "gofmt"
+    sibling = Path(r.go).parent / gofmt_name if ("/" in r.go or "\\" in r.go) else None
+    gofmt = str(sibling) if sibling and sibling.is_file() else shutil.which("gofmt")
+    require(bool(gofmt), "gofmt executable unavailable")
+    dirty = subprocess.check_output([gofmt, "-l", *sources], cwd=r.root, text=True).strip()
+    require(not dirty, "Go files need gofmt:\n" + dirty)
+    print(f"gofmt verified: {len(sources)} Go files", flush=True)
+
+
 def module_minimum(r):
     current = r.run(".", "env", "GOVERSION", capture=True).strip().removeprefix("go")
     records = validate_layout(r)
@@ -463,9 +481,11 @@ def published_sdk_source(r, version):
     return commit
 
 
-def assert_sdk_report(report, version, commit, floor, expected, policy_digest, policy_blob, fixture_blob):
+def assert_sdk_report(report, version, commit, floor, expected, policy_digest, policy_blob, fixture_blob,
+                      evidence_digest=None):
     require(report.get("version") == version and report.get("policy_sha256") == policy_digest
             and report.get("policy_blob") == policy_blob
+            and (evidence_digest is None or report.get("evidence_sha256") == evidence_digest)
             and report.get("scope") in ("public-proxy-sumdb-and-direct-origin+mixed-build-only",
                                         "public-proxy-sumdb-and-direct-origin+build-only-no-fixture",
                                         "public-proxy-sumdb-and-direct-origin"),
@@ -508,15 +528,33 @@ def verify_published_sdk(r, version, records):
         go_paths[floor] = str(go)
     def run(*args):
         return subprocess.check_output([tool, *args], cwd=r.root, env=env, text=True)
-    require(run("version").strip() == "v0.1.3", "published SDK verification requires FastRelease v0.1.3")
+    require(run("version").strip() == FASTRELEASE_VERSION,
+            f"published SDK verification requires FastRelease {FASTRELEASE_VERSION}")
     policy_args = ("--repo", ".", "--policy-path", inventory.POLICY)
-    for floor, expected in targets.items():
-        go = go_paths[floor]
-        run("prefetch", *policy_args, "--ref", commit, "--match-go", "--network", "--timeout", "20m", "--go", go)
-        report = json.loads(run("verify", *policy_args, "--published", "--version", version,
-                                "--match-go", "--network", "--trust-fixtures", "--timeout", "20m", "--go", go))
-        assert_sdk_report(report, version, commit, floor, expected, policy_digest, policy_blob, fixture_blob)
-        print(f"published SDK Go {floor}: verified {len(expected)} exact targets with public and direct-source evidence", flush=True)
+    with inventory.scratch("fastcert-sdk-evidence-") as tmp:
+        for floor, expected in targets.items():
+            go = go_paths[floor]
+            evidence = tmp / f"external-{floor}.json"
+            prefetch = json.loads(run(
+                "prefetch", *policy_args, "--ref", commit, "--version", version,
+                "--match-go", "--network", "--evidence-out", str(evidence),
+                "--timeout", "20m", "--go", go,
+            ))
+            digest = prefetch.get("evidence_sha256") if isinstance(prefetch, dict) else None
+            require(isinstance(prefetch, dict) and prefetch.get("commit") == commit
+                    and prefetch.get("policy_sha256") == policy_digest
+                    and prefetch.get("policy_blob") == policy_blob
+                    and isinstance(digest, str) and bool(re.fullmatch(r"[0-9a-f]{64}", digest)),
+                    f"published SDK Go {floor}: prefetch did not return exact commit, policy and evidence SHA-256")
+            report = json.loads(run(
+                "verify", *policy_args, "--published", "--version", version,
+                "--match-go", "--network", "--trust-fixtures",
+                "--evidence", str(evidence), "--evidence-sha256", digest,
+                "--timeout", "20m", "--go", go,
+            ))
+            assert_sdk_report(report, version, commit, floor, expected,
+                              policy_digest, policy_blob, fixture_blob, digest)
+            print(f"published SDK Go {floor}: verified {len(expected)} exact targets with public and direct-source evidence", flush=True)
     # FastRelease verifies the root manifest and fixture. Preserve FastCert's
     # exact complete transitive module/package purity gate from the same checkout.
     root_deps(r)
@@ -573,7 +611,7 @@ def main(argv, root):
         "test-dns": lambda r: [test_module(r, d) for d in ("dns/libdns", "dns/lego")],
         "test-cli": test_cli,
         "test-submodules": test_submodules, "test-pebble": lambda r: test_module(r, "test/pebble"),
-        "test-all": test_all, "vet-all": vet_all,
+        "test-all": test_all, "vet-all": vet_all, "fmt": fmt_check,
     }
     for name in actions:
         commands.add_parser(name)

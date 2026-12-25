@@ -179,7 +179,7 @@ make test-tools         # 工具回归测试
 make bench
 ```
 
-通用发版门禁使用 FastRelease v0.1.3，并按各模块声明的最低 Go 版本验证。[工具指南](tools/README.md)区分本地、候选与实际发布源码验证，[发布验收](CHANGELOG.md#release-qualification)说明授权发布边界。这些验证命令不会创建标签、发布制品或请求公共 CA、真实 DNS 服务签发。
+通用发版门禁使用 FastRelease v0.1.5，并按各模块声明的最低 Go 版本验证。[工具指南](tools/README.md)区分本地、候选与实际发布源码验证，[发布验收](CHANGELOG.md#release-qualification)说明授权发布边界。这些验证命令不会创建标签、发布制品或请求公共 CA、真实 DNS 服务签发。
 
 ## 许可证
 

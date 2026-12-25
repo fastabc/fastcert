@@ -21,10 +21,62 @@ env:
   GOFLAGS: "-mod=readonly"
   GOPROXY: "https://proxy.golang.org,direct"
   GOPRIVATE: ""
+  # setup-go installs each job's exact toolchain; never download another.
   GOTOOLCHAIN: local
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
+  modules:
+    name: module discovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      root-floor: ${{ steps.inventory.outputs.root-floor }}
+      minimum-floors: ${{ steps.inventory.outputs.minimum-floors }}
+      sdk-floors: ${{ steps.inventory.outputs.sdk-floors }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: fastabc/fastrelease@f96f3775e8d1ac0a8c199a7fa69a3c584f4d795a # v0.1.5
+        with:
+          version: v0.1.5
+          sha256: 41e46e1afc6da48d8268c799a7996b141babe1128c1cd72bdd9941c9794aaf64
+      - name: Discover module Go floors
+        id: inventory
+        run: |
+          set -euo pipefail
+          modules="$("$FASTRELEASE" modules --repo . --policy-path tools/release-policy.json)"
+          root_floor="$(jq -er '.modules[] | select(.dir == ".") | .go' <<<"$modules")"
+          minimum_floors="$(jq -c '[.modules[] | select(.role != "cli") | .go] | unique' <<<"$modules")"
+          sdk_floors="$(jq -c '[.modules[] | select(.role == "sdk") | .go] | unique' <<<"$modules")"
+          {
+            echo "root-floor=$root_floor"
+            echo "minimum-floors=$minimum_floors"
+            echo "sdk-floors=$sdk_floors"
+          } >> "$GITHUB_OUTPUT"
+
+  # check, plan and status read the frozen commit and need no Go toolchain.
+  release-gates:
+    name: fastrelease check / plan / status
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: fastabc/fastrelease@f96f3775e8d1ac0a8c199a7fa69a3c584f4d795a # v0.1.5
+        with:
+          version: v0.1.5
+          sha256: 41e46e1afc6da48d8268c799a7996b141babe1128c1cd72bdd9941c9794aaf64
+      - name: Run fastrelease check, plan, and status preview
+        run: |
+          set -euo pipefail
+          "$FASTRELEASE" check --repo . --policy-path tools/release-policy.json
+          "$FASTRELEASE" plan --repo . --policy-path tools/release-policy.json --version auto
+          "$FASTRELEASE" status --repo . --policy-path tools/release-policy.json --version auto
+
   test:
     name: Candidate / Go 1.27.5
     runs-on: ubuntu-latest
@@ -37,8 +89,12 @@ jobs:
         with:
           go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
-      - name: Verify module inventory and tool regression tests
+      - name: Verify module inventory, formatting, doc links and tool regression tests
         run: make check
+      - name: Install workflow checker
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Verify Python tooling and workflow syntax
+        run: make tools-check
       - name: Exercise candidate source, all feature suites, private Pebble and independent consumers
         run: |
           set -euo pipefail
@@ -49,12 +105,13 @@ jobs:
 
   module-minimum:
     name: modules / minimum Go ${{ matrix.go }}
+    needs: modules
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.25.5", "1.26.0"]
+        go: ${{ fromJSON(needs.modules.outputs.minimum-floors) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -72,8 +129,8 @@ jobs:
         with:
           go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
-      - name: Cross-compile root module across six platforms at Go 1.25.5
-        if: matrix.go == '1.25.5'
+      - name: Cross-compile root module across six platforms at Go ${{ matrix.go }}
+        if: matrix.go == needs.modules.outputs.root-floor
         run: make check-root-platforms GO="$MINIMUM_GO"
       - name: Vet and race-test modules at their declared minimum in candidate scope
         run: |
@@ -81,14 +138,16 @@ jobs:
           version="$(python3 tools/fastcert.py modules version || printf '%s' 'v0.0.0-dryrun')"
           python3 tools/fastcert.py candidate run "$version" -- make check-module-minimum GO="$MINIMUM_GO"
 
+  # Qualify isolated SDK candidates once per declared SDK Go floor.
   fastrelease:
-    name: FastRelease Read-Only Gate (v0.1.3, Go ${{ matrix.go }})
+    name: fastrelease candidate / go ${{ matrix.go }}
+    needs: modules
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.25.5", "1.26.0"]
+        go: ${{ fromJSON(needs.modules.outputs.sdk-floors) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -98,20 +157,35 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache-dependency-path: "**/go.sum"
-      - name: Install fastrelease v0.1.3 (verified SHA-256)
-        uses: fastabc/fastrelease@bcd6d035296ed60a36f1e5d71151cefa520728c5
+      - uses: fastabc/fastrelease@f96f3775e8d1ac0a8c199a7fa69a3c584f4d795a # v0.1.5
         with:
-          version: v0.1.3
-          sha256: 93bcff7da96ea86989b27a24d23d0e8a5a9d37a4a9256e4e7d491bf5dc3f6e6b
-      - name: Run fastrelease check, plan, and status preview
-        if: matrix.go == '1.25.5'
+          version: v0.1.5
+          sha256: 41e46e1afc6da48d8268c799a7996b141babe1128c1cd72bdd9941c9794aaf64
+      - name: Prefetch external cache and run fastrelease candidate
         run: |
           set -euo pipefail
-          "$FASTRELEASE" check --repo . --policy-path tools/release-policy.json
-          "$FASTRELEASE" plan --repo . --policy-path tools/release-policy.json --version auto
-          "$FASTRELEASE" status --repo . --policy-path tools/release-policy.json --version auto
-      - name: Prefetch external cache and run mixed fastrelease candidate
-        run: |
-          set -euo pipefail
-          "$FASTRELEASE" prefetch --repo . --policy-path tools/release-policy.json --match-go --network --go "$(command -v go)"
-          "$FASTRELEASE" candidate --repo . --policy-path tools/release-policy.json --version auto --match-go --trust-fixtures --go "$(command -v go)"
+          evidence_dir="$(mktemp -d)"
+          export FASTRELEASE_EVIDENCE="$evidence_dir/external.json"
+          report="$(make fastrelease-prefetch)"
+          digest="$(jq -er '.evidence_sha256' <<<"$report")"
+          make fastrelease-candidate FASTRELEASE_EVIDENCE_SHA256="$digest"
+
+  api-check:
+    name: api-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: "**/go.sum"
+      - uses: fastabc/fastrelease@f96f3775e8d1ac0a8c199a7fa69a3c584f4d795a # v0.1.5
+        with:
+          version: v0.1.5
+          sha256: 41e46e1afc6da48d8268c799a7996b141babe1128c1cd72bdd9941c9794aaf64
+      - name: Check released API compatibility
+        run: make api-check API_PREFETCH=1
