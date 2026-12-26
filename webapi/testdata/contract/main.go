@@ -92,7 +92,7 @@ func main() {
 				if !key && len(b.KeyPEM) != 0 {
 					return webapi.PublishedReceipt{}, fastcert.ErrForbidden
 				}
-				_, err := pub.Publish(ctx, dir, certID, b, "")
+				_, err := pub.Publish(ctx, dir, certID, b)
 				if err != nil {
 					return webapi.PublishedReceipt{}, err
 				}

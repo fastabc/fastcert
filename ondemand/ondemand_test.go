@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -77,5 +78,33 @@ func TestControllerFailClosedAndSingleflight(t *testing.T) {
 	}
 	if askCalls.Load() != afterFirst {
 		t.Fatal("expected negative cache to suppress repeated ask_url call")
+	}
+}
+
+func TestAskClientReusesKeepAliveConnections(t *testing.T) {
+	var newConns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("allowed"))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	client := ondemand.NewAskClient(srv.URL, nil, ssrf.Policy{
+		AllowLoopback:  true,
+		AllowPlainHTTP: true,
+	}, 2*time.Second)
+	for range 5 {
+		if err := client.Allow(t.Context(), "keepalive.example.test"); err != nil {
+			t.Fatalf("Allow: %v", err)
+		}
+	}
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("expected 1 reused keep-alive TCP connection, got %d", got)
 	}
 }

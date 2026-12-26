@@ -78,10 +78,6 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		}
 	}
 
-	if cfg, ok := m.issuer.(DNSClientConfigurer); ok {
-		cfg.ConfigureDNSClient(stack, run.settings.RecursiveNameservers)
-	}
-
 	// Persist Order.Ordering=true BEFORE calling NewOrder so crashes leave an
 	// explicit unconfirmed marker instead of blindly re-ordering.
 	run.op.Order = OrderCheckpoint{
@@ -121,7 +117,9 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 	run.op.Order.Ordering = false
 	run.op.Order.Location = order.Location
 	run.op.Order.FinalizeURL = order.FinalizeURL
-	run.op.Order.CertificateURL = order.CertificateURL
+	if isPersistentCertURL(order.CertificateURL) {
+		run.op.Order.CertificateURL = order.CertificateURL
+	}
 	run.op.Order.Authorizations = append([]string(nil), order.Authorizations...)
 	if err := run.checkpoint(ctx); err != nil {
 		return CertificateBundle{}, err
@@ -194,8 +192,9 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 			return CertificateBundle{}, run.markOrderUnconfirmed(ctx, identityErr)
 		}
 		// Some adapters download as part of finalize and return the certificate
-		// locator along with a retrieval error. Preserve it for reconciliation.
-		if finOrder.CertificateURL != "" {
+		// locator along with a retrieval error. Preserve persistent locators
+		// for reconciliation, but never persist ephemeral inline:// placeholders.
+		if isPersistentCertURL(finOrder.CertificateURL) {
 			run.op.Order.CertificateURL = finOrder.CertificateURL
 		}
 		if err = pollResult(pollCtx, err); err != nil {
@@ -220,7 +219,7 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		}
 	}
 
-	if order.CertificateURL != "" {
+	if isPersistentCertURL(order.CertificateURL) {
 		run.op.Order.CertificateURL = order.CertificateURL
 	}
 	if err := run.step(ctx, "download", ""); err != nil {
@@ -239,8 +238,14 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 			Detail: "issued certificate does not cover all requested SANs",
 		}
 	}
-	bundle.CertURL = order.CertificateURL
+	if isPersistentCertURL(order.CertificateURL) {
+		bundle.CertURL = order.CertificateURL
+	}
 	return bundle, nil
+}
+
+func isPersistentCertURL(raw string) bool {
+	return raw != "" && !strings.HasPrefix(raw, "inline://")
 }
 
 const acmePollBudget = 2 * time.Minute

@@ -20,9 +20,11 @@ import (
 // Hosts can choose a shorter or longer interval explicitly.
 const DefaultServingFileReloadInterval = 10 * time.Minute
 
-// ServingFileOptions binds explicit DNS/IP names to a single read-only pair.
-// Provide ServerName for one name, or ServerNames for a SAN group (not both).
-// A candidate must validate every configured name before its atomic adoption.
+// ServingFileOptions binds explicit DNS/IP names (or any SNI when
+// AllowAnyServerName is set) to a single read-only pair.
+// Provide ServerName for one name, ServerNames for a SAN group, or
+// AllowAnyServerName for trust-only verification without a fixed SNI (mutually
+// exclusive). A candidate must validate before its atomic adoption.
 // CertPath and KeyPath must be absolute, distinct regular files in one directory.
 // For a publisher atomically switching current -> versions/<id>, specify its stable
 // trusted parent as RootDir; all links below it must remain inside the root.
@@ -33,6 +35,7 @@ const DefaultServingFileReloadInterval = 10 * time.Minute
 type ServingFileOptions struct {
 	CertPath, KeyPath, RootDir, ServerName string
 	ServerNames                            []string
+	AllowAnyServerName                     bool
 	TrustRoots                             *x509.CertPool
 	Interval                               time.Duration
 	DisableReload                          bool // keep the initially verified pair; do not poll
@@ -46,13 +49,21 @@ func (w servingWindow) valid(now time.Time) bool {
 }
 
 type servingSnapshot struct {
-	pair    *tls.Certificate
-	windows map[string]servingWindow
-	digest  pairDigest
+	pair      *tls.Certificate
+	windows   map[string]servingWindow
+	allowAny  bool
+	anyWindow servingWindow
+	digest    pairDigest
 }
 
 func (s *servingSnapshot) valid(now time.Time) bool {
-	if s == nil || len(s.windows) == 0 {
+	if s == nil {
+		return false
+	}
+	if s.allowAny {
+		return s.anyWindow.valid(now)
+	}
+	if len(s.windows) == 0 {
 		return false
 	}
 	for _, window := range s.windows {
@@ -65,6 +76,9 @@ func (s *servingSnapshot) valid(now time.Time) bool {
 func (s *servingSnapshot) validFor(host string, now time.Time) bool {
 	if s == nil {
 		return false
+	}
+	if s.allowAny {
+		return s.anyWindow.valid(now)
 	}
 	window, ok := s.windows[host]
 	return ok && window.valid(now)
@@ -93,14 +107,20 @@ type ServingFileSource struct {
 // for a running TLS host; New remains useful for offline validation.
 func NewServingFileSource(o ServingFileOptions) (*ServingFileSource, error) {
 	rawNames := o.ServerNames
-	if o.ServerName != "" {
-		if len(rawNames) != 0 {
-			return nil, errors.New("tlsstore: configure ServerName or ServerNames, not both")
+	if o.AllowAnyServerName {
+		if o.ServerName != "" || len(rawNames) != 0 {
+			return nil, errors.New("tlsstore: AllowAnyServerName cannot be combined with ServerName or ServerNames")
 		}
-		rawNames = []string{o.ServerName}
-	}
-	if len(rawNames) == 0 {
-		return nil, errors.New("tlsstore: missing serving origin hostname")
+	} else {
+		if o.ServerName != "" {
+			if len(rawNames) != 0 {
+				return nil, errors.New("tlsstore: configure ServerName or ServerNames, not both")
+			}
+			rawNames = []string{o.ServerName}
+		}
+		if len(rawNames) == 0 {
+			return nil, errors.New("tlsstore: missing serving origin hostname")
+		}
 	}
 	names := make([]string, 0, len(rawNames))
 	nameSet := make(map[string]struct{}, len(rawNames))
@@ -248,11 +268,18 @@ func normalizeServingName(raw string) (string, bool) {
 	return strings.ToLower(raw), true
 }
 
-// GetCertificate reads the active snapshot only. Exact SNI is required except
-// for a source configured for a single IP literal (ordinary IP clients omit SNI).
+// GetCertificate reads the active snapshot only. Exact SNI is required unless
+// AllowAnyServerName is enabled or the source is configured for a single IP literal.
 func (s *ServingFileSource) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if hello == nil {
 		return nil, errors.New("tlsstore: unrecognized TLS server name")
+	}
+	if s.opts.AllowAnyServerName {
+		snap := s.snapshot.Load()
+		if !snap.valid(s.now()) {
+			return nil, errors.New("tlsstore: no currently valid serving certificate")
+		}
+		return snap.pair, nil
 	}
 	host := hello.ServerName
 	if host == "" {
@@ -306,6 +333,24 @@ func (s *ServingFileSource) reload() error {
 	pair, err := ParseKeyPairStrict(cert, key)
 	if err != nil {
 		return errors.New("tlsstore: invalid serving certificate/key pair")
+	}
+	if s.opts.AllowAnyServerName {
+		vp, err := VerifyPair(&pair, VerifyPolicy{
+			AllowAnyServerName:    true,
+			TrustRoots:            s.opts.TrustRoots,
+			Now:                   now,
+			RequirePresentedChain: true,
+		})
+		if err != nil {
+			return err
+		}
+		s.snapshot.Store(&servingSnapshot{
+			pair:      &pair,
+			allowAny:  true,
+			anyWindow: servingWindow{vp.NotBefore, vp.NotAfter},
+			digest:    digest,
+		})
+		return nil
 	}
 	windows := make(map[string]servingWindow, len(s.names))
 	for _, name := range s.names {

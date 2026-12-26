@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/internal/presentation"
@@ -13,7 +12,7 @@ import (
 )
 
 func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.list", false) {
+	if !a.authorize(w, r, ActionCertificatesList, false) {
 		return
 	}
 	list, err := a.cfg.Manager.List(r.Context())
@@ -34,7 +33,7 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.write", false) {
+	if !a.authorize(w, r, ActionCertificatesWrite, false) {
 		return
 	}
 	var rec certificateInput
@@ -46,7 +45,7 @@ func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if !a.allowEAB(w, r, rec.ID, "certificates.eab.write", rec.EAB) {
+	if !a.allowEAB(w, r, rec.ID, ActionCertificatesEABWrite, rec.EAB) {
 		return
 	}
 	saved, err := a.cfg.Manager.CreateCertificate(r.Context(), rec.model(), eab)
@@ -59,7 +58,7 @@ func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) getCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.read", false) {
+	if !a.authorize(w, r, ActionCertificatesRead, false) {
 		return
 	}
 	rec, err := a.cfg.Manager.Get(r.Context(), r.PathValue("id"))
@@ -72,7 +71,7 @@ func (a *api) getCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) updateCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.write", false) {
+	if !a.authorize(w, r, ActionCertificatesWrite, false) {
 		return
 	}
 	version, ok := expectedVersion(w, r)
@@ -101,7 +100,7 @@ func (a *api) updateCertificate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if !a.allowEAB(w, r, rec.ID, "certificates.eab.write", rec.EAB) {
+	if !a.allowEAB(w, r, rec.ID, ActionCertificatesEABWrite, rec.EAB) {
 		return
 	}
 	model := rec.model()
@@ -116,7 +115,7 @@ func (a *api) updateCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) deleteCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.delete", false) {
+	if !a.authorize(w, r, ActionCertificatesDelete, false) {
 		return
 	}
 	version, ok := expectedVersion(w, r)
@@ -133,7 +132,7 @@ func (a *api) deleteCertificate(w http.ResponseWriter, r *http.Request) {
 // startRun acknowledges only after IssueAsync has committed the operation. Closing
 // the HTTP request doesn't cancel issuance; the manager owns cancellation and shutdown.
 func (a *api) startRun(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.issue", false) {
+	if !a.authorize(w, r, ActionCertificatesIssue, false) {
 		return
 	}
 	var body struct {
@@ -175,30 +174,30 @@ func (a *api) startRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) cancelRun(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.cancel", false) {
+	if !a.authorize(w, r, ActionCertificatesCancel, false) {
 		return
 	}
 	var body struct {
-		RunID string `json:"run_id"`
+		OperationID string `json:"operation_id"`
 	}
 	if !decodeBody(w, r, &body, false) {
 		return
 	}
-	if body.RunID == "" {
+	if body.OperationID == "" {
 		writeError(w, fastcert.ErrValidation)
 		return
 	}
-	op, err := a.cfg.Manager.GetRun(r.Context(), body.RunID)
+	op, err := a.cfg.Manager.GetRun(r.Context(), body.OperationID)
 	if err != nil && !errors.Is(err, fastcert.ErrNotFound) {
 		writeError(w, err)
 		return
 	}
-	ok := err == nil && op.CertID == r.PathValue("id") && !terminal(op.State) && a.cfg.Manager.Broker().Cancel(r.PathValue("id"), body.RunID)
+	ok := err == nil && op.CertID == r.PathValue("id") && !terminal(op.State) && a.cfg.Manager.Broker().Cancel(r.PathValue("id"), body.OperationID)
 	_ = httpx.WriteJSON(w, http.StatusOK, map[string]bool{"cancelled": ok})
 }
 
 func (a *api) resetCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.reset", false) {
+	if !a.authorize(w, r, ActionCertificatesReset, false) {
 		return
 	}
 	var body struct {
@@ -219,7 +218,7 @@ func (a *api) resetCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) getBundle(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.read", false) {
+	if !a.authorize(w, r, ActionCertificatesRead, false) {
 		return
 	}
 	bundle, err := a.cfg.Manager.GetBundle(r.Context(), r.PathValue("id"), false)
@@ -231,23 +230,11 @@ func (a *api) getBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) exportKey(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.export_key", true) {
+	if !a.authorize(w, r, ActionCertificatesExportKey, true) {
 		return
 	}
 	id := r.PathValue("id")
 	actor := a.actor(r)
-	if a.cfg.AuditHook != nil {
-		if err := a.cfg.AuditHook(r.Context(), fastcert.AuditEvent{
-			Action:     "webapi.export_key",
-			CertID:     id,
-			Actor:      actor,
-			Outcome:    "requested",
-			OccurredAt: time.Now().UTC(),
-		}); err != nil {
-			writeError(w, fastcert.ErrForbidden)
-			return
-		}
-	}
 	keyPEM, err := a.cfg.Manager.ExportKey(r.Context(), id, actor)
 	if err != nil {
 		writeError(w, err)
@@ -260,7 +247,7 @@ func (a *api) exportKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) renewDue(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.issue", false) {
+	if !a.authorize(w, r, ActionCertificatesIssue, false) {
 		return
 	}
 	count, err := a.cfg.Manager.RenewDue(r.Context())
@@ -272,7 +259,7 @@ func (a *api) renewDue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.preflight", false) {
+	if !a.authorize(w, r, ActionCertificatesPreflight, false) {
 		return
 	}
 	// Shadow fields whose absence means retain existing host configuration.
@@ -290,7 +277,7 @@ func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
 		// A preflight that names a record may borrow its hidden configuration.
 		// Resolve the independent read grant before looking up the record and
 		// use the same scoped route shape as the actual certificate GET.
-		if !a.authorize(w, certificateReadProbe(r, rec.ID, ""), "certificates.read", false) {
+		if !a.authorize(w, certificateReadProbe(r, rec.ID, ""), ActionCertificatesRead, false) {
 			return
 		}
 		old, err := a.cfg.Manager.Get(r.Context(), rec.ID)
@@ -319,7 +306,7 @@ func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if eab != nil {
-		if !a.authorize(w, r, "certificates.eab.write", false) {
+		if !a.authorize(w, r, ActionCertificatesEABWrite, false) {
 			return
 		}
 		model.EAB = *eab
@@ -367,7 +354,7 @@ func (a *api) observedCertificate(r *http.Request, rec fastcert.CertificateRecor
 // for a newly accepted operation is returned independently of that grant.
 func (a *api) canDiscloseRun(r *http.Request, certID, runID string) bool {
 	return a.cfg.AuthHook != nil && certID != "" && runID != "" &&
-		a.cfg.AuthHook(certificateReadProbe(r, certID, runID), "certificates.runs") == nil
+		a.cfg.AuthHook(certificateReadProbe(r, certID, runID), ActionCertificatesRuns) == nil
 }
 
 // Preserve principal, headers, mount and scope query, but present the method,

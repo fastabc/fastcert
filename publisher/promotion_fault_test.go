@@ -24,7 +24,7 @@ func TestPromotionAfterRenameFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Generation = 1
-	one, err := p.Publish(ctx, dir, "", b, "")
+	one, err := p.Publish(ctx, dir, "", b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestPromoteRevalidatesCertificateWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	old.Generation = 1
-	first, err := pub.Publish(ctx, dir, "", old, "")
+	first, err := pub.Publish(ctx, dir, "", old)
 	if err != nil {
 		t.Fatal(err)
 	}

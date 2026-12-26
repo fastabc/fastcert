@@ -230,64 +230,99 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 	if !isSafeID(certID) {
 		return fmt.Errorf("%w: invalid certificate id", ErrValidation)
 	}
-	err := m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "cert:"+certID); err != nil {
-			return err
-		}
-		var rec CertificateRecord
-		if err := readStoredCertificate(ctx, tx, certID, &rec); err != nil {
-			return err
-		}
-		if expected != nil && (*expected == "" || rec.ConfigVersion != *expected) {
-			return ErrPreconditionFailed
-		}
-		if _, err := requireInactive(ctx, tx, rec); err != nil {
-			return err
-		}
-		// A removed certificate cannot reuse historical candidate key material.
-		// Pending DNS cleanup and ambiguous orders remain independently protected.
-		rows, err := tx.List(ctx, CollOperations)
+	// Reserve slots for fence, cert, lastRun check, bundle, and current archived version.
+	batchLimit := m.maxBatchDeletes(6)
+	for {
+		var done bool
+		err := m.withTx(ctx, func(tx *storeTx) error {
+			if err := tx.Fence(ctx, "cert:"+certID); err != nil {
+				return err
+			}
+			var rec CertificateRecord
+			if err := readStoredCertificate(ctx, tx, certID, &rec); err != nil {
+				return err
+			}
+			if expected != nil && (*expected == "" || rec.ConfigVersion != *expected) {
+				return ErrPreconditionFailed
+			}
+			if _, err := requireInactive(ctx, tx, rec); err != nil {
+				return err
+			}
+			budget := batchLimit
+			// A removed certificate cannot reuse historical candidate key material.
+			// Pending DNS cleanup and ambiguous orders remain independently protected.
+			rows, err := tx.List(ctx, CollOperations)
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				var op Operation
+				if err := unmarshalJSON(row.Data, &op); err != nil {
+					return err
+				}
+				if op.CertID != certID {
+					continue
+				}
+				if isActiveOperationState(op.State) {
+					return ErrConflict
+				}
+				if op.Candidate == nil && len(op.Order.KeyPEM) == 0 && len(op.Order.CSRDER) == 0 {
+					continue
+				}
+				if budget == 0 {
+					return nil
+				}
+				op.releaseMaterial("delete")
+				if err := putJSON(ctx, tx, CollOperations, op.OperationID, op); err != nil {
+					return err
+				}
+				budget--
+			}
+			versions, err := tx.ListPrefix(ctx, CollBundleVersions, bundleVersionPrefix(certID))
+			if err != nil {
+				return err
+			}
+			currentVersionKey := ""
+			if rec.CurrentGeneration > 0 {
+				currentVersionKey = bundleVersionKey(certID, rec.CurrentGeneration)
+			}
+			hasCurrentVersion := false
+			for _, v := range versions {
+				if v.Key.Name == currentVersionKey {
+					hasCurrentVersion = true
+					continue
+				}
+				if budget == 0 {
+					return nil
+				}
+				if err := tx.Delete(ctx, CollBundleVersions, v.Key.Name); err != nil {
+					return err
+				}
+				budget--
+			}
+			if hasCurrentVersion {
+				if err := tx.Delete(ctx, CollBundleVersions, currentVersionKey); err != nil {
+					return err
+				}
+			}
+			if err := tx.Delete(ctx, CollCerts, certID); err != nil {
+				return err
+			}
+			if err := tx.Delete(ctx, CollBundles, certID); err != nil {
+				return err
+			}
+			if err := tx.DeleteFence(ctx, "cert:"+certID); err != nil {
+				return err
+			}
+			done = true
+			return nil
+		})
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
-			var op Operation
-			if err := unmarshalJSON(row.Data, &op); err != nil {
-				return err
-			}
-			if op.CertID != certID {
-				continue
-			}
-			if isActiveOperationState(op.State) {
-				return ErrConflict
-			}
-			if op.Candidate == nil && len(op.Order.KeyPEM) == 0 && len(op.Order.CSRDER) == 0 {
-				continue
-			}
-			op.releaseMaterial("delete")
-			if err := putJSON(ctx, tx, CollOperations, op.OperationID, op); err != nil {
-				return err
-			}
+		if done {
+			break
 		}
-		if err := tx.Delete(ctx, CollCerts, certID); err != nil {
-			return err
-		}
-		if err := tx.Delete(ctx, CollBundles, certID); err != nil {
-			return err
-		}
-		versions, err := tx.ListPrefix(ctx, CollBundleVersions, bundleVersionPrefix(certID))
-		if err != nil {
-			return err
-		}
-		for _, v := range versions {
-			if err := tx.Delete(ctx, CollBundleVersions, v.Key.Name); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
 	}
 	m.removeServingID(certID)
 	m.refreshAfterCommit(ctx)

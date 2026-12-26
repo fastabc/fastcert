@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastkit/netx/ssrf"
+	"github.com/fastabc/fastkit/objstore"
 )
 
 // DiagnosticError wraps a safe, operator-facing classification detail that is
@@ -143,6 +144,20 @@ func FailureDetail(err error) string {
 		return "system clock appears invalid (before 2024)"
 	case errors.Is(err, ErrOrderUnconfirmed):
 		return "previous ACME order outcome is unconfirmed; reset or reconcile before retrying"
+	case errors.Is(err, objstore.ErrNotFenced):
+		return "storage lease fence rejected"
+	case errors.Is(err, objstore.ErrReadOnly):
+		return "storage is read-only"
+	case errors.Is(err, objstore.ErrTransactionTooLarge):
+		return "storage transaction exceeded backend change limit"
+	case errors.Is(err, ErrCommitPending):
+		return "storage commit durability is uncertain; reconcile before retrying"
+	case errors.Is(err, ErrConflict):
+		return "concurrent state conflict"
+	case errors.Is(err, ErrForbidden):
+		return "operation forbidden"
+	case errors.Is(err, ErrCandidateNeedsReview):
+		return "previous candidate requires explicit reset before new issuance"
 	}
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {

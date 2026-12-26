@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/netip"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,8 +16,9 @@ import (
 )
 
 const (
-	settingsRecordID       = "default"
-	initialSettingsVersion = "settings-initial"
+	settingsRecordID        = "default"
+	initialSettingsVersion  = "settings-initial"
+	maxRecursiveNameservers = 8
 )
 
 // Settings stores platform-wide ACME and DNS-01 defaults.
@@ -51,7 +55,7 @@ func DefaultSettings() Settings {
 
 // GetSettings loads stored settings merged with defaults.
 func (m *Manager) GetSettings(ctx context.Context) (Settings, error) {
-	return readSettings(ctx, m.ledger())
+	return readSettings(ctx, m.ledgerFor(ctx))
 }
 
 func readSettings(ctx context.Context, store ledgerReader) (Settings, error) {
@@ -166,7 +170,69 @@ func normalizeSettingsSpec(s Settings) (Settings, error) {
 	if s.History.MaxBundleVersions < 0 {
 		return Settings{}, &DiagnosticError{Detail: "invalid history.max_bundle_versions", Err: ErrValidation}
 	}
+	resolvers, err := normalizeRecursiveNameservers(s.RecursiveNameservers)
+	if err != nil {
+		return Settings{}, err
+	}
+	s.RecursiveNameservers = resolvers
 	return s, nil
+}
+
+func normalizeRecursiveNameservers(raw []string) ([]string, error) {
+	if len(raw) > maxRecursiveNameservers {
+		return nil, &DiagnosticError{Detail: "recursive_nameservers exceeds maximum of 8 entries", Err: ErrValidation}
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, entry := range raw {
+		s := strings.TrimSpace(entry)
+		if s == "" {
+			continue
+		}
+		host, port := s, "53"
+		if h, p, err := net.SplitHostPort(s); err == nil {
+			host, port = h, p
+		}
+		pNum, err := strconv.Atoi(port)
+		if err != nil || pNum < 1 || pNum > 65535 {
+			return nil, &DiagnosticError{Detail: "recursive_nameservers contains an invalid port", Err: ErrValidation}
+		}
+		host = strings.Trim(host, "[]")
+		ip, err := netip.ParseAddr(host)
+		if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return nil, &DiagnosticError{Detail: "recursive_nameservers contains an invalid or disallowed IP address", Err: ErrValidation}
+		}
+		canonical := net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(pNum))
+		if _, dup := seen[canonical]; !dup {
+			seen[canonical] = struct{}{}
+			out = append(out, canonical)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func (m *Manager) checkSettingsPolicy(s Settings) error {
+	allowLoopback := m.allowLoopback || m.ssrfPolicy.AllowLoopback
+	for _, ep := range s.RecursiveNameservers {
+		host, port, err := net.SplitHostPort(ep)
+		if err != nil {
+			return &DiagnosticError{Detail: "recursive_nameservers contains an invalid endpoint", Err: ErrValidation}
+		}
+		ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
+		if err != nil {
+			return &DiagnosticError{Detail: "recursive_nameservers contains an invalid IP address", Err: ErrValidation}
+		}
+		if !allowLoopback && (ip.IsLoopback() || port != "53") {
+			return &DiagnosticError{Detail: "recursive_nameservers must use non-loopback IP and DNS port 53", Err: ErrValidation}
+		}
+	}
+	return nil
 }
 
 func (m *Manager) updateSettings(ctx context.Context, s Settings, eab *EABConfig, expected *string) (Settings, error) {
@@ -174,14 +240,14 @@ func (m *Manager) updateSettings(ctx context.Context, s Settings, eab *EABConfig
 	if err != nil {
 		return Settings{}, err
 	}
+	if err := m.checkSettingsPolicy(s); err != nil {
+		return Settings{}, err
+	}
 	version, err := cryptox.RandomID("cfg_")
 	if err != nil {
 		return Settings{}, err
 	}
 	if err := m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "settings:"+settingsRecordID); err != nil {
-			return err
-		}
 		old, err := readSettings(ctx, tx)
 		if err != nil {
 			return err

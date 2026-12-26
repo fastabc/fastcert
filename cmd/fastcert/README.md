@@ -210,13 +210,15 @@ fastcert export example.com --layout versioned --out /etc/ssl/fastcert
 
 ### Optional At-Rest State Encryption
 
-Encrypt `<path>/state` with AES-256-GCM (`fastkit/objstore/encrypted` + `cryptox.StaticKeyRing`) by providing a 32-byte key (64-char hex or base64):
+Encrypt `<path>/state` with AES-256-GCM (`fastkit/objstore/encrypted`) using a single 32-byte key (`cryptox.StaticKeyRing`, raw/hex/base64, non-zero) or a file-backed key ring (`cryptox.OpenFileKeyRing`) for online key rotation:
 
 ```sh
 export FASTCERT_MASTER_KEY="$(openssl rand -hex 32)"
-fastcert run --sealer-key-env FASTCERT_MASTER_KEY --ca selfsigned -d internal.local
-# Or load the key from a restricted file:
-fastcert list --sealer-key-file /etc/fastcert/sealer.key
+fastcert run --state-key-env FASTCERT_MASTER_KEY --ca selfsigned -d internal.local
+# Or load a key from an owner-only (0400/0600) regular file:
+fastcert list --state-key-file /etc/fastcert/state.key
+# Or use a managed multi-key directory (supports rotation & optional --state-key-scope):
+fastcert list --state-keyring-dir /etc/fastcert/keyring --state-key-scope prod-edge
 ```
 
 ---
@@ -289,14 +291,16 @@ See [dns/README.md](../../dns/README.md) for binary size benchmarks and library-
 | `dns list` | `dns ls` | List all compiled `libdns` providers and required env vars |
 | `dns info <name>` | `dns show` | Show fields, aliases, and all recognized env vars for a provider |
 | `dns env <name>` | `dns export` | Print an `export`-formatted `.env` template for a provider |
-| `dns cred set <id>` | `save` | Persist named DNS credentials in `FileStore` (`--dns <provider>`) |
+| `dns cred set <id>` | `save` | Persist named DNS credentials in the local state store (`--dns <provider>`) |
 | `dns cred list` | `ls` | List stored DNS credential profiles (secret values redacted) |
 | `dns cred rm <id>` | `delete`, `del` | Delete a stored DNS credential profile |
 | `config dump` | `show` | Dump effective merged config (`--format yaml\|json\|toml`, `--unredacted`) |
 | `config explain <path>` | — | Show which config/env/flag layer wrote a dotted path (redacted) |
 | `config template` | `init`, `schema` | Generate config template (`--format env\|export\|yaml\|jsonschema`) |
 | `env [id]` | — | Print POSIX-escaped `export FASTCERT_*=...` variables for `eval` |
-| `export [id]` | — | Re-export an adopted certificate from state to `--out` in `--layout` |
+| `export [id]` | — | Re-export an adopted certificate from state to `--out` in `--layout` (non-locking read-only state access) |
+| `versions [id]` | — | List archived adopted bundle generations for a certificate (newest first, read-only) |
+| `rollback <id> <gen>` | — | Validate and monotonically promote an archived generation as `CurrentGeneration + 1` and re-export |
 | `reset <id>` | — | Clear an `order_unconfirmed` or failed operation marker |
 | `version` | `-v`, `--version` | Show CLI version and built-in `libdns` provider count |
 
@@ -321,7 +325,7 @@ See [dns/README.md](../../dns/README.md) for binary size benchmarks and library-
 | `--days` | `30` for new records | Renewal lead window in days; omitted on `renew` uses stored policy |
 | `--dns` | — | DNS-01 provider name, alias, or `manual` |
 | `--dns.cred` | — | Inline `key=value` DNS credential override (repeatable) |
-| `--dns.cred-id` | — | Saved DNS credential profile ID in `FileStore` |
+| `--dns.cred-id` | — | Saved DNS credential profile ID in the local state store |
 | `--dns.zone` / `--dns.cname-target` | — | Explicit DNS zone or delegated `_acme-challenge` CNAME target |
 | `--dns.propagation-mode` | `authoritative_only` | `authoritative_only`, `authoritative_and_recursive`, `delay_only` |
 | `--dns.resolvers` | system | Custom recursive DNS resolvers (`host` or `host:port`) |
@@ -330,5 +334,6 @@ See [dns/README.md](../../dns/README.md) for binary size benchmarks and library-
 | `--tls` / `--tls.port` | `false` / `:443` | Standalone TLS-ALPN-01 server (shorthand `--tls=:4433` supported) |
 | `--eab.kid` / `--eab.hmac` | — | ACME External Account Binding credentials (e.g., ZeroSSL / GTS) |
 | `--ca-root` / `--allow-loopback-ca` | — | Custom ACME HTTPS root PEM & loopback CA allowance (Pebble / private ACME) |
-| `--sealer-key-env` / `--sealer-key-file` | — | 32-byte hex/base64 key for AES-256-GCM encrypted `FileStore` |
+| `--state-key-env` / `--state-key-file` | — | Non-zero 32-byte key (raw/hex/base64; 0400/0600 file) for AES-256-GCM encrypted state store |
+| `--state-keyring-dir` / `--state-key-scope` | — / `fastcert/cli` | Multi-key `cryptox.FileKeyRing` directory for state encryption rotation and AEAD scope binding |
 | `--force` / `--export-env` / `--json` / `--quiet` (`-q`) | `false` | Force issuance, shell `export` output, JSON output, quiet stderr |

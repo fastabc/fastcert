@@ -20,9 +20,6 @@ func (m *Manager) loadOrCreateAccount(ctx context.Context, dirURL, email, eabKID
 	var rec acmeAccountRecord
 	var signer crypto.Signer
 	err := m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "account:"+id); err != nil {
-			return err
-		}
 		err := getJSON(ctx, tx, CollAccounts, id, &rec)
 		if err == nil {
 			if rec.Key != id || accountStorageID(rec.DirectoryURL, rec.Email, rec.EABKID) != id {
@@ -52,9 +49,6 @@ func (m *Manager) loadOrCreateAccount(ctx context.Context, dirURL, email, eabKID
 // Registration occurs outside the transaction; never replace newer key or ID.
 func (m *Manager) rememberAccountID(ctx context.Context, previous acmeAccountRecord, accountID string) error {
 	return m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "account:"+previous.Key); err != nil {
-			return err
-		}
 		var current acmeAccountRecord
 		if err := getJSON(ctx, tx, CollAccounts, previous.Key, &current); err != nil {
 			return err

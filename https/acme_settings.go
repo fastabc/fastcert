@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastkit/cryptox"
 )
 
 func (a ACMEConfig) challenge() string {
@@ -109,12 +110,12 @@ func validACMEHost(host string) bool {
 // state, checking DNS or contacting a CA. Cold start is a valid configuration.
 func validateACME(c Config, origins Origins) error {
 	inputs, e := readACMEInputs(c, origins)
-	clear(inputs.key)
+	clear(inputs.key[:])
 	return e
 }
 
 type acmeInputs struct {
-	key                   []byte
+	key                   [32]byte
 	roots, directoryRoots *x509.CertPool
 }
 
@@ -138,10 +139,9 @@ func readACMEInputs(c Config, origins Origins) (out acmeInputs, err error) {
 			return out, e
 		}
 	}
-	out.key, e = readPrivateSecret(a.SealKeyFile)
-	if e != nil || len(out.key) != 32 {
-		clear(out.key)
-		return out, errors.New("https: seal_key_file must be owner-only with exactly 32 raw bytes")
+	out.key, e = cryptox.ReadKey32File(a.SealKeyFile)
+	if e != nil {
+		return out, errors.New("https: seal_key_file must be owner-only with a non-zero 32-byte raw, hex, or base64 key")
 	}
 	return out, nil
 }

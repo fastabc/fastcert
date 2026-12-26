@@ -5,29 +5,11 @@ import (
 	"crypto/tls"
 	"net/http"
 	"time"
-
-	"github.com/fastabc/fastkit/objstore"
 )
-
-// BatchGetter is an optional capability an objstore.Store may implement to
-// fetch up to 100 exact keys in one round trip for bounded activity reads.
-type BatchGetter interface {
-	GetMany(ctx context.Context, keys []objstore.Key) ([]objstore.Object, error)
-}
 
 // Issuer opens protocol-specific ACME sessions using the guarded HTTP client supplied by Manager.
 type Issuer interface {
 	Open(ctx context.Context, in AccountInput, httpClient *http.Client) (Session, error)
-}
-
-// NetworkStackIssuer optionally locks the outbound IP family policy at the host level.
-type NetworkStackIssuer interface {
-	NetworkStackPolicy() (NetworkStack, bool)
-}
-
-// DNSClientConfigurer optionally lets an Issuer synchronize resolver settings prior to DNS calls.
-type DNSClientConfigurer interface {
-	ConfigureDNSClient(stack NetworkStack, recursiveNameservers []string)
 }
 
 // Session executes ACME v2 operations under Manager's transactional checkpointing.
@@ -78,11 +60,6 @@ type DNSCleanupProvider interface {
 // DNSPropagationProvider supplies provider-specific propagation timeout and polling defaults.
 type DNSPropagationProvider interface {
 	PropagationWindow() (timeout, interval time.Duration)
-}
-
-// DNSConnectivityTester performs a non-mutating provider API credential check.
-type DNSConnectivityTester interface {
-	TestConnectivity(ctx context.Context, zone string) error
 }
 
 // DNSProviderFactory creates a DNSProvider instance from resolved credential fields.

@@ -3,8 +3,6 @@
 package googleclouddns
 
 import (
-	"strings"
-
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/libdns/googleclouddns"
@@ -26,21 +24,12 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 // New constructs a Google Cloud DNS fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
 	return clibdns.NewProvider(&googleclouddns.Provider{
-		Project:            cred(creds, "gcp_project", "project"),
-		ServiceAccountJSON: cred(creds, "gcp_application_default", "service_account_json", "credentials_json"),
+		Project:            clibdns.Credential(creds, "gcp_project", "project"),
+		ServiceAccountJSON: clibdns.Credential(creds, "gcp_application_default", "service_account_json", "credentials_json"),
 	})
 }
 
 // Register adds Google Cloud DNS to the dns/libdns registry.
 func Register() error {
 	return clibdns.Register(Descriptor(), New)
-}
-
-func cred(creds map[string]string, keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(creds[k]); v != "" {
-			return v
-		}
-	}
-	return ""
 }

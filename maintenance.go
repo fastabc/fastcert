@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/fastabc/fastkit/lifecycle"
 	"github.com/fastabc/fastkit/objstore"
 )
 
-const maintenanceLeaseName = "fastcert:maintenance"
+func (m *Manager) maintenanceLeaseName() string {
+	return "fastcert:" + m.storeScope + ":maintenance"
+}
 
 func (m *Manager) syncLoop(ctx context.Context) {
 	defer m.wg.Done()
@@ -43,23 +46,39 @@ func (m *Manager) runMaintenanceLeader(ctx context.Context) (retErr error) {
 	defer m.maintenanceMu.Unlock()
 
 	if ls := m.leaseStore; ls != nil {
+		leaseName := m.maintenanceLeaseName()
 		lease, ok, err := ls.AcquireLease(ctx, objstore.LeaseRequest{
-			Name:   maintenanceLeaseName,
+			Name:   leaseName,
 			Holder: m.nodeID,
 			TTL:    maintenanceLeaseTTL,
 			Now:    m.now(),
 		})
-		if err != nil || !ok {
-			return err
+		if err != nil {
+			return translateStoreErr(err)
 		}
+		if !ok {
+			return nil
+		}
+		var activeToken atomic.Int64
+		var leaseLost atomic.Bool
+		activeToken.Store(lease.Token)
+
 		var stop context.CancelFunc
 		ctx, stop = context.WithCancel(ctx)
+		if m.leaseStoreNative {
+			ctx = withFencedStore(ctx, m.store.Fenced(func(context.Context) objstore.FenceToken {
+				return objstore.FenceToken{
+					Name:   leaseName,
+					Holder: m.nodeID,
+					Token:  activeToken.Load(),
+				}
+			}))
+		}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			ticker := time.NewTicker(maintenanceLeaseTTL / 3)
 			defer ticker.Stop()
-			token := lease.Token
 			for {
 				select {
 				case <-ctx.Done():
@@ -67,38 +86,42 @@ func (m *Manager) runMaintenanceLeader(ctx context.Context) (retErr error) {
 				case <-ticker.C:
 					renewCtx, cancel := context.WithTimeout(ctx, maintenanceLeaseTTL/3)
 					renewed, renewedOK, renewErr := ls.RenewLease(renewCtx, objstore.LeaseRequest{
-						Name:   maintenanceLeaseName,
+						Name:   leaseName,
 						Holder: m.nodeID,
-						Token:  token,
+						Token:  activeToken.Load(),
 						TTL:    maintenanceLeaseTTL,
 						Now:    m.now(),
 					})
 					cancel()
 					if renewErr != nil || !renewedOK {
+						leaseLost.Store(true)
 						if ctx.Err() == nil {
 							stop()
 							if renewErr == nil {
-								renewErr = ErrConflict
+								renewErr = objstore.ErrNotFenced
 							}
-							m.logger.Warn("fastcert: maintenance lease lost", "err", FailureDetail(renewErr))
+							m.logger.Warn("fastcert: maintenance lease lost", "lease", leaseName, "err", FailureDetail(translateStoreErr(renewErr)))
 						}
 						return
 					}
-					token = renewed.Token
+					activeToken.Store(renewed.Token)
 				}
 			}
 		}()
 		defer func() {
 			stop()
 			<-done
+			if leaseLost.Load() {
+				return
+			}
 			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			if err := ls.ReleaseLease(relCtx, objstore.LeaseRequest{
-				Name:   maintenanceLeaseName,
+				Name:   leaseName,
 				Holder: m.nodeID,
-				Token:  lease.Token,
-			}); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("fastcert: release maintenance lease: %w", err))
+				Token:  activeToken.Load(),
+			}); err != nil && !errors.Is(err, objstore.ErrNotFound) {
+				retErr = errors.Join(retErr, fmt.Errorf("fastcert: release maintenance lease: %w", translateStoreErr(err)))
 			}
 		}()
 	}

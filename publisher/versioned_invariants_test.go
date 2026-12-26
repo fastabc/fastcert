@@ -28,7 +28,7 @@ func TestVersionedPublishIdempotentAndCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, b, c := bundle(t, 1), bundle(t, 2), bundle(t, 3)
-	one, err := p.Publish(ctx, root, "svc", a, "")
+	one, err := p.Publish(ctx, root, "svc", a)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,16 +60,16 @@ func TestVersionedPublishIdempotentAndCAS(t *testing.T) {
 	if err := p.Prune(ctx, replay); !errors.Is(err, fastcert.ErrValidation) {
 		t.Fatal("idempotent replay authorized pruning", err)
 	}
-	if _, err = p.Publish(ctx, root, "svc", b, ""); err != nil {
+	if _, err = p.Publish(ctx, root, "svc", b); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(filepath.Join(root, "svc", one)); err != nil {
 		t.Fatal("replay pruned true predecessor", err)
 	}
-	if _, err = p.Publish(ctx, root, "svc", a, ""); !errors.Is(err, fastcert.ErrConflict) {
+	if _, err = p.Publish(ctx, root, "svc", a); !errors.Is(err, fastcert.ErrConflict) {
 		t.Fatal("older generation accepted", err)
 	}
-	if _, err = p.Publish(ctx, root, "svc", c, ""); err != nil {
+	if _, err = p.Publish(ctx, root, "svc", c); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Prune(ctx, two); !errors.Is(err, fastcert.ErrConflict) {
@@ -96,7 +96,7 @@ func TestVersionedPublishBoundaryAndPublicOnly(t *testing.T) {
 	}
 	b := bundle(t, 1)
 	b.KeyPEM = nil
-	if _, err = p.Publish(ctx, outside, "", b, ""); err == nil {
+	if _, err = p.Publish(ctx, outside, "", b); err == nil {
 		t.Fatal("outside root accepted")
 	}
 	if _, err = os.Stat(outside); !os.IsNotExist(err) {
@@ -104,22 +104,22 @@ func TestVersionedPublishBoundaryAndPublicOnly(t *testing.T) {
 	}
 	bad := b
 	bad.Info.SHA256Fingerprint = "0123"
-	if _, err = p.Publish(ctx, root, "bad", bad, ""); !errors.Is(err, fastcert.ErrConflict) {
+	if _, err = p.Publish(ctx, root, "bad", bad); !errors.Is(err, fastcert.ErrConflict) {
 		t.Fatal("false fingerprint accepted", err)
 	}
 	bad = b
 	bad.LeafPEM = bundle(t, 2).LeafPEM
-	if _, err = p.Publish(ctx, root, "bad", bad, ""); !errors.Is(err, fastcert.ErrConflict) {
+	if _, err = p.Publish(ctx, root, "bad", bad); !errors.Is(err, fastcert.ErrConflict) {
 		t.Fatal("false leaf accepted", err)
 	}
-	target, err := p.Publish(ctx, root, "public", b, "")
+	target, err := p.Publish(ctx, root, "public", b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(filepath.Join(root, "public", target, "privkey.pem")); !os.IsNotExist(err) {
 		t.Fatal("public export wrote key")
 	}
-	if _, err = p.Publish(ctx, root, "..", b, ""); err == nil {
+	if _, err = p.Publish(ctx, root, "..", b); err == nil {
 		t.Fatal("invalid id accepted")
 	}
 }
@@ -131,8 +131,8 @@ func TestConcurrentVersionedPublicationMonotonic(t *testing.T) {
 	one, two := bundle(t, 1), bundle(t, 2)
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
-	wg.Go(func() { _, err := p.Publish(ctx, root, "", one, ""); errs <- err })
-	wg.Go(func() { _, err := q.Publish(ctx, root, "", two, ""); errs <- err })
+	wg.Go(func() { _, err := p.Publish(ctx, root, "", one); errs <- err })
+	wg.Go(func() { _, err := q.Publish(ctx, root, "", two); errs <- err })
 	wg.Wait()
 	close(errs)
 	for err := range errs {

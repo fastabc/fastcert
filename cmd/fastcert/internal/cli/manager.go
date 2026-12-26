@@ -3,8 +3,6 @@ package cli
 import (
 	"context"
 	"crypto/x509"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -20,18 +18,24 @@ import (
 	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastcert/issuer/xacme"
 	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/fsx"
 	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/encrypted"
 	"github.com/fastabc/fastkit/objstore/file"
 	"github.com/fastabc/fastkit/objstore/memory"
 )
 
+type closeableKeyRing interface {
+	cryptox.KeyRing
+	Close() error
+}
+
 type managerBundle struct {
 	mgr      *fastcert.Manager
 	exporter *certExporter
-	rawStore *file.Store
+	rawStore io.Closer
 	encStore *encrypted.Store
-	keyRing  *cryptox.StaticKeyRing
+	keyRing  closeableKeyRing
 	stateDir string
 }
 
@@ -53,16 +57,6 @@ func (b *managerBundle) Close() {
 	}
 }
 
-func hasFileStoreState(dir string) bool {
-	if st, err := os.Lstat(filepath.Join(dir, "snapshot.json")); err == nil && st.Mode().IsRegular() {
-		return true
-	}
-	if st, err := os.Lstat(filepath.Join(dir, "wal")); err == nil && st.IsDir() {
-		return true
-	}
-	return false
-}
-
 // openManager initializes the manager without writing unrelated settings. Mutation
 // callers open durable objstore/file storage; diagnostic callers use a read-only view.
 func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALPN, readOnly bool) (*managerBundle, error) {
@@ -73,7 +67,7 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 	if err != nil {
 		return nil, err
 	}
-	var rawStore *file.Store
+	var rawStore io.Closer
 	var encStore *encrypted.Store
 	var mgr *fastcert.Manager
 	opened := false
@@ -94,37 +88,45 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 		}
 	}()
 
+	absDir, absErr := filepath.Abs(stateDir)
+	if absErr != nil {
+		return nil, fmt.Errorf("open state store %q: %w", stateDir, absErr)
+	}
+
 	var store objstore.Store
+	var rawBase objstore.Store
 	if readOnly {
-		_, statErr := os.Stat(stateDir)
-		if errors.Is(statErr, os.ErrNotExist) || (statErr == nil && !hasFileStoreState(stateDir)) {
-			store = fastcert.NewReadOnlyStore(memory.New())
-		} else if statErr != nil {
-			err = statErr
+		has, hasErr := file.HasStateWithOptions(absDir, file.ReadOnlyOptions{Owner: fsx.OwnerCurrentUser})
+		if hasErr != nil {
+			return nil, fmt.Errorf("open state store %q: %w", stateDir, hasErr)
+		}
+		if !has {
+			store = objstore.NewReadOnly(memory.New())
 		} else {
-			absDir, absErr := filepath.Abs(stateDir)
-			if absErr != nil {
-				err = absErr
-			} else {
-				rawStore, err = file.Open(absDir, file.Options{})
+			ro, roErr := file.OpenReadOnly(absDir, file.ReadOnlyOptions{Owner: fsx.OwnerCurrentUser})
+			if roErr != nil {
+				return nil, fmt.Errorf("open state store %q: %w", stateDir, roErr)
 			}
+			rawStore = ro
+			rawBase = ro
 		}
 	} else {
-		absDir, absErr := filepath.Abs(stateDir)
-		if absErr != nil {
-			err = absErr
-		} else {
-			rawStore, err = file.Open(absDir, file.Options{})
+		rw, rwErr := file.Open(absDir, file.Options{})
+		if rwErr != nil {
+			return nil, fmt.Errorf("open state store %q: %w", stateDir, rwErr)
 		}
+		rawStore = rw
+		rawBase = rw
 	}
-	if err != nil {
-		return nil, fmt.Errorf("open state store %q: %w", stateDir, err)
-	}
-	if rawStore != nil {
-		var base objstore.Store = rawStore
+	if rawBase != nil {
+		base := rawBase
 		if keyRing != nil {
-			encStore, err = encrypted.Wrap(rawStore, encrypted.Policy{
-				Scope:      "fastcert/cli",
+			scope := strings.TrimSpace(cfg.StateKeyScope)
+			if scope == "" {
+				scope = "fastcert/cli"
+			}
+			encStore, err = encrypted.Wrap(rawBase, encrypted.Policy{
+				Scope:      scope,
 				ProtectAll: true,
 				Keys:       keyRing,
 			})
@@ -134,7 +136,7 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 			base = encStore
 		}
 		if readOnly {
-			store = fastcert.NewReadOnlyStore(base)
+			store = objstore.NewReadOnly(base)
 		} else {
 			store = base
 		}
@@ -227,6 +229,10 @@ func openIssueManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableT
 		mb.Close()
 		return nil, err
 	}
+	if err = mb.mgr.Recover(ctx); err != nil {
+		mb.Close()
+		return nil, fmt.Errorf("recover state store: %w", err)
+	}
 	return mb, nil
 }
 
@@ -291,52 +297,61 @@ func loadCertPool(pemPath string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-func loadOptionalKeyRing(cfg CLIConfig, getenv func(string) (string, bool)) (*cryptox.StaticKeyRing, error) {
-	var raw string
-	if path := strings.TrimSpace(cfg.SealerKeyFile); path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("read --sealer-key-file %q: %w", path, err)
+func loadOptionalKeyRing(cfg CLIConfig, getenv func(string) (string, bool)) (closeableKeyRing, error) {
+	ringDir := strings.TrimSpace(cfg.StateKeyRingDir)
+	keyFile := strings.TrimSpace(cfg.StateKeyFile)
+	keyEnv := strings.TrimSpace(cfg.StateKeyEnv)
+	configured := 0
+	for _, v := range []string{ringDir, keyFile, keyEnv} {
+		if v != "" {
+			configured++
 		}
-		raw = strings.TrimSpace(string(data))
-		clear(data)
-	} else if envName := strings.TrimSpace(cfg.SealerKeyEnv); envName != "" {
+	}
+	if configured == 0 {
+		return nil, nil
+	}
+	if configured > 1 {
+		return nil, errors.New("configure at most one of --state-keyring-dir, --state-key-file, or --state-key-env")
+	}
+	if ringDir != "" {
+		abs, err := filepath.Abs(ringDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve --state-keyring-dir %q: %w", ringDir, err)
+		}
+		kr, err := cryptox.OpenFileKeyRing(abs)
+		if err != nil {
+			return nil, fmt.Errorf("open --state-keyring-dir %q: %w", ringDir, err)
+		}
+		return kr, nil
+	}
+	var (
+		key32 [32]byte
+		err   error
+	)
+	if keyFile != "" {
+		abs, absErr := filepath.Abs(keyFile)
+		if absErr != nil {
+			return nil, fmt.Errorf("resolve --state-key-file %q: %w", keyFile, absErr)
+		}
+		key32, err = cryptox.ReadKey32File(abs)
+		if err != nil {
+			return nil, fmt.Errorf("read --state-key-file %q: %w", keyFile, err)
+		}
+	} else {
 		if getenv == nil {
 			getenv = os.LookupEnv
 		}
-		v, ok := getenv(envName)
+		v, ok := getenv(keyEnv)
 		if !ok || strings.TrimSpace(v) == "" {
-			return nil, fmt.Errorf("sealer key env %q is unset or empty", envName)
+			return nil, fmt.Errorf("state key env %q is unset or empty", keyEnv)
 		}
-		raw = strings.TrimSpace(v)
+		key32, err = cryptox.ParseKey32String(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid state store key in env %q: %w", keyEnv, err)
+		}
 	}
-	if raw == "" {
-		return nil, nil
-	}
-	key, err := decode32ByteKey(raw)
-	if err != nil {
-		return nil, fmt.Errorf("invalid state store sealer key: %w", err)
-	}
-	defer clear(key)
-	var key32 [32]byte
-	copy(key32[:], key)
 	defer clear(key32[:])
 	return cryptox.NewStaticKeyRing("v1", map[string][32]byte{"v1": key32})
-}
-
-func decode32ByteKey(raw string) ([]byte, error) {
-	if b, err := hex.DecodeString(raw); err == nil && len(b) == 32 {
-		return b, nil
-	}
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-		if b, err := enc.DecodeString(raw); err == nil && len(b) == 32 {
-			return b, nil
-		}
-	}
-	if len(raw) == 32 {
-		return []byte(raw), nil
-	}
-	return nil, errors.New("expected 32-byte key encoded as hex (64 chars) or base64")
 }
 
 // attachProgress streams live Manager.Broker events for certID to w until stop() is called.

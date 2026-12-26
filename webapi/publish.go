@@ -67,7 +67,7 @@ func normalizePublishTargets(in []PublishTarget) map[string]PublishTarget {
 }
 
 func (a *api) listPublishTargets(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.publish_targets", false) {
+	if !a.authorize(w, r, ActionCertificatesPublishTargets, false) {
 		return
 	}
 	id := r.PathValue("id")
@@ -93,7 +93,7 @@ type publishInput struct {
 }
 
 func (a *api) publish(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.publish", false) {
+	if !a.authorize(w, r, ActionCertificatesPublish, false) {
 		return
 	}
 	var body publishInput
@@ -115,17 +115,20 @@ func (a *api) publish(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fastcert.ErrForbidden)
 		return
 	}
-	if target.IncludeKey && !a.authorize(w, r, "certificates.publish_key", true) {
+	if target.IncludeKey && !a.authorize(w, r, ActionCertificatesPublishKey, true) {
 		return
 	}
 	actor := a.actor(r)
 	audit := func(outcome string) error {
-		if a.cfg.AuditHook == nil {
-			return nil
-		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		defer cancel()
-		return a.cfg.AuditHook(ctx, fastcert.AuditEvent{Action: "certificates.publish", CertID: id, Actor: actor, Outcome: outcome, OccurredAt: time.Now().UTC(), Metadata: map[string]string{"target_id": target.ID}})
+		return a.cfg.Manager.EmitAudit(ctx, fastcert.AuditEvent{
+			Action:   ActionCertificatesPublish,
+			CertID:   id,
+			Actor:    actor,
+			Outcome:  outcome,
+			Metadata: map[string]string{"target_id": target.ID},
+		})
 	}
 	if err := audit("requested"); err != nil {
 		writeError(w, fastcert.ErrForbidden)

@@ -3,8 +3,6 @@
 package oraclecloud
 
 import (
-	"strings"
-
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/libdns/oraclecloud"
@@ -37,32 +35,23 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 // New constructs an Oracle Cloud DNS fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
 	return clibdns.NewProvider(&oraclecloud.Provider{
-		Auth:                 cred(creds, "auth"),
-		ConfigFile:           cred(creds, "config_file"),
-		ConfigProfile:        cred(creds, "config_profile"),
-		PrivateKey:           cred(creds, "private_key"),
-		PrivateKeyPath:       cred(creds, "private_key_path"),
-		PrivateKeyPassphrase: cred(creds, "private_key_passphrase"),
-		TenancyOCID:          cred(creds, "tenancy_ocid"),
-		UserOCID:             cred(creds, "user_ocid"),
-		Fingerprint:          cred(creds, "fingerprint"),
-		Region:               cred(creds, "region"),
-		Scope:                cred(creds, "scope"),
-		ViewID:               cred(creds, "view_id"),
-		CompartmentID:        cred(creds, "compartment_id"),
+		Auth:                 clibdns.Credential(creds, "auth"),
+		ConfigFile:           clibdns.Credential(creds, "config_file"),
+		ConfigProfile:        clibdns.Credential(creds, "config_profile"),
+		PrivateKey:           clibdns.Credential(creds, "private_key"),
+		PrivateKeyPath:       clibdns.Credential(creds, "private_key_path"),
+		PrivateKeyPassphrase: clibdns.Credential(creds, "private_key_passphrase"),
+		TenancyOCID:          clibdns.Credential(creds, "tenancy_ocid"),
+		UserOCID:             clibdns.Credential(creds, "user_ocid"),
+		Fingerprint:          clibdns.Credential(creds, "fingerprint"),
+		Region:               clibdns.Credential(creds, "region"),
+		Scope:                clibdns.Credential(creds, "scope"),
+		ViewID:               clibdns.Credential(creds, "view_id"),
+		CompartmentID:        clibdns.Credential(creds, "compartment_id"),
 	})
 }
 
 // Register adds Oracle Cloud DNS to the dns/libdns registry.
 func Register() error {
 	return clibdns.Register(Descriptor(), New)
-}
-
-func cred(creds map[string]string, keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(creds[k]); v != "" {
-			return v
-		}
-	}
-	return ""
 }

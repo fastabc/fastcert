@@ -1,6 +1,7 @@
 package libdns
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/fastabc/fastcert"
@@ -59,11 +60,22 @@ func RegisterAll(mgr *fastcert.Manager) error {
 	return nil
 }
 
-func credential(creds map[string]string, keys ...string) string {
+// Credential returns the first non-empty trimmed value for keys in creds.
+func Credential(creds map[string]string, keys ...string) string {
 	for _, k := range keys {
 		if v := strings.TrimSpace(creds[k]); v != "" {
 			return v
 		}
 	}
 	return ""
+}
+
+// ParseBool parses a trimmed boolean credential field, defaulting to false.
+func ParseBool(v string) bool {
+	b, _ := strconv.ParseBool(strings.TrimSpace(v))
+	return b
+}
+
+func credential(creds map[string]string, keys ...string) string {
+	return Credential(creds, keys...)
 }

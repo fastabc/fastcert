@@ -34,7 +34,7 @@
 根模块（`github.com/fastabc/fastcert`）不内置任何 DNS 厂商 SDK（`+0 KB`），仅提供抽象接口与辅助函数：
 
 - `fastcert.DNSProvider`（`Present`、`CleanUp`）
-- 可选扩展接口：`DNSCleanupProvider、DNSStatefulProvider`、`DNSPropagationProvider`、`DNSConnectivityTester`、`DNSPropagator`
+- 可选扩展接口：`DNSCleanupProvider`、`DNSStatefulProvider`、`DNSPropagationProvider`、`DNSPropagator`
 - 注册与工具：`Manager.RegisterDNSProvider`、`Manager.RegisterDNSDescriptor`、`BuildDNSTarget`、`DNS01Value`
 
 适合已有自研 HTTP DNS 客户端、追求极致二进制体积与零外部依赖的场景。
@@ -222,7 +222,7 @@ func registerDNSMadeEasy(mgr *fastcert.Manager) error {
 		if err != nil {
 			return nil, err
 		}
-		return dnslego.WrapChallengeProvider("dnsmadeeasy", p), nil
+		return dnslego.WrapChallengeProvider(p)
 	}
 	return mgr.RegisterDNSDefinition(desc, factory)
 }

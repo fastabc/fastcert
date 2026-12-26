@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
-	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -13,6 +13,7 @@ import (
 	"github.com/fastabc/fastconf/confmap"
 	"github.com/fastabc/fastconf/contracts"
 	"github.com/fastabc/fastconf/providers/env"
+	"github.com/fastabc/fastkit/fsx"
 )
 
 // extraDNSEnvAliases maps widely used lego/cloud environment variable names to
@@ -234,7 +235,7 @@ func resolveCanonicalProvider(descs []fastcert.DNSProviderDescriptor, name strin
 
 // wrapDNSFactory overlays fastconf-loaded env/file credentials and explicit CLI
 // --dns.cred pairs around the underlying libdns factory without writing secrets
-// to FileStore.
+// to local state store.
 func wrapDNSFactory(
 	desc fastcert.DNSProviderDescriptor,
 	base fastcert.DNSProviderFactory,
@@ -259,15 +260,26 @@ func normalizeProviderCreds(provider string, creds map[string]string) error {
 		return nil
 	}
 	// If GOOGLE_APPLICATION_CREDENTIALS or service_account_json points to a file
-	// (loaded from .env without os.Setenv), transparently read the JSON file.
+	// (loaded from .env without os.Setenv), transparently read the JSON file
+	// with strict protected-file boundaries (owner-only, non-symlink, <= 1 MiB).
 	v := strings.TrimSpace(creds["service_account_json"])
 	if v == "" || strings.HasPrefix(v, "{") {
 		return nil
 	}
-	data, err := os.ReadFile(v)
+	abs, err := filepath.Abs(v)
 	if err != nil {
 		return errors.New("cannot read Google Cloud DNS service-account file; check credentials and file permissions")
 	}
+	data, err := fsx.ReadProtectedFile(abs, fsx.ReadPolicy{
+		MaxBytes:        1 << 20,
+		Permissions:     fsx.OwnerOnly,
+		Owner:           fsx.OwnerCurrentUser,
+		RequireNonEmpty: true,
+	})
+	if err != nil {
+		return errors.New("cannot read Google Cloud DNS service-account file; check credentials and file permissions")
+	}
+	defer clear(data)
 	creds["service_account_json"] = string(data)
 	return nil
 }

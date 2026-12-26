@@ -114,13 +114,13 @@ work="$(mktemp -d)"
 
 - 崩溃安全的签发账本：通过事务围栏保证恢复材料单一归属，CA 下单/提交 CSR 结果不明确时阻止盲目重复；部署失败复用已验证的候选证书，配置部署钩子时必须收到匹配的部署回执才能采纳。
 - 多 DNS SAN、RFC 8738 公网 IP 证书、ACME Profile 与 EAB；标准库实现 HTTP-01 和 TLS-ALPN-01 验证处理，可选 DNS-01 适配器。
-- 无锁 SNI 快照、严格证书 Slot 与 PEM 热加载；On-Demand TLS 默认拒绝准入，支持 SSRF 安全 Ask 请求、并发去重和限流。
-- 无 shell 的原子版本化/扁平发布器；统一接入 [`fastkit/objstore`](https://github.com/fastabc/fastkit) 存储（`memory`、单机 Snapshot+WAL `file`、分布式 `etcd`、透明 AES-256-GCM `encrypted` 加密、零解密 `ListMeta` 与 `objstore.LeaseStore`），并内置证书历史版本归档（每证书默认保留最近 20 代，支持单调代次回滚）。
-- 可嵌入管理 API、持久化运行结果、SSE 进度、脱敏诊断与宿主授权/审计钩子。
+- 无锁 SNI 快照、严格证书 Slot（支持 `SlotOptions.TrustRoots`、`VerifyPolicy.AllowAnyServerName`）、mTLS 安全的 `tlsstore.InstallACMEHandshake` 与 PEM 热加载；On-Demand TLS 默认拒绝准入，支持 SSRF 安全 Ask 请求、并发去重、限流与 `Manager.IssueOnDemand`。
+- 无 shell 的原子版本化/扁平发布器（`root` 运行时保持非 root 服务目录的属主/属组）；统一接入 [`fastkit/objstore`](https://github.com/fastabc/fastkit) 存储（`memory`、单机 Snapshot+WAL `file`、分布式 `etcd`、透明 AES-256-GCM `encrypted` 加密、零解密 `ListMeta`、`file.OpenReadOnly` / `objstore.NewReadOnly` 只读诊断、`WithWatchSync` 基于 `objstore.Follow` 的亚秒级推送同步与 `objstore.LeaseStore`），并内置证书历史版本归档（每证书默认保留最近 20 代，支持单调代次回滚）。
+- 可嵌入管理 API（`webapi.AllActions()`）、历史版本查询与单调回滚接口、持久化运行结果、SSE 进度、脱敏诊断，以及统一的宿主授权/二次认证/审计钩子（`WithAuditHook` / `Manager.EmitAudit`）。
 
 ## 模块布局
 
-根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.0 外不引入第三方依赖。
+根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.1 外不引入第三方依赖。
 
 | 核心包 | 职责 |
 | --- | --- |

@@ -307,7 +307,7 @@ func TestPebbleHTTP01AndPersistenceRenewal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := vp.Publish(ctx, pubBase, "http-cert", b1, ""); err != nil {
+	if _, err := vp.Publish(ctx, pubBase, "http-cert", b1); err != nil {
 		t.Fatalf("VersionedPublisher v1: %v", err)
 	}
 	flatBase := t.TempDir()
@@ -372,7 +372,7 @@ func TestPebbleHTTP01AndPersistenceRenewal(t *testing.T) {
 		t.Fatalf("renewal failed: op=%+v err=%v", op2, err)
 	}
 	b2, _ := mgr2.GetBundle(ctx, "http-cert", true)
-	if _, err := vp.Publish(ctx, pubBase, "http-cert", b2, ""); err != nil {
+	if _, err := vp.Publish(ctx, pubBase, "http-cert", b2); err != nil {
 		t.Fatalf("VersionedPublisher v2: %v", err)
 	}
 	rev2, err := fp.ExportCertificate(ctx, "edge.example.test", b2.FullchainPEM, b2.KeyPEM)

@@ -30,7 +30,7 @@ func TestDNSRegistryAliasesSnapshotsAndCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := m.resolveDNSProviderDetails(t.Context(), "alias", "")
-	if err != nil || r.provider != a || r.name != "canonical" || r.stateful || r.credentialRevision != 0 || r.credentialVersion != "" {
+	if err != nil || r.provider != a || r.name != "canonical" || r.stateful || r.credentialVersion != "" {
 		t.Fatal("descriptor-first alias not resolved", err)
 	}
 	if err := m.RegisterDNSProvider("canonical", func(map[string]string) (DNSProvider, error) { return b, nil }); err != nil {
@@ -135,14 +135,10 @@ func TestDNSCredentialVersionIdentity(t *testing.T) {
 		t.Fatal("server did not assign a version", err)
 	}
 	closeFirst()
-	m, store, closeSecond := open()
+	m, _, closeSecond := open()
 	defer closeSecond()
-	row, err := store.Get(ctx, objstore.Key{Scope: objstore.DefaultScope, Kind: CollDNSCreds, Name: rec.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
 	r, err := m.resolveDNSProviderDetails(ctx, "alias", rec.ID)
-	if err != nil || r.name != "fixture" || r.provider != provider || !r.stateful || r.credentialRevision != uint64(row.Revision) || r.credentialVersion != saved.Version {
+	if err != nil || r.name != "fixture" || r.provider != provider || !r.stateful || r.credentialVersion != saved.Version {
 		t.Fatal("resolution did not preserve persisted identity", err)
 	}
 	listed, err := m.ListDNSCredentials(ctx)
@@ -459,5 +455,88 @@ func TestDNSCredentialLayerPrecedence(t *testing.T) {
 	custom, err := NormalizeDNSCredentialLayers(nil, low, map[string]string{"token": "synthetic-new"})
 	if err != nil || len(custom) != 1 || custom["token"] != "synthetic-new" {
 		t.Fatal("custom provider layering", err)
+	}
+}
+
+func TestDNSCleanupSurvivesEncryptedStoreRekey(t *testing.T) {
+	ctx := t.Context()
+	var k1, k2 [32]byte
+	for i := range k1 {
+		k1[i] = byte(i + 1)
+		k2[i] = byte(i + 65)
+	}
+	kr1, err := cryptox.NewStaticKeyRing("v1", map[string][32]byte{"v1": k1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kr1.Close()
+	kr2, err := cryptox.NewStaticKeyRing("v2", map[string][32]byte{"v1": k1, "v2": k2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kr2.Close()
+
+	base := memory.New()
+	enc1, err := encrypted.Wrap(base, encrypted.Policy{Scope: "fastcert/rekey-test", ProtectAll: true, Keys: kr1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc1.Close()
+
+	m1, err := New(WithStore(enc1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &exactCleanupFixture{}
+	if err := m1.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m1.SaveDNSCredential(ctx, DNSCredentialRecord{ID: "cred", Provider: "fixture", Fields: map[string]string{"token": "synthetic"}}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := m1.resolveDNSProviderDetails(ctx, "fixture", "cred")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _, err := prepareDNSRecord(r, "cred", BuildDNSTarget("app.example.test", "token.digest", "example.test", "", 60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := Operation{OperationID: "cleanup-rekey", CertID: "cert", State: StateIssueFailed, DNSRecords: []PendingDNSRecord{rec}}
+	if err := putJSON(ctx, m1.ledger(), CollOperations, op.OperationID, op); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate key rotation rewriting CollDNSCreds with a higher physical Object.Revision.
+	enc2, err := encrypted.Wrap(base, encrypted.Policy{Scope: "fastcert/rekey-test", ProtectAll: true, Keys: kr2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc2.Close()
+	credKey := objstore.Key{Scope: objstore.DefaultScope, Kind: CollDNSCreds, Name: "cred"}
+	beforeCred, err := enc2.Get(ctx, credKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterCred, err := enc2.Put(ctx, beforeCred)
+	if err != nil || afterCred.Revision <= beforeCred.Revision {
+		t.Fatalf("expected physical revision bump after rekey rewrite: before=%d after=%d err=%v", beforeCred.Revision, afterCred.Revision, err)
+	}
+
+	m2, err := New(WithStore(enc2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m2.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := m2.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := getJSON(ctx, m2.ledger(), CollOperations, op.OperationID, &op); err != nil {
+		t.Fatal(err)
+	}
+	if p.calls != 1 || op.DNSRecords[0].CleanupStatus != "cleaned" {
+		t.Fatalf("expected automatic cleanup after rekey, got calls=%d status=%s mode=%s", p.calls, op.DNSRecords[0].CleanupStatus, op.DNSRecords[0].CleanupMode)
 	}
 }

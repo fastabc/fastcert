@@ -188,11 +188,16 @@ func cmdRun(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 		files = mb.exporter.PredictFiles(saved)
 	}
 
-	res := runResult{
+	res := buildRunResult(saved, op.OperationID, true, files)
+	return printRunResult(rt, cfg, res)
+}
+
+func buildRunResult(saved fastcert.CertificateRecord, opID string, renewed bool, files PublishedFiles) runResult {
+	return runResult{
 		CertID:      saved.ID,
 		Status:      saved.Status,
-		Renewed:     true,
-		OperationID: op.OperationID,
+		Renewed:     renewed,
+		OperationID: opID,
 		Generation:  saved.CurrentGeneration,
 		CA:          saved.CA,
 		Challenge:   saved.ChallengeType,
@@ -203,7 +208,6 @@ func cmdRun(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 		Files:       files,
 		Record:      saved,
 	}
-	return printRunResult(rt, cfg, res)
 }
 
 func cmdRenew(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) error {
@@ -288,23 +292,10 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) 
 		}
 		due, reason := decision.Due, decision.Reason
 		if !due {
-			files := mb.exporter.PredictFiles(rec)
-			results = append(results, runResult{
-				CertID:      rec.ID,
-				Status:      rec.Status,
-				Renewed:     false,
-				Skipped:     true,
-				SkipReason:  reason,
-				Generation:  rec.CurrentGeneration,
-				CA:          rec.CA,
-				Challenge:   rec.ChallengeType,
-				Domains:     rec.Domains,
-				IPs:         rec.IPs,
-				NotAfter:    rec.CurrentInfo.NotAfter,
-				Fingerprint: rec.CurrentInfo.SHA256Fingerprint,
-				Files:       files,
-				Record:      rec,
-			})
+			r := buildRunResult(rec, "", false, mb.exporter.PredictFiles(rec))
+			r.Skipped = true
+			r.SkipReason = reason
+			results = append(results, r)
 			continue
 		}
 		if !cfg.Quiet {
@@ -347,21 +338,7 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) 
 		if !ok {
 			files = mb.exporter.PredictFiles(saved)
 		}
-		results = append(results, runResult{
-			CertID:      saved.ID,
-			Status:      saved.Status,
-			Renewed:     true,
-			OperationID: op.OperationID,
-			Generation:  saved.CurrentGeneration,
-			CA:          saved.CA,
-			Challenge:   saved.ChallengeType,
-			Domains:     saved.Domains,
-			IPs:         saved.IPs,
-			NotAfter:    saved.CurrentInfo.NotAfter,
-			Fingerprint: saved.CurrentInfo.SHA256Fingerprint,
-			Files:       files,
-			Record:      saved,
-		})
+		results = append(results, buildRunResult(saved, op.OperationID, true, files))
 	}
 
 	if cfg.JSON {

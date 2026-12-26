@@ -124,6 +124,10 @@ func ParseReverseARPA(sni string) (netip.Addr, bool) {
 // GenerateTLSALPNCertificate constructs a pure-stdlib RFC 8737/8738 self-signed
 // validation certificate for a DNS identifier or IP literal.
 func GenerateTLSALPNCertificate(identifier, keyAuth string) (certPEM, keyPEM []byte, err error) {
+	return generateTLSALPNCertificateAt(identifier, keyAuth, time.Now().UTC())
+}
+
+func generateTLSALPNCertificateAt(identifier, keyAuth string, now time.Time) (certPEM, keyPEM []byte, err error) {
 	norm := normalizeALPNIdentifier(identifier)
 	if norm == "" || keyAuth == "" {
 		return nil, nil, fmt.Errorf("%w: identifier and keyAuth are required", ErrValidation)
@@ -142,7 +146,7 @@ func GenerateTLSALPNCertificate(identifier, keyAuth string) (certPEM, keyPEM []b
 	if err != nil {
 		return nil, nil, err
 	}
-	now := time.Now().UTC()
+	now = now.UTC()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: "ACME TLS-ALPN-01 Challenge"},
@@ -232,9 +236,6 @@ func ValidateTLSALPNCertificate(certPEM, keyPEM []byte, identifier, keyAuth stri
 func (m *Manager) setTLSALPNChallenge(ctx context.Context, entry tlsChallengeEntry) error {
 	id := tlsChallengeID(entry.Host)
 	return m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "tlsalpn:"+id); err != nil {
-			return err
-		}
 		var old tlsChallengeEntry
 		err := getJSON(ctx, tx, CollTLSALPN01, id, &old)
 		if err == nil && m.now().Before(old.Expires) &&
@@ -250,9 +251,6 @@ func (m *Manager) setTLSALPNChallenge(ctx context.Context, entry tlsChallengeEnt
 
 func (m *Manager) clearTLSALPNChallenge(ctx context.Context, id string, expected *tlsChallengeEntry) error {
 	return m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "tlsalpn:"+id); err != nil {
-			return err
-		}
 		var old tlsChallengeEntry
 		err := getJSON(ctx, tx, CollTLSALPN01, id, &old)
 		if errors.Is(err, ErrNotFound) {
@@ -273,16 +271,22 @@ func (m *Manager) clearTLSALPNChallenge(ctx context.Context, id string, expected
 }
 
 func (m *Manager) pruneTLSALPNChallenges(ctx context.Context) error {
-	rows, err := m.ledger().List(ctx, CollTLSALPN01)
+	rows, err := m.ledgerFor(ctx).List(ctx, CollTLSALPN01)
 	if err != nil {
 		return err
 	}
 	now := m.now()
 	for _, row := range rows {
-		if now.Sub(row.UpdatedAt) >= 5*time.Minute {
-			if err := m.clearTLSALPNChallenge(ctx, row.Key.Name, nil); err != nil {
-				return err
+		var ch tlsChallengeEntry
+		if err := unmarshalJSON(row.Data, &ch); err != nil {
+			if now.Sub(row.UpdatedAt) < 5*time.Minute {
+				continue
 			}
+		} else if now.Before(ch.Expires) {
+			continue
+		}
+		if err := m.clearTLSALPNChallenge(ctx, row.Key.Name, nil); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -209,3 +209,38 @@ func TestSettingsRejectMalformedStoredRecordWithoutRepair(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsRecursiveNameserversValidation(t *testing.T) {
+	ctx := t.Context()
+	m, err := fastcert.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := webapi.NewHandler(webapi.Config{Manager: m})
+	get := request(h, http.MethodGet, "/settings", "", "")
+	tag := get.Header().Get("ETag")
+
+	for _, bad := range []string{
+		`{"recursive_nameservers":["169.254.169.254:80"]}`,
+		`{"recursive_nameservers":["127.0.0.1:6379"]}`,
+		`{"recursive_nameservers":["127.0.0.1:53"]}`,
+		`{"recursive_nameservers":["1.1.1.1:8080"]}`,
+		`{"recursive_nameservers":["not-an-ip"]}`,
+		`{"recursive_nameservers":["1.1.1.1","1.0.0.1","8.8.8.8","8.8.4.4","9.9.9.9","9.9.9.10","208.67.222.222","208.67.220.220","4.2.2.1"]}`,
+	} {
+		if resp := request(h, http.MethodPut, "/settings", bad, tag); resp.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d (%s)", bad, resp.Code, resp.Body.String())
+		}
+	}
+	if resp := request(h, http.MethodPut, "/settings", `{"recursive_nameservers":["1.1.1.1","[2606:4700:4700::1111]:53"]}`, tag); resp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid public resolvers, got %d (%s)", resp.Code, resp.Body.String())
+	}
+	// Loopback custom port is allowed when Manager permits loopback (e.g. Pebble E2E).
+	localMgr, err := fastcert.New(fastcert.WithAllowLoopbackCA(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := localMgr.UpdateSettings(ctx, fastcert.Settings{RecursiveNameservers: []string{"127.0.0.1:15353"}}); err != nil {
+		t.Fatalf("expected loopback resolver accepted with allowLoopback, got %v", err)
+	}
+}

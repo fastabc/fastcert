@@ -3,8 +3,6 @@
 package linode
 
 import (
-	"strings"
-
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/libdns/linode"
@@ -27,22 +25,13 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 // New constructs a Linode fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
 	return clibdns.NewProvider(&linode.Provider{
-		APIToken:   cred(creds, "api_token", "token"),
-		APIURL:     cred(creds, "api_url"),
-		APIVersion: cred(creds, "api_version"),
+		APIToken:   clibdns.Credential(creds, "api_token", "token"),
+		APIURL:     clibdns.Credential(creds, "api_url"),
+		APIVersion: clibdns.Credential(creds, "api_version"),
 	})
 }
 
 // Register adds Linode DNS to the dns/libdns registry.
 func Register() error {
 	return clibdns.Register(Descriptor(), New)
-}
-
-func cred(creds map[string]string, keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(creds[k]); v != "" {
-			return v
-		}
-	}
-	return ""
 }

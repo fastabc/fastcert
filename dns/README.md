@@ -34,7 +34,7 @@ The binary-size and import-count tables below are historical isolated-provider m
 The root module (`github.com/fastabc/fastcert`) ships **no** built-in DNS vendor SDKs (`+0 KB`). It defines the provider interfaces and helpers:
 
 - `fastcert.DNSProvider` (`Present`, `CleanUp`)
-- Optional extensions: `DNSCleanupProvider`, `DNSStatefulProvider`, `DNSPropagationProvider`, `DNSConnectivityTester`, `DNSPropagator`
+- Optional extensions: `DNSCleanupProvider`, `DNSStatefulProvider`, `DNSPropagationProvider`, `DNSPropagator`
 - Registry & helpers: `Manager.RegisterDNSDefinition` (atomic factory + descriptor), `Manager.RegisterDNSProvider`, `Manager.RegisterDNSDescriptor`, `BuildDNSTarget`, `DNS01Value`
 
 Use this directly when you already maintain a custom DNS HTTP client and want zero external DNS dependencies.
@@ -222,7 +222,7 @@ func registerDNSMadeEasy(mgr *fastcert.Manager) error {
 		if err != nil {
 			return nil, err
 		}
-		return dnslego.WrapChallengeProvider("dnsmadeeasy", p), nil
+		return dnslego.WrapChallengeProvider(p)
 	}
 	return mgr.RegisterDNSDefinition(desc, factory)
 }

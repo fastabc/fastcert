@@ -33,18 +33,18 @@ All `objstore.Store` backends share 10 logical kinds under `WithStoreScope` (def
 FastCert delegates persistence, WAL durability, encryption, and distributed leasing directly to [`github.com/fastabc/fastkit/objstore`](https://github.com/fastabc/fastkit) and [`store_tx.go`](../../store_tx.go):
 
 - **`objstore/memory`** (`memory.New()`): default in-memory store for tests and ephemeral workloads.
-- **`objstore/file`** (`file.Open(absDir, file.Options{})`): durable single-node storage combining an atomic checkpoint (`snapshot.json`) with an append-only CRC32C binary WAL (`wal/`), enforcing a private `0700` non-symlink directory and an exclusive directory lock. Unconfirmed post-write durability errors (`objstore.ErrCommitUncertain`) are translated to `fastcert.ErrCommitPending`; callers must reconcile through the store before retrying.
-- **`objstore/etcd`**: optional distributed HA store and `objstore.LeaseStore` for multi-replica deployments. `Manager` automatically discovers `objstore.LeaseStore` via `objstore.LeaseStoreOf(store)` (or accepts `WithLeaseStore`).
+- **`objstore/file`** (`file.Open(absDir, file.Options{})`): durable single-node storage combining an atomic checkpoint (`snapshot.fks`) with an append-only CRC32C binary WAL (`wal/`), enforcing a private `0700` non-symlink directory and an exclusive directory lock. Unconfirmed post-write durability errors (`objstore.ErrCommitUncertain`) are translated to `fastcert.ErrCommitPending`; callers must reconcile through the store before retrying.
+- **`objstore/etcd`**: optional distributed HA store and `objstore.LeaseStore` for multi-replica deployments. `Manager` automatically discovers `objstore.LeaseStore` via `objstore.LeaseStoreOf(store)` (or accepts `WithLeaseStore`), and `WithWatchSync(true)` enables sub-second push synchronization via `objstore.Follow`.
 - **Transparent AES-256-GCM Encryption (`objstore/encrypted.Wrap`)**: wrap any `objstore.Store` with `encrypted.Policy{Scope: ..., ProtectAll: true, Keys: keyRing}` backed by `cryptox.StaticKeyRing`, `cryptox.OpenFileKeyRing`, or `cryptox.CachedKeyRing`. Ciphertext AAD binds `(policy.Scope, Key.Scope, Key.Kind, Key.Name, KeyID)`, preventing cross-collection/cross-deployment replay while preserving zero-decryption `ListMeta` and online `encrypted.Rekey`.
-- **Read-Only Diagnostics (`fastcert.NewReadOnlyStore`)**: wraps any `objstore.Store` so every mutating and lease operation fails closed with `ErrForbidden` while read operations remain available.
+- **Read-Only Diagnostics (`file.OpenReadOnly` / `objstore.NewReadOnly`)**: check for initialized file state with `file.HasStateWithOptions`, open non-locking snapshots concurrently with `file.OpenReadOnly` (even while an active writer holds the directory lock), and wrap any `objstore.Store` with `objstore.NewReadOnly` so every mutating and lease operation fails closed.
 
 ### 1.2 Archived Bundle Versions (Default 20)
 
-Implemented in [`bundle_versions.go`](../../bundle_versions.go).
+Implemented in [`bundle_versions.go`](../../bundle_versions.go) and [`bundle_rollback.go`](../../bundle_rollback.go).
 
 - Every adopted certificate generation is archived atomically alongside the active bundle in `CollBundleVersions` under `<certID>/<20-digit-generation>`.
 - By default (`DefaultMaxBundleVersions = 20`), the 20 most recent generations per certificate are retained and older generations are pruned automatically. Tune per manager via `WithMaxBundleVersions(n)` (pass `0` to disable) or globally via `Settings.History.MaxBundleVersions`.
-- `ListBundleVersions(ctx, certID)` returns summaries newest-first without private keys; `GetBundleVersion(ctx, certID, gen, includeKey)` retrieves a specific generation; `RollbackBundleVersion(ctx, certID, gen)` validates and promotes a historical bundle as `CurrentGeneration + 1` (keeping generation numbers strictly monotonic), updates SNI serving, and emits a `certificate.rollback` audit event.
+- `ListBundleVersions(ctx, certID)` returns summaries newest-first without private keys; `GetBundleVersion(ctx, certID, gen)` returns public certificate material only (use `ExportBundleVersionKey(ctx, certID, gen, actor)` for audited private-key retrieval); `RollbackBundleVersion(ctx, certID, gen, opts)` enforces fail-closed auditing, atomic `ExpectedConfigVersion` precondition checks, and lock-before-deploy `DeployHook`/`DeployReceipt` verification before promoting the historical bundle monotonically as `CurrentGeneration + 1`, updating SNI serving, and emitting a `certificate.rollback` audit event.
 - Deleting a certificate removes all of its archived bundle versions in the same fenced transaction.
 
 ---
@@ -67,8 +67,8 @@ Implemented in [`publisher/versioned.go`](../../publisher/versioned.go).
 ```
 
 Key guarantees and security boundaries:
-- **Allowlisted roots**: `allowedRoots` restricts destination paths; directories must be clean absolute paths owned by the operator and compliant with `fsx.OperatorManaged`.
-- **No shell execution**: `Publish` rejects any non-empty `reload_cmd`.
+- **Allowlisted roots & ownership**: `allowedRoots` restricts destination paths; directories must be clean absolute paths owned by the operator and compliant with `fsx.OperatorManaged`. When run as `root` on Unix, both `VersionedPublisher` and `FlatPublisher` retain permission to write into a non-root service user's directory and automatically preserve that directory's `(uid, gid)` on created subdirectories, staged files, and `current` symlinks before atomic rename/promotion.
+- **No shell execution**: `Publish` accepts no reload command parameter; external process reloads stay outside the publisher.
 - **Two-phase and monotonic promotions**: supports `Stage` → `Promote` → `Prune` as well as single-lock `Publish`; re-verifies the X.509 chain, fingerprint, and keypair from DER bytes, and rejects stale or lower-generation regressions.
 - **Durability and retention**: a post-rename directory sync error returns `ErrPublishPending` (reconcile `Current`/`Promote` rather than blindly rolling back). After durable promotion, cleanup retains **`current` and its immediate predecessor**. Cleanup failure may leave older generations; inspect `PromoteResult.PruneError` and retry with the matching `Prune` receipt, not an arbitrary deletion.
 - **Audit gate**: when an `AuditHook` is configured, publication fails closed if the hook rejects the request.
@@ -91,9 +91,9 @@ Implemented in [`publisher/flat.go`](../../publisher/flat.go).
 
 ### 2.3 CLI Export and Default Paths
 
-Implemented in [`cmd/fastcert/internal/cli/config.go`](../../cmd/fastcert/internal/cli/config.go), [`manager.go`](../../cmd/fastcert/internal/cli/manager.go), and [`output.go`](../../cmd/fastcert/internal/cli/output.go).
+Implemented in [`cmd/fastcert/internal/cli/config_schema.go`](../../cmd/fastcert/internal/cli/config_schema.go), [`config_flags.go`](../../cmd/fastcert/internal/cli/config_flags.go), [`config_loader.go`](../../cmd/fastcert/internal/cli/config_loader.go), [`manager.go`](../../cmd/fastcert/internal/cli/manager.go), and [`output.go`](../../cmd/fastcert/internal/cli/output.go).
 
-- Default `--path` is `.fastcert`; the internal `objstore/file` state lives at `<path>/state/` (optionally wrapped with `objstore/encrypted` via `--sealer-key-file` or `--sealer-key-env`).
+- Default `--path` is `.fastcert`; the internal `objstore/file` state lives at `<path>/state/` (optionally wrapped with `objstore/encrypted` via `--state-key-file`, `--state-key-env`, or `--state-keyring-dir` + `--state-key-scope`).
 - Export directory `--out` defaults to `--path` and supports `--layout lego|flat|versioned`:
   - **`lego` (CLI default)**: writes to `<out>/certificates/` (`0700`, wildcard `*` sanitized to `_`):
     - `<base>.crt` (`0644`, fullchain PEM)
@@ -119,10 +119,10 @@ Implemented in [`cmd/fastcert/internal/cli/config.go`](../../cmd/fastcert/intern
 ## 4. Operations, Backup, and Recovery
 
 1. **Primary backup targets**:
-   - Back up the `objstore` backend (`objstore/file` directory containing `snapshot.json` + `wal/`, or `etcd` snapshot) together with the **`cryptox.KeyRing` master key(s)** (stored separately from the data backup).
+   - Back up the `objstore` backend (`objstore/file` directory containing `snapshot.fks` + `wal/`, or `etcd` snapshot) together with the **`cryptox.KeyRing` master key(s)** (stored separately from the data backup).
    - Exported PEM directories (`lego`/`flat`/`versioned`) are derived artifacts and can be regenerated from adopted ledger bundles (`fastcert export` or publisher re-run).
 2. **`objstore/file` backup consistency**:
-   - Quiesce writers (or call `Compact()` / close the store) or use filesystem-level snapshots so `snapshot.json` and `wal/` come from a consistent point in time.
+   - Quiesce writers (or call `Compact()` / close the store) or use filesystem-level snapshots so `snapshot.fks` and `wal/` come from a consistent point in time.
 3. **Encryption key custody**:
    - Wrap production stores with `objstore/encrypted.Wrap` (`ProtectAll: true`) using a 32-byte key stored in a KMS or restricted key file (`cryptox.OpenFileKeyRing` / `cryptox.StaticKeyRing`). Losing the active/historical key makes existing encrypted bundles, archived versions, ACME accounts, and DNS credentials unrecoverable.
 4. **Permission baseline**:

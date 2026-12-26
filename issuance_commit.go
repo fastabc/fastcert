@@ -47,7 +47,7 @@ func (run *flight) assertOwnership(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return run.manager.withTx(ctx, func(tx *storeTx) error {
+	return run.manager.withReadCheck(ctx, func(tx *storeTx) error {
 		_, _, err := run.loadOwned(ctx, tx)
 		return err
 	})

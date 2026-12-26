@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -268,7 +269,7 @@ func cmdExport(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime)
 	if err != nil {
 		return err
 	}
-	mb, err := openManager(ctx, lc, rt, false, false)
+	mb, err := openManager(ctx, lc, rt, false, true)
 	if err != nil {
 		return err
 	}
@@ -295,6 +296,101 @@ func cmdExport(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime)
 		return nil
 	}
 	fmt.Fprintf(rt.Stdout, "Exported %q (%s layout):\n  Cert: %s\n  Key:  %s\n", rec.ID, files.Layout, files.CertPath, files.KeyPath)
+	return nil
+}
+
+func cmdVersions(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) error {
+	certID, err := resolveSingleCertID(lc.Cfg, rest)
+	if err != nil {
+		return err
+	}
+	mb, err := openManager(ctx, lc, rt, false, true)
+	if err != nil {
+		return err
+	}
+	defer mb.Close()
+
+	if _, err := mb.mgr.Get(ctx, certID); err != nil {
+		return err
+	}
+	versions, err := mb.mgr.ListBundleVersions(ctx, certID)
+	if err != nil {
+		return err
+	}
+	if lc.Cfg.JSON {
+		views := make([]presentation.BundleVersion, 0, len(versions))
+		for _, v := range versions {
+			views = append(views, presentation.BundleVersionRecord(v))
+		}
+		return writeJSON(rt.Stdout, views)
+	}
+	if len(versions) == 0 {
+		fmt.Fprintf(rt.Stdout, "No archived bundle versions found for %q.\n", certID)
+		return nil
+	}
+	tw := tabwriter.NewWriter(rt.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "GEN\tCURRENT\tADOPTED\tEXPIRES\tFINGERPRINT")
+	for _, v := range versions {
+		cur := ""
+		if v.Current {
+			cur = "*"
+		}
+		exp := "-"
+		if !v.Info.NotAfter.IsZero() {
+			exp = v.Info.NotAfter.UTC().Format("2006-01-02")
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n",
+			v.Generation, cur, v.AdoptedAt.UTC().Format(time.RFC3339), exp, v.Info.SHA256Fingerprint)
+	}
+	return tw.Flush()
+}
+
+func cmdRollback(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) error {
+	var certID, rawGen string
+	switch len(rest) {
+	case 2:
+		certID, rawGen = strings.TrimSpace(rest[0]), strings.TrimSpace(rest[1])
+	case 1:
+		var err error
+		certID, err = resolveSingleCertID(lc.Cfg, nil)
+		if err != nil {
+			return errors.New("usage: fastcert rollback <id> <generation>")
+		}
+		rawGen = strings.TrimSpace(rest[0])
+	default:
+		return errors.New("usage: fastcert rollback <id> <generation>")
+	}
+	gen, err := strconv.ParseUint(rawGen, 10, 64)
+	if err != nil || gen == 0 {
+		return fmt.Errorf("invalid generation %q (expected positive integer)", rawGen)
+	}
+	mb, err := openManager(ctx, lc, rt, false, false)
+	if err != nil {
+		return err
+	}
+	defer mb.Close()
+
+	updated, err := mb.mgr.RollbackBundleVersion(ctx, certID, gen, fastcert.RollbackOptions{Actor: "cli"})
+	if err != nil {
+		return err
+	}
+	files, ok := mb.exporter.LastFiles(certID)
+	if !ok {
+		files = mb.exporter.PredictFiles(updated)
+	}
+	if lc.Cfg.JSON {
+		return writeJSON(rt.Stdout, map[string]any{
+			"record":            presentation.CertificateRecord(updated),
+			"source_generation": gen,
+			"files":             files,
+		})
+	}
+	if lc.Cfg.ExportEnv {
+		fmt.Fprint(rt.Stdout, FormatCertExports(updated, files))
+		return nil
+	}
+	fmt.Fprintf(rt.Stdout, "Rolled back %q from generation %d -> %d (%s layout):\n  Cert: %s\n  Key:  %s\n",
+		updated.ID, gen, updated.CurrentGeneration, files.Layout, files.CertPath, files.KeyPath)
 	return nil
 }
 

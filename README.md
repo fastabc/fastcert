@@ -114,13 +114,13 @@ The [host integration guide](docs/cookbook/host-integration.md) explains single-
 
 - Crash-safe issuance ledger: fenced transactions keep a single recovery-material owner; uncertain CA ordering/finalization cannot be blindly repeated; a validated candidate is reused for deployment retries; adoption requires a matching deploy receipt when a deploy hook is configured.
 - Multi-SAN DNS and RFC 8738 public IP certificates, ACME profiles and EAB; standard-library HTTP-01 and TLS-ALPN-01 challenge handling; optional DNS-01 adapters.
-- Lock-free SNI snapshots, strict certificate slots and verified PEM rotation; guarded on-demand TLS with fail-closed admission, SSRF-safe ask requests, singleflight and rate limits.
-- Atomic versioned/flat publishers without shell execution; unified [`fastkit/objstore`](https://github.com/fastabc/fastkit) storage (`memory`, durable Snapshot+WAL `file`, distributed `etcd`, transparent AES-256-GCM `encrypted` envelope, zero-decryption `ListMeta`, and `objstore.LeaseStore`), plus automatic archived certificate bundle versioning (default 20 generations per certificate with monotonic rollback).
-- Embeddable management API, durable run outcomes, SSE progress, redacted diagnostics and host-defined authorization/audit hooks.
+- Lock-free SNI snapshots, strict certificate slots (`SlotOptions.TrustRoots`, `VerifyPolicy.AllowAnyServerName`), mTLS-safe `tlsstore.InstallACMEHandshake`, and verified PEM rotation; guarded on-demand TLS with fail-closed admission, SSRF-safe ask requests, singleflight, rate limits, and `Manager.IssueOnDemand`.
+- Atomic versioned/flat publishers without shell execution (preserving non-root directory ownership when run as `root`); unified [`fastkit/objstore`](https://github.com/fastabc/fastkit) storage (`memory`, durable Snapshot+WAL `file`, distributed `etcd`, transparent AES-256-GCM `encrypted` envelope, zero-decryption `ListMeta`, `file.OpenReadOnly` / `objstore.NewReadOnly` diagnostics, `WithWatchSync` real-time push sync via `objstore.Follow`, and `objstore.LeaseStore`), plus automatic archived certificate bundle versioning (default 20 generations per certificate with monotonic rollback).
+- Embeddable management API (`webapi.AllActions()`), bundle version listing and monotonic rollback endpoints, durable run outcomes, SSE progress, redacted diagnostics, and unified host authorization/step-up/audit hooks (`WithAuditHook` / `Manager.EmitAudit`).
 
 ## Module Layout
 
-The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.0.
+The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.1.
 
 | Core package | Responsibility |
 | --- | --- |

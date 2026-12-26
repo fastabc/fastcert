@@ -18,7 +18,7 @@ type HistoryConfig struct {
 
 // ListRuns returns persisted operations for certID sorted newest-first.
 func (m *Manager) ListRuns(ctx context.Context, certID string) ([]Operation, error) {
-	rows, err := m.ledger().List(ctx, CollOperations)
+	rows, err := m.ledgerFor(ctx).List(ctx, CollOperations)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 	}
 	retain := time.Duration(settings.History.RetainDays) * 24 * time.Hour
 	maxRuns := settings.History.MaxRuns
-	rows, err := m.ledger().List(ctx, CollOperations)
+	rows, err := m.ledgerFor(ctx).List(ctx, CollOperations)
 	if err != nil {
 		return err
 	}

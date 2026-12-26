@@ -255,3 +255,24 @@ type Bundle struct {
 func PublicBundle(r fastcert.CertificateBundle) Bundle {
 	return Bundle{r.Generation, r.LeafPEM, r.ChainPEM, r.FullchainPEM, r.Info}
 }
+
+// BundleVersion summarizes one archived adopted certificate generation without private material.
+type BundleVersion struct {
+	CertID      string            `json:"cert_id"`
+	Generation  uint64            `json:"generation"`
+	AdoptedAt   time.Time         `json:"adopted_at"`
+	AdoptedSpec string            `json:"adopted_spec,omitempty"`
+	Info        fastcert.CertInfo `json:"info"`
+	Current     bool              `json:"current,omitempty"`
+}
+
+func BundleVersionRecord(v fastcert.BundleVersion) BundleVersion {
+	return BundleVersion{
+		CertID:      v.CertID,
+		Generation:  v.Generation,
+		AdoptedAt:   v.AdoptedAt,
+		AdoptedSpec: v.AdoptedSpec,
+		Info:        v.Info,
+		Current:     v.Current,
+	}
+}

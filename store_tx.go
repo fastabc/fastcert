@@ -15,6 +15,42 @@ import (
 
 const maxTxAttempts = 64
 
+type fencedStoreContextKey struct{}
+
+func withFencedStore(ctx context.Context, st objstore.Store) context.Context {
+	if st == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, fencedStoreContextKey{}, st)
+}
+
+func (m *Manager) storeFor(ctx context.Context) objstore.Store {
+	if ctx != nil {
+		if st, ok := ctx.Value(fencedStoreContextKey{}).(objstore.Store); ok && st != nil {
+			return st
+		}
+	}
+	return m.store
+}
+
+func (m *Manager) ledgerFor(ctx context.Context) storeAdapter {
+	return storeAdapter{store: m.storeFor(ctx), scope: m.storeScope}
+}
+
+const maxInlineVersionPrunes = 32
+
+func (m *Manager) maxBatchDeletes(reserved int) int {
+	limit := objstore.MaxTransactionChanges(m.store)
+	if limit <= 0 {
+		return maxInlineVersionPrunes
+	}
+	avail := limit - reserved
+	if avail < 1 {
+		return 1
+	}
+	return min(avail, maxInlineVersionPrunes)
+}
+
 type ledgerReader interface {
 	Get(ctx context.Context, collection, id string) (objstore.Object, error)
 	List(ctx context.Context, collection string) ([]objstore.Object, error)
@@ -90,9 +126,13 @@ func translateStoreErr(err error) error {
 		return errors.Join(ErrNotFound, err)
 	case errors.Is(err, objstore.ErrCommitUncertain):
 		return errors.Join(ErrCommitPending, err)
+	case errors.Is(err, objstore.ErrReadOnly):
+		return errors.Join(ErrForbidden, err)
+	case errors.Is(err, objstore.ErrNotFenced):
+		return errors.Join(ErrConflict, err)
 	case errors.Is(err, objstore.ErrConflict):
 		return errors.Join(ErrConflict, err)
-	case errors.Is(err, objstore.ErrInvalidKey):
+	case errors.Is(err, objstore.ErrInvalidKey), errors.Is(err, objstore.ErrTransactionTooLarge):
 		return errors.Join(ErrValidation, err)
 	default:
 		return err
@@ -107,22 +147,24 @@ type txWrite struct {
 // storeTx buffers reads, fences, and mutations for one optimistic CAS
 // transaction committed atomically via objstore.Store.Apply.
 type storeTx struct {
-	store  objstore.Store
-	scope  string
-	reads  map[objstore.Key]int64
-	listed map[objstore.Key]int64
-	writes map[objstore.Key]txWrite
-	fences map[objstore.Key]struct{}
+	store        objstore.Store
+	scope        string
+	reads        map[objstore.Key]int64
+	listed       map[objstore.Key]int64
+	writes       map[objstore.Key]txWrite
+	fences       map[objstore.Key]struct{}
+	deleteFences map[objstore.Key]struct{}
 }
 
 func newStoreTx(store objstore.Store, scope string) *storeTx {
 	return &storeTx{
-		store:  store,
-		scope:  scope,
-		reads:  make(map[objstore.Key]int64),
-		listed: make(map[objstore.Key]int64),
-		writes: make(map[objstore.Key]txWrite),
-		fences: make(map[objstore.Key]struct{}),
+		store:        store,
+		scope:        scope,
+		reads:        make(map[objstore.Key]int64),
+		listed:       make(map[objstore.Key]int64),
+		writes:       make(map[objstore.Key]txWrite),
+		fences:       make(map[objstore.Key]struct{}),
+		deleteFences: make(map[objstore.Key]struct{}),
 	}
 }
 
@@ -130,11 +172,15 @@ func (tx *storeTx) key(collection, id string) objstore.Key {
 	return objstore.Key{Scope: tx.scope, Kind: collection, Name: id}
 }
 
+func (tx *storeTx) fenceObjectKey(fenceKey string) objstore.Key {
+	sum := sha256.Sum256([]byte(fenceKey))
+	return objstore.Key{Scope: tx.scope, Kind: CollFences, Name: hex.EncodeToString(sum[:16])}
+}
+
 // Fence serializes concurrent transactions targeting the same logical entity
 // by reading and atomically bumping a dedicated fence object on commit.
 func (tx *storeTx) Fence(ctx context.Context, fenceKey string) error {
-	sum := sha256.Sum256([]byte(fenceKey))
-	fk := objstore.Key{Scope: tx.scope, Kind: CollFences, Name: hex.EncodeToString(sum[:16])}
+	fk := tx.fenceObjectKey(fenceKey)
 	if _, seen := tx.reads[fk]; !seen {
 		obj, err := tx.store.Get(ctx, fk)
 		if errors.Is(err, objstore.ErrNotFound) {
@@ -146,6 +192,16 @@ func (tx *storeTx) Fence(ctx context.Context, fenceKey string) error {
 		}
 	}
 	tx.fences[fk] = struct{}{}
+	return nil
+}
+
+// DeleteFence marks a fenced entity's fence object for CAS deletion on commit
+// (instead of bumping it) so deleted certificates do not leave permanent tombstones.
+func (tx *storeTx) DeleteFence(ctx context.Context, fenceKey string) error {
+	if err := tx.Fence(ctx, fenceKey); err != nil {
+		return err
+	}
+	tx.deleteFences[tx.fenceObjectKey(fenceKey)] = struct{}{}
 	return nil
 }
 
@@ -232,14 +288,44 @@ func (tx *storeTx) ListMeta(ctx context.Context, collection string) ([]objstore.
 	return metas, nil
 }
 
-func (tx *storeTx) buildChanges() []objstore.Change {
-	if len(tx.writes) == 0 {
-		return nil
+func sortChanges(changes []objstore.Change) {
+	sort.Slice(changes, func(i, j int) bool {
+		a, b := changes[i].Object.Key, changes[j].Object.Key
+		if a.Scope != b.Scope {
+			return a.Scope < b.Scope
+		}
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		return a.Name < b.Name
+	})
+}
+
+func (tx *storeTx) buildChanges(verifyReads bool) []objstore.Change {
+	if len(tx.writes) == 0 && len(tx.deleteFences) == 0 {
+		if !verifyReads || len(tx.reads) == 0 {
+			return nil
+		}
+		changes := make([]objstore.Change, 0, len(tx.reads))
+		for k, rev := range tx.reads {
+			changes = append(changes, objstore.Change{CheckOnly: true, Object: objstore.Object{Key: k, Revision: rev}})
+		}
+		sortChanges(changes)
+		return changes
 	}
 	changes := make([]objstore.Change, 0, len(tx.fences)+len(tx.writes)+len(tx.reads))
 	for fk := range tx.fences {
+		rev := tx.reads[fk]
+		if _, del := tx.deleteFences[fk]; del {
+			if rev > 0 {
+				changes = append(changes, objstore.Change{Delete: true, Object: objstore.Object{Key: fk, Revision: rev}})
+			} else {
+				changes = append(changes, objstore.Change{CheckOnly: true, Object: objstore.Object{Key: fk, Revision: 0}})
+			}
+			continue
+		}
 		changes = append(changes, objstore.Change{
-			Object: objstore.Object{Key: fk, Revision: tx.reads[fk], Data: []byte("1")},
+			Object: objstore.Object{Key: fk, Revision: rev, Data: []byte("1")},
 		})
 	}
 	for k, w := range tx.writes {
@@ -276,39 +362,8 @@ func (tx *storeTx) buildChanges() []objstore.Change {
 		}
 		changes = append(changes, objstore.Change{CheckOnly: true, Object: objstore.Object{Key: k, Revision: rev}})
 	}
-	sort.Slice(changes, func(i, j int) bool {
-		a, b := changes[i].Object.Key, changes[j].Object.Key
-		if a.Scope != b.Scope {
-			return a.Scope < b.Scope
-		}
-		if a.Kind != b.Kind {
-			return a.Kind < b.Kind
-		}
-		return a.Name < b.Name
-	})
+	sortChanges(changes)
 	return changes
-}
-
-func (tx *storeTx) checkReadSet(ctx context.Context) error {
-	if len(tx.reads) == 0 {
-		return nil
-	}
-	changes := make([]objstore.Change, 0, len(tx.reads))
-	for k, rev := range tx.reads {
-		changes = append(changes, objstore.Change{CheckOnly: true, Object: objstore.Object{Key: k, Revision: rev}})
-	}
-	sort.Slice(changes, func(i, j int) bool {
-		a, b := changes[i].Object.Key, changes[j].Object.Key
-		if a.Scope != b.Scope {
-			return a.Scope < b.Scope
-		}
-		if a.Kind != b.Kind {
-			return a.Kind < b.Kind
-		}
-		return a.Name < b.Name
-	})
-	_, err := tx.store.Apply(ctx, changes)
-	return translateStoreErr(err)
 }
 
 func (m *Manager) ledger() storeAdapter {
@@ -316,24 +371,33 @@ func (m *Manager) ledger() storeAdapter {
 }
 
 func (m *Manager) withTx(ctx context.Context, fn func(tx *storeTx) error) error {
+	return m.runTx(ctx, false, fn)
+}
+
+func (m *Manager) withReadCheck(ctx context.Context, fn func(tx *storeTx) error) error {
+	return m.runTx(ctx, true, fn)
+}
+
+func (m *Manager) runTx(ctx context.Context, verifyReads bool, fn func(tx *storeTx) error) error {
 	var lastErr error
 	bo := syncx.Backoff{
 		Base: 500 * time.Microsecond,
 		Max:  15 * time.Millisecond,
 	}
+	st := m.storeFor(ctx)
 	for attempt := range maxTxAttempts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		tx := newStoreTx(m.store, m.storeScope)
+		tx := newStoreTx(st, m.storeScope)
 		if err := fn(tx); err != nil {
 			return err
 		}
-		changes := tx.buildChanges()
+		changes := tx.buildChanges(verifyReads)
 		if len(changes) == 0 {
 			return nil
 		}
-		_, err := m.store.Apply(ctx, changes)
+		_, err := st.Apply(ctx, changes)
 		if err == nil {
 			return nil
 		}
@@ -352,72 +416,4 @@ func (m *Manager) withTx(ctx context.Context, fn func(tx *storeTx) error) error 
 		return translateStoreErr(err)
 	}
 	return fmt.Errorf("%w: transaction contention after %d attempts: %w", ErrConflict, maxTxAttempts, lastErr)
-}
-
-// NewReadOnlyStore wraps inner so every mutating and lease operation fails closed
-// with ErrForbidden while read and watch operations continue normally.
-func NewReadOnlyStore(inner objstore.Store) objstore.Store {
-	if inner == nil {
-		return nil
-	}
-	return &readOnlyStore{inner: inner}
-}
-
-type readOnlyStore struct {
-	inner objstore.Store
-}
-
-var (
-	_ objstore.Store         = (*readOnlyStore)(nil)
-	_ objstore.MetaLister    = (*readOnlyStore)(nil)
-	_ objstore.ResumeWatcher = (*readOnlyStore)(nil)
-)
-
-func (r *readOnlyStore) Get(ctx context.Context, key objstore.Key) (objstore.Object, error) {
-	return r.inner.Get(ctx, key)
-}
-func (r *readOnlyStore) List(ctx context.Context, rng objstore.Range) ([]objstore.Object, error) {
-	return r.inner.List(ctx, rng)
-}
-func (r *readOnlyStore) ListMeta(ctx context.Context, rng objstore.Range) ([]objstore.ObjectMeta, error) {
-	return objstore.ListMeta(ctx, r.inner, rng)
-}
-func (r *readOnlyStore) View(ctx context.Context, ranges []objstore.Range) (objstore.View, error) {
-	return r.inner.View(ctx, ranges)
-}
-func (r *readOnlyStore) Watch(ctx context.Context, ranges ...objstore.Range) (<-chan objstore.RevisionBatch, error) {
-	return r.inner.Watch(ctx, ranges...)
-}
-func (r *readOnlyStore) WatchFrom(ctx context.Context, afterRevision int64, ranges ...objstore.Range) (<-chan objstore.RevisionBatch, error) {
-	return objstore.WatchFrom(ctx, r.inner, afterRevision, ranges...)
-}
-func (r *readOnlyStore) Put(context.Context, objstore.Object) (objstore.Object, error) {
-	return objstore.Object{}, ErrForbidden
-}
-func (r *readOnlyStore) Create(context.Context, objstore.Object) (objstore.Object, error) {
-	return objstore.Object{}, ErrForbidden
-}
-func (r *readOnlyStore) Delete(context.Context, objstore.Key) error { return ErrForbidden }
-func (r *readOnlyStore) DeleteIfRevision(context.Context, objstore.Key, int64) error {
-	return ErrForbidden
-}
-func (r *readOnlyStore) DeleteBatch(context.Context, []objstore.Key) (int, error) {
-	return 0, ErrForbidden
-}
-func (r *readOnlyStore) Apply(context.Context, []objstore.Change) (int64, error) {
-	return 0, ErrForbidden
-}
-func (r *readOnlyStore) GrantLease(context.Context, time.Duration) (objstore.LeaseID, error) {
-	return 0, ErrForbidden
-}
-func (r *readOnlyStore) KeepAlive(context.Context, objstore.LeaseID) error   { return ErrForbidden }
-func (r *readOnlyStore) RevokeLease(context.Context, objstore.LeaseID) error { return ErrForbidden }
-func (r *readOnlyStore) PutWithLease(context.Context, objstore.Object, objstore.LeaseID) (objstore.Object, error) {
-	return objstore.Object{}, ErrForbidden
-}
-func (r *readOnlyStore) CreateWithLease(context.Context, objstore.Object, objstore.LeaseID) (objstore.Object, error) {
-	return objstore.Object{}, ErrForbidden
-}
-func (r *readOnlyStore) Fenced(source objstore.FenceTokenSource) objstore.Store {
-	return &readOnlyStore{inner: r.inner.Fenced(source)}
 }

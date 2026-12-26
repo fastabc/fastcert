@@ -127,7 +127,7 @@ go build -tags fastcert_acme ./...
 go build -tags fastcert_acme,dns_cloudflare ./...
 ```
 
-Prepare an absolute, non-symlink `state_dir` owned by the service's effective UID, mode 0700. Provision one persistent absolute seal-key file containing exactly 32 raw cryptographically random bytes, not a hex/base64 string. Use a trusted directory and owner-only 0400 or 0600 permissions. On Unix, **only on first installation**, as the service user with the protected parent directory already created:
+Prepare an absolute, non-symlink `state_dir` owned by the service's effective UID, mode 0700. Provision one persistent absolute seal-key file containing a non-zero 32-byte key (raw binary, 64-char hex, or base64, loaded via `cryptox.ReadKey32File`). Use a trusted directory and owner-only 0400 or 0600 permissions. On Unix, **only on first installation**, as the service user with the protected parent directory already created:
 
 ```sh
 (umask 077; set -C; head -c 32 /dev/urandom > /etc/app/acme-seal.key)

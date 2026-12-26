@@ -122,7 +122,7 @@ func (e *certExporter) Export(ctx context.Context, certID, primary string, b fas
 
 	switch e.layout {
 	case LayoutLego:
-		return e.exportLego(certID, primary, b)
+		return e.exportLego(ctx, certID, primary, b)
 	case LayoutFlat:
 		return e.exportFlat(ctx, primary, b)
 	case LayoutVersioned:
@@ -132,7 +132,10 @@ func (e *certExporter) Export(ctx context.Context, certID, primary string, b fas
 	}
 }
 
-func (e *certExporter) exportLego(certID, primary string, b fastcert.CertificateBundle) (PublishedFiles, error) {
+func (e *certExporter) exportLego(ctx context.Context, certID, primary string, b fastcert.CertificateBundle) (PublishedFiles, error) {
+	if err := ctx.Err(); err != nil {
+		return PublishedFiles{}, err
+	}
 	certDir := filepath.Join(e.outDir, "certificates")
 	if err := os.MkdirAll(certDir, 0o700); err != nil {
 		return PublishedFiles{}, fmt.Errorf("create certificates dir: %w", err)
@@ -143,6 +146,15 @@ func (e *certExporter) exportLego(certID, primary string, b fastcert.Certificate
 	}
 	if base == "" {
 		return PublishedFiles{}, fmt.Errorf("cannot derive filename for %q", primary)
+	}
+
+	lock, err := fsx.AcquireLockContext(ctx, filepath.Join(certDir, ".export-"+base+".lock"), 10*time.Millisecond)
+	if err != nil {
+		return PublishedFiles{}, fmt.Errorf("lock certificates dir: %w", err)
+	}
+	defer func() { _ = lock.Release() }()
+	if err := ctx.Err(); err != nil {
+		return PublishedFiles{}, err
 	}
 
 	certPath := filepath.Join(certDir, base+".crt")
@@ -170,13 +182,14 @@ func (e *certExporter) exportLego(certID, primary string, b fastcert.Certificate
 	metaBytes = append(metaBytes, '\n')
 
 	type outFile struct {
-		path string
-		data []byte
-		perm os.FileMode
+		path  string
+		data  []byte
+		perm  os.FileMode
+		isKey bool
 	}
 	files := []outFile{
 		{path: certPath, data: b.FullchainPEM, perm: 0o644},
-		{path: keyPath, data: b.KeyPEM, perm: 0o600},
+		{path: keyPath, data: b.KeyPEM, perm: 0o600, isKey: true},
 		{path: metaPath, data: metaBytes, perm: 0o644},
 	}
 	if len(b.ChainPEM) > 0 {
@@ -185,16 +198,37 @@ func (e *certExporter) exportLego(certID, primary string, b fastcert.Certificate
 		issuerPath = ""
 	}
 
-	// Stage all files atomically before renaming into place.
+	// Stage backups of existing files and all new files before atomic renames
+	// so partial failure rolls back cleanly without mixing cert/key generations.
 	staged := make([]*fsx.StagedFile, len(files))
+	backups := make([]*fsx.StagedFile, len(files))
 	defer func() {
 		for _, s := range staged {
 			if s != nil {
 				s.Discard()
 			}
 		}
+		for _, bk := range backups {
+			if bk != nil {
+				bk.Discard()
+			}
+		}
 	}()
 	for i, f := range files {
+		if prev, rerr := os.ReadFile(f.path); rerr == nil {
+			bPerm := f.perm
+			if f.isKey {
+				bPerm = 0o600
+			}
+			bk, berr := fsx.StageFileAtomic(f.path, prev, fsx.WriteOptions{Perm: bPerm, SyncFile: true})
+			clear(prev)
+			if berr != nil {
+				return PublishedFiles{}, fmt.Errorf("backup %s: %w", filepath.Base(f.path), berr)
+			}
+			backups[i] = bk
+		} else if !errors.Is(rerr, os.ErrNotExist) {
+			return PublishedFiles{}, fmt.Errorf("read existing %s: %w", filepath.Base(f.path), rerr)
+		}
 		s, err := fsx.StageFileAtomic(f.path, f.data, fsx.WriteOptions{
 			Perm:     f.perm,
 			SyncFile: true,
@@ -207,9 +241,21 @@ func (e *certExporter) exportLego(certID, primary string, b fastcert.Certificate
 	}
 	for i, f := range files {
 		if err := os.Rename(staged[i].TempPath(), f.path); err != nil {
-			return PublishedFiles{}, fmt.Errorf("commit %s: %w", filepath.Base(f.path), err)
+			var rbErr error
+			for j := i - 1; j >= 0; j-- {
+				if backups[j] != nil {
+					rbErr = errors.Join(rbErr, os.Rename(backups[j].TempPath(), files[j].path))
+					backups[j] = nil
+				} else {
+					rbErr = errors.Join(rbErr, os.Remove(files[j].path))
+				}
+			}
+			return PublishedFiles{}, fmt.Errorf("commit %s: %w", filepath.Base(f.path), errors.Join(err, rbErr))
 		}
 		staged[i] = nil
+	}
+	if err := fsx.SyncDir(certDir); err != nil && !errors.Is(err, errors.ErrUnsupported) {
+		return PublishedFiles{}, fmt.Errorf("sync certificates dir: %w", err)
 	}
 
 	return PublishedFiles{
@@ -250,7 +296,7 @@ func (e *certExporter) exportVersioned(ctx context.Context, certID string, b fas
 	if err != nil {
 		return PublishedFiles{}, err
 	}
-	if _, err := pub.Publish(ctx, e.outDir, certID, b, ""); err != nil {
+	if _, err := pub.Publish(ctx, e.outDir, certID, b); err != nil {
 		return PublishedFiles{}, err
 	}
 	currentDir := filepath.Join(e.outDir, certID, "current")

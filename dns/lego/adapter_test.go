@@ -23,8 +23,18 @@ func (f *fakeChallengeProvider) CleanUp(_ context.Context, domain, token, keyAut
 }
 
 func TestWrapChallengeProviderAndFactories(t *testing.T) {
+	if _, err := dnslego.WrapChallengeProvider(nil); err == nil {
+		t.Fatal("expected error for nil challenge provider")
+	}
+	var typedNil *fakeChallengeProvider
+	if _, err := dnslego.WrapChallengeProvider(typedNil); err == nil {
+		t.Fatal("expected error for typed-nil challenge provider")
+	}
 	inner := &fakeChallengeProvider{}
-	prov := dnslego.WrapChallengeProvider("cloudflare", inner)
+	prov, err := dnslego.WrapChallengeProvider(inner)
+	if err != nil {
+		t.Fatalf("WrapChallengeProvider: %v", err)
+	}
 	if sp, ok := prov.(fastcert.DNSStatefulProvider); !ok || !sp.StatefulOnly() {
 		t.Fatal("expected cloudflare adapter to report StatefulOnly=true")
 	}

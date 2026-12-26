@@ -3,6 +3,8 @@ package lego
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/fastabc/fastcert"
@@ -40,16 +42,32 @@ func (a providerAdapter) PropagationWindow() (time.Duration, time.Duration) {
 }
 
 // WrapChallengeProvider adapts a lego challenge.Provider to fastcert.DNSProvider.
-func WrapChallengeProvider(_ string, p challenge.Provider) fastcert.DNSProvider {
-	return providerAdapter{inner: p}
+func WrapChallengeProvider(p challenge.Provider) (fastcert.DNSProvider, error) {
+	if isNilChallengeProvider(p) {
+		return nil, fmt.Errorf("%w: lego challenge provider cannot be nil", fastcert.ErrValidation)
+	}
+	return providerAdapter{inner: p}, nil
 }
 
-func wrapFactory[P challenge.Provider](name string, create func() (P, error)) fastcert.DNSProviderFactory {
+func isNilChallengeProvider(p challenge.Provider) bool {
+	if p == nil {
+		return true
+	}
+	v := reflect.ValueOf(p)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+func wrapFactory[P challenge.Provider](create func() (P, error)) fastcert.DNSProviderFactory {
 	return func(map[string]string) (fastcert.DNSProvider, error) {
 		p, err := create()
 		if err != nil {
 			return nil, err
 		}
-		return WrapChallengeProvider(name, p), nil
+		return WrapChallengeProvider(p)
 	}
 }

@@ -20,9 +20,13 @@ import (
 
 // SlotOptions configures verification and rollback guarantees for a Slot.
 // StrictVerify verifies the complete presented validity window and ordered
-// signatures, not a trust store. Use VerifyPair for an explicit trust policy.
+// signatures, not a trust store. Setting TrustRoots additionally enforces full
+// X.509 trust verification via VerifyPair (rejecting CA leaves, requiring
+// ServerAuth EKU, and narrowing the cached validity window to the verified
+// path including CAs).
 type SlotOptions struct {
 	StrictVerify              bool
+	TrustRoots                *x509.CertPool
 	EnforceNotBeforeMonotonic bool
 	ExpectedDNSNames          []string
 	ExpectedIPs               []string
@@ -44,6 +48,9 @@ func NewSlot(cert *tls.Certificate, opts SlotOptions) (*Slot, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.TrustRoots != nil {
+		opts.TrustRoots = opts.TrustRoots.Clone()
+	}
 	opts.ExpectedDNSNames = slices.Clone(opts.ExpectedDNSNames)
 	opts.ExpectedIPs = slices.Clone(opts.ExpectedIPs)
 	s := &Slot{opts: opts}
@@ -57,8 +64,9 @@ func NewSlot(cert *tls.Certificate, opts SlotOptions) (*Slot, error) {
 	return s, nil
 }
 
-// Load returns the installed certificate without locking or parsing. Strict
-// slots return nil outside the cached half-open presented validity window.
+// Load returns the installed certificate without locking or parsing. Slots
+// with StrictVerify or TrustRoots return nil outside the cached half-open
+// verified validity window.
 func (s *Slot) Load() *tls.Certificate {
 	if s == nil {
 		return nil
@@ -67,7 +75,7 @@ func (s *Slot) Load() *tls.Certificate {
 	if v == nil {
 		return nil
 	}
-	if s.opts.StrictVerify {
+	if s.opts.StrictVerify || s.opts.TrustRoots != nil {
 		now := s.opts.Now()
 		if now.Before(v.begin) || !now.Before(v.end) {
 			return nil
@@ -96,16 +104,18 @@ func (s *Slot) prepare(cert *tls.Certificate) (*slotVersion, error) {
 		return nil, err
 	}
 	v := &slotVersion{cert: parsed, begin: leaf.NotBefore, end: leaf.NotAfter}
+	now := s.opts.Now()
 	if s.opts.StrictVerify {
 		if err := presentedPath(certs); err != nil {
 			return nil, err
 		}
-		begin, end, ok := validity(certs, s.opts.Now())
+		begin, end, ok := validity(certs, now)
 		if !ok {
 			return nil, errors.New("tlsstore: certificate chain is not currently valid")
 		}
 		v.begin, v.end = begin, end
 	}
+	normDNS := make([]string, 0, len(s.opts.ExpectedDNSNames))
 	for _, want := range s.opts.ExpectedDNSNames {
 		norm := domainmatch.NormalizeDomain(want)
 		if norm == "" || !literalDNSName(norm) {
@@ -118,14 +128,67 @@ func (s *Slot) prepare(cert *tls.Certificate) (*slotVersion, error) {
 		} else if err := leaf.VerifyHostname(norm); err != nil {
 			return nil, errors.New("tlsstore: certificate missing expected DNS SAN")
 		}
+		normDNS = append(normDNS, norm)
 	}
+	normIPs := make([]string, 0, len(s.opts.ExpectedIPs))
 	for _, want := range s.opts.ExpectedIPs {
 		addr, err := netip.ParseAddr(want)
 		if err != nil || addr.Zone() != "" {
 			return nil, errors.New("tlsstore: invalid expected IP SAN")
 		}
-		if err := leaf.VerifyHostname(addr.Unmap().String()); err != nil {
+		ipStr := addr.Unmap().String()
+		if err := leaf.VerifyHostname(ipStr); err != nil {
 			return nil, errors.New("tlsstore: certificate missing expected IP SAN")
+		}
+		normIPs = append(normIPs, ipStr)
+	}
+	if s.opts.TrustRoots != nil {
+		var policies []VerifyPolicy
+		if len(normDNS) == 0 && len(normIPs) == 0 {
+			policies = []VerifyPolicy{{
+				AllowAnyServerName:    true,
+				TrustRoots:            s.opts.TrustRoots,
+				Now:                   now,
+				RequirePresentedChain: true,
+			}}
+		} else {
+			for _, name := range normDNS {
+				p := VerifyPolicy{
+					TrustRoots:            s.opts.TrustRoots,
+					Now:                   now,
+					RequirePresentedChain: true,
+				}
+				if strings.HasPrefix(name, "*.") {
+					p.ExactDNSName = name
+				} else {
+					p.ServerName = name
+				}
+				policies = append(policies, p)
+			}
+			for _, ipStr := range normIPs {
+				policies = append(policies, VerifyPolicy{
+					ServerName:            ipStr,
+					TrustRoots:            s.opts.TrustRoots,
+					Now:                   now,
+					RequirePresentedChain: true,
+				})
+			}
+		}
+		for i, policy := range policies {
+			vp, err := VerifyPair(parsed, policy)
+			if err != nil {
+				return nil, err
+			}
+			if i == 0 && !s.opts.StrictVerify {
+				v.begin, v.end = vp.NotBefore, vp.NotAfter
+			} else {
+				if vp.NotBefore.After(v.begin) {
+					v.begin = vp.NotBefore
+				}
+				if vp.NotAfter.Before(v.end) {
+					v.end = vp.NotAfter
+				}
+			}
 		}
 	}
 	return v, nil

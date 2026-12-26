@@ -213,7 +213,11 @@ func TestResetBoundToLatestFailedRun(t *testing.T) {
 }
 
 func TestNamedPublishActualFilesAndProof(t *testing.T) {
-	m, err := fastcert.New()
+	audit := []string{}
+	m, err := fastcert.New(fastcert.WithAuditHook(func(_ context.Context, e fastcert.AuditEvent) error {
+		audit = append(audit, e.Outcome)
+		return nil
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +256,7 @@ func TestNamedPublishActualFilesAndProof(t *testing.T) {
 				return webapi.PublishedReceipt{}, fastcert.ErrForbidden
 			}
 			writes[id]++
-			if _, err := p.Publish(ctx, dir, certID, b, ""); err != nil {
+			if _, err := p.Publish(ctx, dir, certID, b); err != nil {
 				return webapi.PublishedReceipt{}, err
 			}
 			files := []string{certID + "/current/fullchain.pem"}
@@ -262,7 +266,6 @@ func TestNamedPublishActualFilesAndProof(t *testing.T) {
 			return webapi.PublishedReceipt{Generation: b.Generation, SHA256Fingerprint: b.Info.SHA256Fingerprint, Files: files}, nil
 		}}
 	}
-	audit := []string{}
 	h := webapi.NewHandler(webapi.Config{Manager: m, PublishTargets: []webapi.PublishTarget{target("public", pubdir, false), target("key", keydir, true), target("denied", keydir, false)}, AuthHook: func(r *http.Request, action string) error {
 		if r.Header.Get("Deny") == action {
 			return fastcert.ErrForbidden
@@ -273,7 +276,7 @@ func TestNamedPublishActualFilesAndProof(t *testing.T) {
 			return nil
 		}
 		return fastcert.ErrForbidden
-	}, AuditHook: func(_ context.Context, e fastcert.AuditEvent) error { audit = append(audit, e.Outcome); return nil }})
+	}})
 	list := request(h, "GET", "/certificates/leaf/publish-targets", "", "")
 	if list.Code != 200 || strings.Contains(list.Body.String(), "denied") || !strings.Contains(list.Body.String(), `"include_key":true`) {
 		t.Fatal("target projection", list.Code)
@@ -473,22 +476,37 @@ func TestStepUpChallengeIsNotOrdinaryDenial(t *testing.T) {
 		}
 		return nil
 	}, StepUpHook: func(r *http.Request, _ string) error {
-		if r.Header.Get("Test-Proof") == "" {
+		switch r.Header.Get("Test-Proof") {
+		case "":
 			return webapi.ErrStepUpRequired
+		case "totp":
+			return webapi.ErrStepUpTOTPRequired
+		default:
+			return fastcert.ErrForbidden
 		}
-		return fastcert.ErrForbidden
 	}})
 	for _, tc := range []struct {
 		deny, proof string
-		challenge   bool
-	}{{"", "", true}, {"yes", "", false}, {"", "wrong", false}} {
+		wantCode    string
+	}{
+		{"", "", `"code":"STEP_UP_REQUIRED"`},
+		{"", "totp", `"code":"STEP_UP_TOTP_REQUIRED"`},
+		{"yes", "", ""},
+		{"", "wrong", ""},
+	} {
 		r := httptest.NewRequest("POST", "/certificates/fixture/export-key", nil)
 		r.Header.Set("Test-Deny", tc.deny)
 		r.Header.Set("Test-Proof", tc.proof)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		if w.Code != 403 || strings.Contains(w.Body.String(), `"code":"STEP_UP_REQUIRED"`) != tc.challenge {
-			t.Fatal("wrong step-up denial contract", w.Code, w.Body.String())
+		if w.Code != 403 {
+			t.Fatalf("expected 403, got %d %s", w.Code, w.Body.String())
+		}
+		if tc.wantCode == "" && strings.Contains(w.Body.String(), `"code":`) {
+			t.Fatalf("unexpected challenge code: %s", w.Body.String())
+		}
+		if tc.wantCode != "" && !strings.Contains(w.Body.String(), tc.wantCode) {
+			t.Fatalf("expected %s, got %s", tc.wantCode, w.Body.String())
 		}
 	}
 }

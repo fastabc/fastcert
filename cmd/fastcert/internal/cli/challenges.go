@@ -47,6 +47,8 @@ func startHTTP01Server(addr string, handler http.Handler) (*challengeListener, e
 	}, nil
 }
 
+const maxTLSALPNConcurrentHandshakes = 32
+
 func startTLSALPN01Server(addr string, challenge func(*tls.ClientHelloInfo) (*tls.Certificate, error)) (*challengeListener, error) {
 	if strings.TrimSpace(addr) == "" {
 		addr = ":443"
@@ -56,6 +58,7 @@ func startTLSALPN01Server(addr string, challenge func(*tls.ClientHelloInfo) (*tl
 	if err != nil {
 		return nil, fmt.Errorf("listen TLS-ALPN-01 on %s: %w", addr, err)
 	}
+	sem := make(chan struct{}, maxTLSALPNConcurrentHandshakes)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -65,7 +68,16 @@ func startTLSALPN01Server(addr string, challenge func(*tls.ClientHelloInfo) (*tl
 			if err != nil {
 				return
 			}
+			select {
+			case sem <- struct{}{}:
+			default:
+				_ = conn.Close()
+				continue
+			}
+			wg.Add(1)
 			go func(c net.Conn) {
+				defer wg.Done()
+				defer func() { <-sem }()
 				defer c.Close()
 				_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 				if tc, ok := c.(*tls.Conn); ok {

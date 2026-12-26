@@ -2,7 +2,9 @@ package lego
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/fastabc/fastcert"
@@ -27,7 +29,10 @@ func (s *session) EnsureAccount(ctx context.Context) (string, error) {
 		if s.in.EABKID == "" || s.in.EABHMAC == "" {
 			return "", errors.New("lego: incomplete EAB credentials")
 		}
-		hmac := strings.NewReplacer("+", "-", "/", "_").Replace(strings.TrimSpace(s.in.EABHMAC))
+		hmac, err := normalizeEABHMAC(s.in.EABHMAC)
+		if err != nil {
+			return "", fmt.Errorf("lego: invalid EAB HMAC key: %w", err)
+		}
 		_, err = s.core.Accounts.NewEAB(ctx, account, s.in.EABKID, hmac)
 	} else {
 		_, err = s.core.Accounts.New(ctx, account)
@@ -160,4 +165,22 @@ func toOrder(o legoacme.ExtendedOrder) fastcert.Order {
 		CertificateURL: o.Certificate,
 		RetryAfter:     o.RetryAfter,
 	}
+}
+
+func normalizeEABHMAC(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("empty HMAC key")
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.RawURLEncoding,
+		base64.URLEncoding,
+		base64.RawStdEncoding,
+		base64.StdEncoding,
+	} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return base64.RawURLEncoding.EncodeToString(b), nil
+		}
+	}
+	return "", errors.New("not valid base64")
 }

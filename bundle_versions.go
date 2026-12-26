@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-const maxInlineVersionPrunes = 32
-
 // BundleVersion summarizes one archived adopted certificate bundle generation.
 // It never exposes raw private key bytes.
 type BundleVersion struct {
@@ -86,9 +84,10 @@ func (m *Manager) archiveBundleVersionTx(ctx context.Context, tx *storeTx, certI
 		return nil
 	}
 	excess := len(rows) - maxVersions
+	limit := m.maxBatchDeletes(8)
 	deleted := 0
 	for _, row := range rows {
-		if deleted >= excess || deleted >= maxInlineVersionPrunes {
+		if deleted >= excess || deleted >= limit {
 			break
 		}
 		if row.Key.Name == currentKey {
@@ -114,7 +113,7 @@ func (m *Manager) ListBundleVersions(ctx context.Context, certID string) ([]Bund
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	rows, err := m.ledger().ListPrefix(ctx, CollBundleVersions, bundleVersionPrefix(certID))
+	rows, err := m.ledgerFor(ctx).ListPrefix(ctx, CollBundleVersions, bundleVersionPrefix(certID))
 	if err != nil {
 		return nil, err
 	}
@@ -140,105 +139,50 @@ func (m *Manager) ListBundleVersions(ctx context.Context, certID string) ([]Bund
 	return out, nil
 }
 
-// GetBundleVersion returns a specific archived certificate bundle generation.
-// When includeKey is false, KeyPEM is cleared.
-func (m *Manager) GetBundleVersion(ctx context.Context, certID string, generation uint64, includeKey bool) (CertificateBundle, error) {
+// GetBundleVersion returns the public certificate chain for a specific archived
+// bundle generation. Private keys are always stripped; use ExportBundleVersionKey
+// for audited private-key retrieval.
+func (m *Manager) GetBundleVersion(ctx context.Context, certID string, generation uint64) (CertificateBundle, error) {
 	if !isSafeID(certID) || generation == 0 {
 		return CertificateBundle{}, fmt.Errorf("%w: invalid certificate id or generation", ErrValidation)
 	}
 	var saved archivedBundleRecord
-	if err := getJSON(ctx, m.ledger(), CollBundleVersions, bundleVersionKey(certID, generation), &saved); err != nil {
+	if err := getJSON(ctx, m.ledgerFor(ctx), CollBundleVersions, bundleVersionKey(certID, generation), &saved); err != nil {
 		return CertificateBundle{}, err
 	}
 	if saved.CertID != certID || saved.Generation != generation {
 		return CertificateBundle{}, ErrConflict
 	}
 	b := saved.Bundle
-	if !includeKey {
-		b.KeyPEM = nil
-	}
+	b.KeyPEM = nil
 	return b, nil
 }
 
-// RollbackBundleVersion restores an archived bundle generation as a new
-// monotonic CurrentGeneration, preserving forward-only generation ordering,
-// refreshing SNI serving, and emitting an audit event.
-func (m *Manager) RollbackBundleVersion(ctx context.Context, certID string, generation uint64) (CertificateRecord, error) {
+// ExportBundleVersionKey audits the request (fail-closed) and returns the
+// private key PEM for a specific archived bundle generation.
+func (m *Manager) ExportBundleVersionKey(ctx context.Context, certID string, generation uint64, actor string) ([]byte, error) {
 	if !isSafeID(certID) || generation == 0 {
-		return CertificateRecord{}, fmt.Errorf("%w: invalid certificate id or generation", ErrValidation)
+		return nil, fmt.Errorf("%w: invalid certificate id or generation", ErrValidation)
 	}
-	settings, err := m.GetSettings(ctx)
-	if err != nil {
-		return CertificateRecord{}, err
-	}
-	maxVersions := m.effectiveMaxBundleVersions(settings)
-	var updated CertificateRecord
-	err = m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "cert:"+certID); err != nil {
-			return err
-		}
-		var rec CertificateRecord
-		if err := readStoredCertificate(ctx, tx, certID, &rec); err != nil {
-			return err
-		}
-		if _, err := requireInactive(ctx, tx, rec); err != nil {
-			return err
-		}
-		var archived archivedBundleRecord
-		if err := getJSON(ctx, tx, CollBundleVersions, bundleVersionKey(certID, generation), &archived); err != nil {
-			return err
-		}
-		if archived.CertID != certID || archived.Generation != generation {
-			return ErrConflict
-		}
-		if rec.CurrentGeneration == ^uint64(0) {
-			return fmt.Errorf("%w: operation generation exhausted", ErrConflict)
-		}
-		now := m.now()
-		bundle := archived.Bundle
-		bundle.Generation = rec.CurrentGeneration + 1
-		checkRec := rec
-		checkRec.CurrentGeneration = bundle.Generation
-		checkRec.CurrentInfo = bundle.Info
-		if _, info, _, err := validateAdoptedBundle(checkRec, bundle, now); err != nil {
-			return err
-		} else {
-			bundle.Info = info
-		}
-		rec.CurrentGeneration = bundle.Generation
-		rec.CurrentInfo = bundle.Info
-		if archived.AdoptedSpec != "" {
-			rec.AdoptedSpec = archived.AdoptedSpec
-		}
-		rec.Status = StateAdopted
-		rec.LastError = ""
-		rec.UpdatedAt = now
-		if err := putJSON(ctx, tx, CollBundles, certID, bundle); err != nil {
-			return err
-		}
-		if err := putJSON(ctx, tx, CollCerts, certID, rec); err != nil {
-			return err
-		}
-		if err := m.archiveBundleVersionTx(ctx, tx, certID, rec.AdoptedSpec, bundle, now, maxVersions); err != nil {
-			return err
-		}
-		updated = rec
-		return nil
-	})
-	if err != nil {
-		return CertificateRecord{}, err
-	}
-	m.refreshAfterCommit(ctx)
-	_ = m.emitAudit(ctx, AuditEvent{
-		Action:  "certificate.rollback",
+	if err := m.emitAudit(ctx, AuditEvent{
+		Action:  "certificate.export_key",
 		CertID:  certID,
-		Outcome: "ok",
+		Actor:   actor,
+		Outcome: "requested",
 		Metadata: map[string]string{
-			"source_generation": strconv.FormatUint(generation, 10),
-			"new_generation":    strconv.FormatUint(updated.CurrentGeneration, 10),
+			"generation": strconv.FormatUint(generation, 10),
 		},
-	})
-	return updated, nil
+	}); err != nil {
+		return nil, err
+	}
+	var saved archivedBundleRecord
+	if err := getJSON(ctx, m.ledgerFor(ctx), CollBundleVersions, bundleVersionKey(certID, generation), &saved); err != nil {
+		return nil, err
+	}
+	if saved.CertID != certID || saved.Generation != generation {
+		return nil, ErrConflict
+	}
+	return append([]byte(nil), saved.Bundle.KeyPEM...), nil
 }
 
 func (m *Manager) pruneBundleVersions(ctx context.Context) error {
@@ -250,7 +194,7 @@ func (m *Manager) pruneBundleVersions(ctx context.Context) error {
 	if maxVersions <= 0 {
 		return nil
 	}
-	metas, err := m.ledger().ListMeta(ctx, CollBundleVersions)
+	metas, err := m.ledgerFor(ctx).ListMeta(ctx, CollBundleVersions)
 	if err != nil {
 		return err
 	}
@@ -262,6 +206,7 @@ func (m *Manager) pruneBundleVersions(ctx context.Context) error {
 		}
 		byCert[certID] = append(byCert[certID], meta.Key.Name)
 	}
+	chunkSize := m.maxBatchDeletes(4)
 	for certID, names := range byCert {
 		if len(names) <= maxVersions {
 			continue
@@ -271,8 +216,8 @@ func (m *Manager) pruneBundleVersions(ctx context.Context) error {
 		}
 		sort.Strings(names)
 		excess := names[:len(names)-maxVersions]
-		for lo := 0; lo < len(excess); lo += maxInlineVersionPrunes {
-			chunk := excess[lo:min(lo+maxInlineVersionPrunes, len(excess))]
+		for lo := 0; lo < len(excess); lo += chunkSize {
+			chunk := excess[lo:min(lo+chunkSize, len(excess))]
 			if err := m.withTx(ctx, func(tx *storeTx) error {
 				if err := tx.Fence(ctx, "cert:"+certID); err != nil {
 					return err

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/fastabc/fastcert"
 )
@@ -47,12 +46,15 @@ func (a *api) allowEAB(w http.ResponseWriter, r *http.Request, certID, action st
 	if !a.authorize(w, r, action, false) {
 		return false
 	}
-	if a.cfg.AuditHook != nil {
-		err := a.cfg.AuditHook(r.Context(), fastcert.AuditEvent{Action: action, CertID: certID, Actor: a.actor(r), Outcome: "requested", OccurredAt: time.Now().UTC(), Metadata: map[string]string{"change": edit.Action}})
-		if err != nil {
-			writeError(w, fastcert.ErrForbidden)
-			return false
-		}
+	if err := a.cfg.Manager.EmitAudit(r.Context(), fastcert.AuditEvent{
+		Action:   action,
+		CertID:   certID,
+		Actor:    a.actor(r),
+		Outcome:  "requested",
+		Metadata: map[string]string{"change": edit.Action},
+	}); err != nil {
+		writeError(w, fastcert.ErrForbidden)
+		return false
 	}
 	return true
 }

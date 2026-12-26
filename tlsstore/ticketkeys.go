@@ -1,19 +1,23 @@
 package tlsstore
 
 import (
-	"encoding/base64"
-	"encoding/hex"
+	"context"
 	"errors"
 	"fmt"
-	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/fsx"
 )
 
 // TicketKeySize is the fixed TLS session ticket key length expected by
 // crypto/tls.Config.SetSessionTicketKeys.
 const TicketKeySize = 32
+
+const maxTicketKeyFileBytes = 64 << 10
 
 // TicketKey is a fixed-size 32-byte TLS session ticket encryption key.
 type TicketKey [TicketKeySize]byte
@@ -22,39 +26,74 @@ type TicketKey [TicketKeySize]byte
 // clients can resume sessions across rotations without rebuilding *tls.Config.
 type TicketKeySource interface {
 	Load() []TicketKey
-	Reload() error
+	Reload(ctx context.Context) error
 	Path() string
 }
 
 type loaderTicketKeySource struct {
 	path   string
-	loader func() ([]byte, error)
+	loader func(context.Context) ([]byte, error)
 	mu     sync.Mutex
 	cur    atomic.Value // []TicketKey
 }
 
-// NewFileTicketKeySource constructs a TicketKeySource backed by a local file.
+// NewFileTicketKeySource constructs a TicketKeySource backed by a local file
+// enforced with bounded size, non-symlink regular file, 0600/0640 permissions,
+// and current-user or root ownership.
 func NewFileTicketKeySource(path string) (TicketKeySource, error) {
-	return newTicketKeySource(path, func() ([]byte, error) {
-		raw, err := os.ReadFile(path)
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return nil, errors.New("tlsstore/ticketkeys: empty file path")
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("tlsstore/ticketkeys: resolve path: %w", err)
+	}
+	return newTicketKeySource(context.Background(), abs, func(ctx context.Context) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		raw, err := fsx.ReadProtectedFile(abs, fsx.ReadPolicy{
+			MaxBytes:        maxTicketKeyFileBytes,
+			Permissions:     fsx.GroupReadable,
+			Owner:           fsx.OwnerCurrentUserOrRoot,
+			RequireNonEmpty: true,
+		})
 		if err != nil {
-			return nil, fmt.Errorf("tlsstore/ticketkeys: read %s: %w", path, err)
+			return nil, fmt.Errorf("tlsstore/ticketkeys: read protected file: %w", err)
 		}
 		return raw, nil
 	})
 }
 
-// NewBytesTicketKeySource constructs a TicketKeySource backed by an arbitrary byte loader.
+// NewBytesTicketKeySource constructs a TicketKeySource backed by a byte loader.
 func NewBytesTicketKeySource(loader func() ([]byte, error)) (TicketKeySource, error) {
-	return newTicketKeySource("", loader)
-}
-
-func newTicketKeySource(path string, loader func() ([]byte, error)) (TicketKeySource, error) {
 	if loader == nil {
 		return nil, errors.New("tlsstore/ticketkeys: nil loader")
 	}
+	return NewContextTicketKeySource(context.Background(), func(ctx context.Context) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return loader()
+	})
+}
+
+// NewContextTicketKeySource constructs a TicketKeySource backed by a
+// context-aware loader (for example a secret resolver or remote KMS).
+func NewContextTicketKeySource(ctx context.Context, loader func(context.Context) ([]byte, error)) (TicketKeySource, error) {
+	return newTicketKeySource(ctx, "", loader)
+}
+
+func newTicketKeySource(ctx context.Context, path string, loader func(context.Context) ([]byte, error)) (TicketKeySource, error) {
+	if loader == nil {
+		return nil, errors.New("tlsstore/ticketkeys: nil loader")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s := &loaderTicketKeySource{path: path, loader: loader}
-	if err := s.Reload(); err != nil {
+	if err := s.Reload(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -67,13 +106,20 @@ func (s *loaderTicketKeySource) Load() []TicketKey {
 	return v
 }
 
-func (s *loaderTicketKeySource) Reload() error {
+func (s *loaderTicketKeySource) Reload(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, err := s.loader()
+	raw, err := s.loader(ctx)
 	if err != nil {
 		return err
 	}
+	defer clear(raw)
 	keys, err := ParseTicketKeys(raw)
 	if err != nil {
 		return fmt.Errorf("tlsstore/ticketkeys: parse %s: %w", s.sourceName(), err)
@@ -93,12 +139,15 @@ func (s *loaderTicketKeySource) sourceName() string {
 }
 
 // ParseTicketKeys parses raw 32-byte key material or multi-line hex / base64
-// session ticket keys (ignoring blank lines and '#' comments).
+// session ticket keys (ignoring blank lines and '#' comments). All-zero keys
+// are rejected via fastkit/cryptox.
 func ParseTicketKeys(raw []byte) ([]TicketKey, error) {
 	if len(raw) == TicketKeySize {
-		var k TicketKey
-		copy(k[:], raw)
-		return []TicketKey{k}, nil
+		k, err := cryptox.DecodeKey32(raw)
+		if err != nil {
+			return nil, fmt.Errorf("tlsstore: invalid raw session ticket key: %w", err)
+		}
+		return []TicketKey{TicketKey(k)}, nil
 	}
 	var out []TicketKey
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -106,29 +155,16 @@ func ParseTicketKeys(raw []byte) ([]TicketKey, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		k, err := decodeOneTicketKey(line)
+		k, err := cryptox.ParseKey32String(line)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("tlsstore: invalid session ticket key: %w", err)
 		}
-		out = append(out, k)
+		out = append(out, TicketKey(k))
 	}
 	if len(out) == 0 {
 		return nil, errors.New("tlsstore: no valid session ticket keys")
 	}
 	return out, nil
-}
-
-func decodeOneTicketKey(s string) (TicketKey, error) {
-	var k TicketKey
-	if b, err := hex.DecodeString(s); err == nil && len(b) == TicketKeySize {
-		copy(k[:], b)
-		return k, nil
-	}
-	if b, err := base64.StdEncoding.DecodeString(s); err == nil && len(b) == TicketKeySize {
-		copy(k[:], b)
-		return k, nil
-	}
-	return k, fmt.Errorf("tlsstore: session ticket key must be 32 raw bytes, 64 hex chars, or 32-byte base64")
 }
 
 // TicketKeysAsBytes converts []TicketKey into the [][32]byte slice accepted by

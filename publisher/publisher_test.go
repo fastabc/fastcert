@@ -36,16 +36,13 @@ func TestVersionedAndFlatPublishers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := vp.Publish(ctx, base, "cert1", b1, "echo bad"); !errors.Is(err, fastcert.ErrValidation) {
-		t.Fatalf("expected reload_cmd rejection, got %v", err)
-	}
-	if _, err := vp.Publish(ctx, base, "cert1", b1, ""); err != nil {
+	if _, err := vp.Publish(ctx, base, "cert1", b1); err != nil {
 		t.Fatalf("Publish v1: %v", err)
 	}
-	if _, err := vp.Publish(ctx, base, "cert1", b2, ""); err != nil {
+	if _, err := vp.Publish(ctx, base, "cert1", b2); err != nil {
 		t.Fatalf("Publish v2: %v", err)
 	}
-	if _, err := vp.Publish(ctx, base, "cert1", b3, ""); err != nil {
+	if _, err := vp.Publish(ctx, base, "cert1", b3); err != nil {
 		t.Fatalf("Publish v3: %v", err)
 	}
 	entries, err := os.ReadDir(filepath.Join(base, "cert1", "versions"))
@@ -67,7 +64,7 @@ func TestVersionedAndFlatPublishers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := blockedVP.Publish(ctx, base, "cert-blocked", b1, ""); err == nil {
+	if _, err := blockedVP.Publish(ctx, base, "cert-blocked", b1); err == nil {
 		t.Fatal("expected fail-closed audit error")
 	}
 

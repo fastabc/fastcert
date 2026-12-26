@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert/tlsstore"
+	"github.com/fastabc/fastkit/objstore"
 )
 
 // GetBundle returns the adopted certificate bundle for certID.
@@ -41,11 +42,14 @@ func (m *Manager) ExportKey(ctx context.Context, certID, actor string) ([]byte, 
 	return append([]byte(nil), b.KeyPEM...), nil
 }
 
-// WithPublishedBundle fences an explicit local publication against concurrent
-// adoption, deletion and reset. The callback must not reenter Manager/Store.
-// Its own external file writes must be idempotent and independently atomic.
+// WithPublishedBundle validates an adopted certificate bundle from one coherent
+// objstore.View, invokes fn, and atomically verifies that neither the record nor
+// bundle revision changed during publication (compatible with read-only stores).
+// Because verification is optimistic, concurrent writers targeting non-versioned
+// directories should serialize with a destination lock or use VersionedPublisher.
+// The callback must not reenter Manager/Store and its file writes must be atomic.
 func (m *Manager) WithPublishedBundle(ctx context.Context, id string, expectedGeneration uint64, expectedFingerprint string, includeKey bool, actor string, fn func(context.Context, CertificateBundle) error) error {
-	if expectedGeneration == 0 || expectedFingerprint == "" || fn == nil {
+	if !isSafeID(id) || expectedGeneration == 0 || expectedFingerprint == "" || fn == nil {
 		return ErrValidation
 	}
 	if includeKey {
@@ -53,34 +57,59 @@ func (m *Manager) WithPublishedBundle(ctx context.Context, id string, expectedGe
 			return err
 		}
 	}
-	return m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "cert:"+id); err != nil {
-			return err
+	st := m.storeFor(ctx)
+	certRng := objstore.Range{Scope: m.storeScope, Kind: CollCerts, NamePrefix: id}
+	bundleRng := objstore.Range{Scope: m.storeScope, Kind: CollBundles, NamePrefix: id}
+	view, err := st.View(ctx, []objstore.Range{certRng, bundleRng})
+	if err != nil {
+		return translateStoreErr(err)
+	}
+	certObj, ok := findExactObject(view.Objects[certRng], id)
+	if !ok {
+		return ErrNotFound
+	}
+	var rec CertificateRecord
+	if err := decodeStoredCertificate(certObj.Data, id, &rec); err != nil {
+		return err
+	}
+	if rec.CurrentGeneration != expectedGeneration || !strings.EqualFold(rec.CurrentInfo.SHA256Fingerprint, expectedFingerprint) {
+		return ErrPreconditionFailed
+	}
+	bundleObj, ok := findExactObject(view.Objects[bundleRng], id)
+	if !ok {
+		return ErrNotFound
+	}
+	var bundle CertificateBundle
+	if err := unmarshalJSON(bundleObj.Data, &bundle); err != nil {
+		return err
+	}
+	if _, info, _, err := validateAdoptedBundle(rec, bundle, m.now()); err != nil {
+		return err
+	} else {
+		bundle.Info = info
+	}
+	if !includeKey {
+		bundle.KeyPEM = nil
+	}
+	if err := fn(ctx, bundle); err != nil {
+		return err
+	}
+	checks := []objstore.Change{
+		{CheckOnly: true, Object: objstore.Object{Key: certObj.Key, Revision: certObj.Revision}},
+		{CheckOnly: true, Object: objstore.Object{Key: bundleObj.Key, Revision: bundleObj.Revision}},
+	}
+	sortChanges(checks)
+	_, err = st.Apply(ctx, checks)
+	return translateStoreErr(err)
+}
+
+func findExactObject(objs []objstore.Object, name string) (objstore.Object, bool) {
+	for _, o := range objs {
+		if o.Key.Name == name {
+			return o, true
 		}
-		var rec CertificateRecord
-		if err := readStoredCertificate(ctx, tx, id, &rec); err != nil {
-			return err
-		}
-		if rec.CurrentGeneration != expectedGeneration || !strings.EqualFold(rec.CurrentInfo.SHA256Fingerprint, expectedFingerprint) {
-			return ErrPreconditionFailed
-		}
-		var bundle CertificateBundle
-		if err := getJSON(ctx, tx, CollBundles, id, &bundle); err != nil {
-			return err
-		}
-		if _, info, _, err := validateAdoptedBundle(rec, bundle, m.now()); err != nil {
-			return err
-		} else {
-			bundle.Info = info
-		}
-		if !includeKey {
-			bundle.KeyPEM = nil
-		}
-		if err := fn(ctx, bundle); err != nil {
-			return err
-		}
-		return tx.checkReadSet(ctx)
-	})
+	}
+	return objstore.Object{}, false
 }
 
 // servingWindow is derived from a structurally verified bundle, not its

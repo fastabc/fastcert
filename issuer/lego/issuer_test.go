@@ -19,10 +19,7 @@ func TestIssuerRejectsPlainHTTPByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	iss := lego.NewIssuer(lego.WithNetworkStack(fastcert.NetworkStackIPv4Only))
-	if stack, locked := iss.NetworkStackPolicy(); !locked || stack != fastcert.NetworkStackIPv4Only {
-		t.Fatalf("unexpected stack policy: %v %v", stack, locked)
-	}
+	iss := lego.NewIssuer()
 	_, err = iss.Open(context.Background(), fastcert.AccountInput{
 		DirectoryURL: "http://127.0.0.1:9999/dir",
 		Key:          key,

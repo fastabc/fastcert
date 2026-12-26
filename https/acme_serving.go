@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,7 +22,6 @@ import (
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/encrypted"
-	"github.com/fastabc/fastkit/objstore/file"
 )
 
 type verifiedBundle struct {
@@ -59,7 +59,7 @@ type acmeSource struct {
 	httpServer *http.Server
 	wg         sync.WaitGroup
 	closeOnce  sync.Once
-	rawStore   *file.Store
+	rawStore   io.Closer
 	encStore   *encrypted.Store
 	keyRing    *cryptox.StaticKeyRing
 	store      objstore.Store
@@ -101,25 +101,18 @@ func (a *acmeSource) configureTLS(base *tls.Config) *tls.Config {
 	if a.challenge != fastcert.ChallengeTLSALPN01 {
 		return base
 	}
-	out := base.Clone()
-	previous := out.GetConfigForClient
-	challenge := &tls.Config{MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true, NextProtos: []string{acmeALPN}, GetCertificate: a.m.ACMEChallenge}
-	out.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+	cfg := tlsstore.InstallACMEHandshake(base, a.m.ACMEChallenge)
+	inner := cfg.GetConfigForClient
+	cfg.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
 		if h == nil {
 			return nil, errors.New("https: invalid TLS client hello")
 		}
-		if slices.Contains(h.SupportedProtos, acmeALPN) {
-			if len(h.SupportedProtos) != 1 || a.slot(h.ServerName) == nil {
-				return nil, errors.New("https: invalid ACME challenge handshake")
-			}
-			return challenge, nil
+		if slices.Contains(h.SupportedProtos, acmeALPN) && a.slot(h.ServerName) == nil {
+			return nil, errors.New("https: invalid ACME challenge handshake")
 		}
-		if previous != nil {
-			return previous(h)
-		}
-		return nil, nil
+		return inner(h)
 	}
-	return out
+	return cfg
 }
 func (a *acmeSource) checkBundle(host string, b fastcert.CertificateBundle) (*verifiedBundle, error) {
 	pair, e := tlsstore.ParseKeyPairStrict(b.FullchainPEM, b.KeyPEM)

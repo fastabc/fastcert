@@ -127,7 +127,7 @@ go build -tags fastcert_acme ./...
 go build -tags fastcert_acme,dns_cloudflare ./...
 ```
 
-预建绝对路径的 `state_dir`（非软链），须由运行服务的有效 UID 持有，权限 0700。一次性安全生成持久的 seal-key 文件，包含恰好 32 字节原始密码学随机数据，不是 hex/Base64 字符串。密钥文件使用绝对路径、可信父目录、所有者 0400 或 0600 权限。在 Unix 上，**仅首次初始化时**，由服务账号在预先保护好的父目录中执行：
+预建绝对路径的 `state_dir`（非软链），须由运行服务的有效 UID 持有，权限 0700。一次性安全生成持久的 seal-key 文件，包含非零 32 字节密钥（支持原始 32 字节、64 位十六进制或 Base64，通过 `cryptox.ReadKey32File` 读取）。密钥文件使用绝对路径、可信父目录、所有者 0400 或 0600 权限。在 Unix 上，**仅首次初始化时**，由服务账号在预先保护好的父目录中执行：
 
 ```sh
 (umask 077; set -C; head -c 32 /dev/urandom > /etc/app/acme-seal.key)

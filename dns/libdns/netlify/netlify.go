@@ -3,8 +3,6 @@
 package netlify
 
 import (
-	"strings"
-
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/libdns/netlify"
@@ -24,20 +22,11 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 // New constructs a Netlify DNS fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
 	return clibdns.NewProvider(&netlify.Provider{
-		PersonalAccessToken: cred(creds, "personal_access_token", "api_token", "token"),
+		PersonalAccessToken: clibdns.Credential(creds, "personal_access_token", "api_token", "token"),
 	})
 }
 
 // Register adds Netlify DNS to the dns/libdns registry.
 func Register() error {
 	return clibdns.Register(Descriptor(), New)
-}
-
-func cred(creds map[string]string, keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(creds[k]); v != "" {
-			return v
-		}
-	}
-	return ""
 }

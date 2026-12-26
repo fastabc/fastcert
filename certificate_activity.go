@@ -5,8 +5,6 @@ import (
 	"errors"
 	"slices"
 	"time"
-
-	"github.com/fastabc/fastkit/objstore"
 )
 
 // CertificateActivity is a read-only observation, not authority to start,
@@ -34,19 +32,19 @@ type observedRun struct {
 }
 
 func (m *Manager) observeCertificate(rec CertificateRecord, prev observedRun, now time.Time) CertificateActivity {
-	result := CertificateActivity{Activity: "idle"}
+	result := CertificateActivity{Activity: ActivityIdle}
 	if rec.LastRunID != "" {
 		if rec.LastRunID != prev.OperationID || prev.CertID != rec.ID {
-			return CertificateActivity{Activity: "unavailable"}
+			return CertificateActivity{Activity: ActivityUnavailable}
 		}
 		switch prev.State {
 		case StateAccepted, StateIssuing, StateCandidate, StateDeploying:
-			result.Activity = "active"
+			result.Activity = ActivityActive
 		case StateIssueFailed, StateDeployFailed, StateUnknown:
-			result.Activity = "attention"
+			result.Activity = ActivityAttention
 		case StateAdopted, StateSuperseded:
 		default:
-			return CertificateActivity{Activity: "unavailable"}
+			return CertificateActivity{Activity: ActivityUnavailable}
 		}
 		result.RunState = prev.State
 	}
@@ -64,9 +62,9 @@ func (m *Manager) observeCertificate(rec CertificateRecord, prev observedRun, no
 	return result
 }
 
-// LatestActivities returns one observation per input in the same order. For
-// custom stores Get is sufficient; stores with GetMany can read 100 IDs at a
-// time. A missing or foreign operation produces "unavailable", never idle.
+// LatestActivities returns one observation per input in the same order using
+// bounded snapshot views of up to 100 operation IDs per chunk. A missing or
+// foreign operation produces ActivityUnavailable, never ActivityIdle.
 func (m *Manager) LatestActivities(ctx context.Context, certs []CertificateRecord) ([]CertificateActivity, error) {
 	out := make([]CertificateActivity, 0, len(certs))
 	now := m.now()
@@ -75,67 +73,39 @@ func (m *Manager) LatestActivities(ctx context.Context, certs []CertificateRecor
 			return nil, err
 		}
 		ids := make([]string, 0, len(chunk))
-		want := make(map[string]bool, len(chunk))
+		seen := make(map[string]bool, len(chunk))
 		for _, rec := range chunk {
-			if rec.LastRunID != "" && !want[rec.LastRunID] {
-				want[rec.LastRunID] = true
+			if rec.LastRunID != "" && !seen[rec.LastRunID] {
+				seen[rec.LastRunID] = true
 				ids = append(ids, rec.LastRunID)
 			}
 		}
 		found := make(map[string]observedRun, len(ids))
 		if len(ids) != 0 {
-			rows, err := getBatch(ctx, m.store, m.storeScope, CollOperations, ids)
-			if err != nil {
-				return nil, err
-			}
-			for _, row := range rows {
-				if row.Key.Normalized().Scope != m.storeScope || row.Key.Kind != CollOperations || !want[row.Key.Name] {
+			adapter := storeAdapter{store: m.storeFor(ctx), scope: m.storeScope}
+			for _, id := range ids {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				row, err := adapter.Get(ctx, CollOperations, id)
+				if errors.Is(err, ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				if row.Key.Normalized().Scope != m.storeScope || row.Key.Kind != CollOperations || row.Key.Name != id {
 					return nil, ErrConflict
 				}
-				delete(want, row.Key.Name) // rejects duplicate and out-of-request rows
 				var op observedRun
-				if unmarshalJSON(row.Data, &op) == nil && op.OperationID == row.Key.Name {
-					found[row.Key.Name] = op
+				if unmarshalJSON(row.Data, &op) == nil && op.OperationID == id {
+					found[id] = op
 				}
 			}
 		}
 		for _, rec := range chunk {
 			out = append(out, m.observeCertificate(rec, found[rec.LastRunID], now))
 		}
-	}
-	return out, nil
-}
-
-func getBatch(ctx context.Context, s objstore.Store, scope, collection string, ids []string) ([]objstore.Object, error) {
-	if b, ok := s.(BatchGetter); ok {
-		keys := make([]objstore.Key, len(ids))
-		for i, id := range ids {
-			keys[i] = objstore.Key{Scope: scope, Kind: collection, Name: id}
-		}
-		rows, err := b.GetMany(ctx, keys)
-		if err != nil {
-			return nil, translateStoreErr(err)
-		}
-		return rows, nil
-	}
-	adapter := storeAdapter{store: s, scope: scope}
-	return collectBatch(ctx, ids, func(id string) (objstore.Object, error) { return adapter.Get(ctx, collection, id) })
-}
-
-func collectBatch(ctx context.Context, ids []string, get func(string) (objstore.Object, error)) ([]objstore.Object, error) {
-	out := make([]objstore.Object, 0, len(ids))
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		r, err := get(id)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
 	}
 	return out, nil
 }

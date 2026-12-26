@@ -94,20 +94,18 @@ func (m *Manager) DNSProviders() []DNSProviderDescriptor {
 }
 
 type resolvedDNSProvider struct {
-	provider           DNSProvider
-	name               string
-	credentialRevision uint64
-	credentialVersion  string
-	stateful           bool
+	provider          DNSProvider
+	name              string
+	credentialVersion string
+	stateful          bool
 }
 
 func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, credentialID string) (resolvedDNSProvider, error) {
 	key, factory, desc := m.dnsRegistry.Resolve(providerName)
 	creds := map[string]string{}
-	var revision uint64
 	var version string
 	if credentialID != "" {
-		row, err := m.ledger().Get(ctx, CollDNSCreds, credentialID)
+		row, err := m.ledgerFor(ctx).Get(ctx, CollDNSCreds, credentialID)
 		if errors.Is(err, ErrNotFound) {
 			return resolvedDNSProvider{}, ErrDNSUnavailable
 		}
@@ -129,7 +127,6 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 		if err != nil {
 			return resolvedDNSProvider{}, err
 		}
-		revision = uint64(row.Revision)
 		version = rec.Version
 	}
 	if key == "" || factory == nil {
@@ -146,7 +143,7 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 	if sp, ok := prov.(DNSStatefulProvider); ok {
 		stateful = sp.StatefulOnly()
 	}
-	return resolvedDNSProvider{provider: prov, name: key, credentialRevision: revision, credentialVersion: version, stateful: stateful}, nil
+	return resolvedDNSProvider{provider: prov, name: key, credentialVersion: version, stateful: stateful}, nil
 }
 
 // SaveDNSCredential creates or fully replaces fields in an existing profile.
@@ -183,9 +180,6 @@ func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecor
 		return RedactedDNSCredential{}, err
 	}
 	err = m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "dns_credential:"+rec.ID); err != nil {
-			return err
-		}
 		var previous DNSCredentialRecord
 		row, err := tx.Get(ctx, CollDNSCreds, rec.ID)
 		exists := err == nil
@@ -293,9 +287,6 @@ func (m *Manager) deleteDNSCredential(ctx context.Context, id, expected string, 
 		return fmt.Errorf("%w: invalid credential id", ErrValidation)
 	}
 	return m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "dns_credential:"+id); err != nil {
-			return err
-		}
 		if conditional {
 			row, err := tx.Get(ctx, CollDNSCreds, id)
 			if err != nil {

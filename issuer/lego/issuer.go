@@ -28,26 +28,13 @@ func WithAllowInsecureHTTP(allow bool) Option {
 	return func(i *Issuer) { i.allowHTTP = allow }
 }
 
-// WithNetworkStack locks outbound IP family preference at the host level.
-func WithNetworkStack(stack fastcert.NetworkStack) Option {
-	return func(i *Issuer) {
-		if norm, ok := fastcert.NormalizeNetworkStack(string(stack)); ok {
-			i.hostStack = norm
-		}
-	}
-}
-
 // Issuer opens lego v5 ACME v2 sessions using Manager's guarded HTTP client.
 type Issuer struct {
 	userAgent string
 	allowHTTP bool
-	hostStack fastcert.NetworkStack
 }
 
-var (
-	_ fastcert.Issuer             = (*Issuer)(nil)
-	_ fastcert.NetworkStackIssuer = (*Issuer)(nil)
-)
+var _ fastcert.Issuer = (*Issuer)(nil)
 
 // NewIssuer constructs a lego v5 compatibility issuer.
 func NewIssuer(opts ...Option) *Issuer {
@@ -58,14 +45,6 @@ func NewIssuer(opts ...Option) *Issuer {
 		}
 	}
 	return iss
-}
-
-// NetworkStackPolicy implements fastcert.NetworkStackIssuer.
-func (i *Issuer) NetworkStackPolicy() (fastcert.NetworkStack, bool) {
-	if i.hostStack != "" {
-		return i.hostStack, true
-	}
-	return fastcert.NetworkStackAuto, false
 }
 
 // Open validates directory endpoints and returns a Session backed by lego/v5.

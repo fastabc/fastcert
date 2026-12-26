@@ -92,28 +92,49 @@ func (p *FlatPublisher) ExportCertificate(ctx context.Context, domain string, ce
 	if err := os.MkdirAll(p.root, 0o750); err != nil {
 		return "", err
 	}
-	if err := requireFlatDirectory(p.root); err != nil {
+	rootInfo, err := requireFlatDirectory(p.root)
+	if err != nil {
 		return "", err
 	}
-	if err := os.Mkdir(dir, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+	rootOwner, err := targetDirOwner(rootInfo)
+	if err != nil {
 		return "", err
 	}
-	if err := requireFlatDirectory(dir); err != nil {
+	if err := os.Mkdir(dir, 0o750); err == nil {
+		if chownErr := chownPath(dir, rootOwner); chownErr != nil {
+			return "", chownErr
+		}
+		if syncErr := syncFlatDir(p.root); syncErr != nil {
+			return "", syncErr
+		}
+	} else if !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	dirInfo, err := requireFlatDirectory(dir)
+	if err != nil {
+		return "", err
+	}
+	owner, err := targetDirOwner(dirInfo)
+	if err != nil {
 		return "", err
 	}
 
-	lock, err := fsx.AcquireLockContext(ctx, filepath.Join(p.root, ".export-"+safeName+".lock"), 10*time.Millisecond)
+	lockPath := filepath.Join(p.root, ".export-"+safeName+".lock")
+	lock, err := fsx.AcquireLockContext(ctx, lockPath, 10*time.Millisecond)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = lock.Release() }()
+	if rootOwner.inherit {
+		_ = chownPath(lockPath, rootOwner)
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if flatMatches(dir, files) {
+	if flatMatches(dir, files, owner) {
 		return digest, nil
 	}
-	if err := commitFlatWithRollback(dir, files, os.Rename); err != nil {
+	if err := commitFlatWithRollback(dir, files, owner, os.Rename); err != nil {
 		return "", err
 	}
 	return digest, nil
@@ -125,7 +146,7 @@ type flatFile struct {
 	mode os.FileMode
 }
 
-func commitFlatWithRollback(dir string, files []flatFile, rename func(string, string) error) error {
+func commitFlatWithRollback(dir string, files []flatFile, owner dirOwner, rename func(string, string) error) error {
 	staged := make([]*fsx.StagedFile, len(files))
 	backups := make([]*fsx.StagedFile, len(files))
 	defer func() {
@@ -152,12 +173,20 @@ func commitFlatWithRollback(dir string, files []flatFile, rename func(string, st
 			if berr != nil {
 				return berr
 			}
+			if err := chownPath(b.TempPath(), owner); err != nil {
+				b.Discard()
+				return err
+			}
 			backups[i] = b
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		s, err := fsx.StageFileAtomic(target, f.data, fsx.WriteOptions{Perm: f.mode, SyncFile: true, SyncDir: true})
 		if err != nil {
+			return err
+		}
+		if err := chownPath(s.TempPath(), owner); err != nil {
+			s.Discard()
 			return err
 		}
 		staged[i] = s
@@ -179,6 +208,13 @@ func commitFlatWithRollback(dir string, files []flatFile, rename func(string, st
 		}
 		staged[i] = nil
 	}
+	return syncFlatDir(dir)
+}
+
+func syncFlatDir(dir string) error {
+	if err := fsx.SyncDir(dir); err != nil && !errors.Is(err, errors.ErrUnsupported) {
+		return err
+	}
 	return nil
 }
 
@@ -193,24 +229,24 @@ func flatDigest(cert, key []byte) string {
 // A flat export is operator-managed, even though it does not expose the
 // versioned publisher's multi-root configuration. Do not create or update
 // a mirror through a symbolic-link destination or writable shared directory.
-func requireFlatDirectory(path string) error {
+func requireFlatDirectory(path string) (os.FileInfo, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !st.IsDir() || !ownedDirectory(st) || !fsx.PermissionsAllow(st.Mode(), fsx.OperatorManaged) {
-		return os.ErrPermission
+		return nil, os.ErrPermission
 	}
-	return nil
+	return st, nil
 }
 
-func readFlatFile(path string) ([]byte, os.FileMode, error) {
+func readFlatFile(path string) ([]byte, os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, 0, fmt.Errorf("publisher: %s is not a regular file", filepath.Base(path))
+		return nil, nil, fmt.Errorf("publisher: %s is not a regular file", filepath.Base(path))
 	}
 	var limit int64
 	switch filepath.Base(path) {
@@ -221,17 +257,22 @@ func readFlatFile(path string) ([]byte, os.FileMode, error) {
 	case flatRevisionFile:
 		limit = 2*sha256.Size + 1
 	default:
-		return nil, 0, os.ErrInvalid
+		return nil, nil, os.ErrInvalid
 	}
 	data, err := fsx.ReadFileWithin(filepath.Dir(path), filepath.Base(path), limit)
-	return data, info.Mode().Perm(), err
+	return data, info, err
 }
 
-func flatMatches(dir string, files []flatFile) bool {
+func flatMatches(dir string, files []flatFile, owner dirOwner) bool {
 	for i := len(files) - 1; i >= 0; i-- {
 		f := files[i]
-		have, mode, err := readFlatFile(filepath.Join(dir, f.name))
-		match := err == nil && bytes.Equal(have, f.data) && fsx.PermissionsAllow(mode, fsx.OperatorManaged) &&
+		have, info, err := readFlatFile(filepath.Join(dir, f.name))
+		mode := os.FileMode(0)
+		if info != nil {
+			mode = info.Mode().Perm()
+		}
+		match := err == nil && bytes.Equal(have, f.data) && fileOwnerMatches(info, owner) &&
+			fsx.PermissionsAllow(mode, fsx.OperatorManaged) &&
 			(f.name != flatKeyFile || runtime.GOOS == "windows" || mode&0o077 == 0)
 		clear(have)
 		if !match {

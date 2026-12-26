@@ -1,18 +1,18 @@
 package fastcert
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // ensureBootstrapSelfSigned idempotently creates a short-lived self-signed localhost
 // certificate when WithBootstrapSelfSigned(true) is set and the store has no certificates.
 func (m *Manager) ensureBootstrapSelfSigned(ctx context.Context) error {
 	existing, err := m.List(ctx)
-	if err != nil {
+	if err != nil || len(existing) > 0 {
 		return err
 	}
-	if len(existing) > 0 {
-		return nil
-	}
-	_, err = m.Configure(ctx, CertificateRecord{
+	_, err = m.CreateCertificate(ctx, CertificateRecord{
 		ID:        "bootstrap",
 		Name:      "Bootstrap Self-Signed",
 		Domains:   []string{"localhost"},
@@ -21,7 +21,10 @@ func (m *Manager) ensureBootstrapSelfSigned(ctx context.Context) error {
 		KeyType:   KeyTypeEC256,
 		AutoRenew: false,
 		Enabled:   true,
-	})
+	}, nil)
+	if errors.Is(err, ErrConflict) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -29,5 +32,8 @@ func (m *Manager) ensureBootstrapSelfSigned(ctx context.Context) error {
 		Trigger: "bootstrap",
 		Purpose: "bootstrap",
 	})
+	if errors.Is(err, ErrConflict) {
+		return nil
+	}
 	return err
 }

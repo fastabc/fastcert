@@ -4,7 +4,6 @@ package route53
 
 import (
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/fastabc/fastcert"
@@ -35,37 +34,23 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 
 // New constructs a Route 53 fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
-	maxRetries, _ := strconv.Atoi(cred(creds, "max_retries"))
-	maxWait, _ := time.ParseDuration(cred(creds, "route53_max_wait"))
+	maxRetries, _ := strconv.Atoi(clibdns.Credential(creds, "max_retries"))
+	maxWait, _ := time.ParseDuration(clibdns.Credential(creds, "route53_max_wait"))
 	return clibdns.NewProvider(&route53.Provider{
-		Region:                  cred(creds, "region"),
-		Profile:                 cred(creds, "profile"),
-		AccessKeyId:             cred(creds, "access_key_id", "accessKeyID", "accessKeyId"),
-		SecretAccessKey:         cred(creds, "secret_access_key", "secretAccessKey"),
-		SessionToken:            cred(creds, "session_token", "token"),
+		Region:                  clibdns.Credential(creds, "region"),
+		Profile:                 clibdns.Credential(creds, "profile"),
+		AccessKeyId:             clibdns.Credential(creds, "access_key_id", "accessKeyID", "accessKeyId"),
+		SecretAccessKey:         clibdns.Credential(creds, "secret_access_key", "secretAccessKey"),
+		SessionToken:            clibdns.Credential(creds, "session_token", "token"),
 		MaxRetries:              maxRetries,
 		Route53MaxWait:          maxWait,
-		WaitForRoute53Sync:      parseBool(cred(creds, "wait_for_route53_sync")),
-		SkipRoute53SyncOnDelete: parseBool(cred(creds, "skip_route53_sync_on_delete")),
-		HostedZoneID:            cred(creds, "hosted_zone_id", "zone_id"),
+		WaitForRoute53Sync:      clibdns.ParseBool(clibdns.Credential(creds, "wait_for_route53_sync")),
+		SkipRoute53SyncOnDelete: clibdns.ParseBool(clibdns.Credential(creds, "skip_route53_sync_on_delete")),
+		HostedZoneID:            clibdns.Credential(creds, "hosted_zone_id", "zone_id"),
 	})
 }
 
 // Register adds Route 53 to the dns/libdns registry.
 func Register() error {
 	return clibdns.Register(Descriptor(), New)
-}
-
-func cred(creds map[string]string, keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(creds[k]); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func parseBool(v string) bool {
-	b, _ := strconv.ParseBool(strings.TrimSpace(v))
-	return b
 }

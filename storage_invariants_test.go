@@ -1,0 +1,366 @@
+package fastcert
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/memory"
+)
+
+type limitedTxStore struct {
+	objstore.Store
+	maxChanges  int
+	maxObserved atomic.Int32
+}
+
+func (s *limitedTxStore) MaxTransactionChanges() int { return s.maxChanges }
+
+func (s *limitedTxStore) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
+	n := int32(len(changes))
+	for {
+		cur := s.maxObserved.Load()
+		if n <= cur || s.maxObserved.CompareAndSwap(cur, n) {
+			break
+		}
+	}
+	if len(changes) > s.maxChanges {
+		return 0, objstore.ErrTransactionTooLarge
+	}
+	return s.Store.Apply(ctx, changes)
+}
+
+func TestDeleteAndPruneRespectTransactionLimiterAndCleanFence(t *testing.T) {
+	ctx := t.Context()
+	base := memory.New()
+	limited := &limitedTxStore{Store: base, maxChanges: 10}
+	m, err := New(WithStore(limited), WithMaxBundleVersions(25))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Configure(ctx, CertificateRecord{
+		ID: "big", Domains: []string{"big.example.test"}, CA: CASelfSigned, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 25 {
+		if _, err := m.Issue(ctx, "big", IssueOptions{Force: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Shrink retention and verify pruneBundleVersions obeys TransactionLimiter.
+	m.maxBundleVersions = 12
+	if err := m.pruneBundleVersions(ctx); err != nil {
+		t.Fatalf("pruneBundleVersions under limiter: %v", err)
+	}
+	if err := m.Delete(ctx, "big"); err != nil {
+		t.Fatalf("Delete under limiter: %v", err)
+	}
+	if got := int(limited.maxObserved.Load()); got > 10 {
+		t.Fatalf("Apply exceeded TransactionLimiter: maxObserved=%d > 10", got)
+	}
+	versions, err := m.ListBundleVersions(ctx, "big")
+	if err != nil || len(versions) != 0 {
+		t.Fatalf("expected 0 bundle versions after delete, got %d (err=%v)", len(versions), err)
+	}
+	fences, err := base.List(ctx, objstore.Range{Scope: objstore.DefaultScope, Kind: CollFences})
+	if err != nil || len(fences) != 0 {
+		t.Fatalf("expected CollFences cleaned up after delete, got %d (err=%v)", len(fences), err)
+	}
+}
+
+type interceptOwnershipStore struct {
+	objstore.Store
+	onCertGet func()
+	applyCnt  atomic.Int32
+}
+
+func (s *interceptOwnershipStore) Get(ctx context.Context, key objstore.Key) (objstore.Object, error) {
+	obj, err := s.Store.Get(ctx, key)
+	if err == nil && key.Kind == CollCerts && s.onCertGet != nil {
+		fn := s.onCertGet
+		s.onCertGet = nil
+		fn()
+	}
+	return obj, err
+}
+
+func (s *interceptOwnershipStore) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
+	s.applyCnt.Add(1)
+	return s.Store.Apply(ctx, changes)
+}
+
+func TestAssertOwnershipEnforcesAtomicReadSet(t *testing.T) {
+	ctx := t.Context()
+	base := memory.New()
+	st := &interceptOwnershipStore{Store: base}
+	m, err := New(WithStore(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureTestCert(t, m, "own", true)
+	run := &flight{manager: m}
+	runCtx, done, err := run.beginIssue(ctx, "own", IssueOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+
+	beforeApplies := st.applyCnt.Load()
+	// Between CollCerts Get and CollOperations Get, mutate CollCerts to a newer config & run.
+	st.onCertGet = func() {
+		rec, err := m.Get(ctx, "own")
+		if err != nil {
+			return
+		}
+		rec.LastRunID = "hijacked"
+		rec.CurrentGeneration = 2
+		_ = putJSON(ctx, storeAdapter{store: base, scope: objstore.DefaultScope}, CollCerts, "own", rec)
+	}
+	if err := run.assertOwnership(runCtx); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict from atomic read-set check, got %v", err)
+	}
+	if st.applyCnt.Load() <= beforeApplies {
+		t.Fatal("assertOwnership skipped Apply(CheckOnly)")
+	}
+}
+
+func TestMaintenanceLeaseIsolatedByStoreScopeAndFenced(t *testing.T) {
+	ctx := t.Context()
+	shared := memory.New()
+	enteredA, releaseA := make(chan struct{}), make(chan struct{})
+	enteredB := make(chan struct{})
+
+	mA, err := New(WithStore(shared), WithStoreScope("tenant-a"), WithDeployHook(func(ctx context.Context, r DeployRequest) (DeployReceipt, error) {
+		close(enteredA)
+		<-releaseA
+		return DeployReceipt{OperationID: r.OperationID, Generation: r.Generation, SHA256Fingerprint: r.Bundle.Info.SHA256Fingerprint}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mB, err := New(WithStore(shared), WithStoreScope("tenant-b"), WithDeployHook(func(ctx context.Context, r DeployRequest) (DeployReceipt, error) {
+		close(enteredB)
+		return DeployReceipt{OperationID: r.OperationID, Generation: r.Generation, SHA256Fingerprint: r.Bundle.Info.SHA256Fingerprint}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureTestCert(t, mA, "a", true)
+	configureTestCert(t, mB, "b", true)
+
+	doneA := make(chan error, 1)
+	go func() { doneA <- mA.runMaintenanceLeader(ctx) }()
+	<-enteredA
+
+	// Tenant B must run maintenance concurrently without blocking on tenant A's lease.
+	if err := mB.runMaintenanceLeader(ctx); err != nil {
+		close(releaseA)
+		t.Fatalf("tenant-b maintenance blocked or failed: %v", err)
+	}
+	<-enteredB
+
+	// Hijack tenant-a's lease via a second holder after expiry to confirm Store.Fenced rejects stale writes.
+	ls, ok := objstore.LeaseStoreOf(shared)
+	if !ok {
+		close(releaseA)
+		t.Fatal("expected LeaseStore")
+	}
+	if _, acquired, err := ls.AcquireLease(ctx, objstore.LeaseRequest{
+		Name:   mA.maintenanceLeaseName(),
+		Holder: "peer-node",
+		TTL:    time.Minute,
+		Now:    time.Now().UTC().Add(maintenanceLeaseTTL + time.Second),
+	}); err != nil || !acquired {
+		close(releaseA)
+		t.Fatalf("hijack lease failed: acquired=%v err=%v", acquired, err)
+	}
+	close(releaseA)
+	if err := <-doneA; err == nil {
+		// Stale adoption must be fenced by Store.Fenced and rejected with ErrConflict/ErrNotFenced.
+		t.Fatal("expected stale leader maintenance to fail when lease was hijacked")
+	}
+}
+
+type viewCountingStore struct {
+	objstore.Store
+	views atomic.Int32
+	gets  atomic.Int32
+	lists atomic.Int32
+}
+
+func (s *viewCountingStore) View(ctx context.Context, ranges []objstore.Range) (objstore.View, error) {
+	s.views.Add(1)
+	return s.Store.View(ctx, ranges)
+}
+func (s *viewCountingStore) Get(ctx context.Context, key objstore.Key) (objstore.Object, error) {
+	s.gets.Add(1)
+	return s.Store.Get(ctx, key)
+}
+func (s *viewCountingStore) List(ctx context.Context, rng objstore.Range) ([]objstore.Object, error) {
+	s.lists.Add(1)
+	return s.Store.List(ctx, rng)
+}
+
+func TestRefreshUsesSingleAtomicView(t *testing.T) {
+	ctx := t.Context()
+	st := &viewCountingStore{Store: memory.New()}
+	m, err := New(WithStore(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		id := string(rune('a' + i))
+		configureTestCert(t, m, id, true)
+		if _, err := m.Issue(ctx, id, IssueOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.views.Store(0)
+	st.gets.Store(0)
+	st.lists.Store(0)
+	if err := m.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if st.views.Load() != 1 || st.gets.Load() != 0 || st.lists.Load() != 0 {
+		t.Fatalf("expected 1 View and 0 Get/List, got views=%d gets=%d lists=%d", st.views.Load(), st.gets.Load(), st.lists.Load())
+	}
+}
+
+func TestWithPublishedBundleWorksOnReadOnlyStore(t *testing.T) {
+	ctx := t.Context()
+	base := memory.New()
+	rw, err := New(WithStore(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureTestCert(t, rw, "pub", true)
+	if _, err := rw.Issue(ctx, "pub", IssueOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := rw.Get(ctx, "pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ro, err := New(WithStore(objstore.NewReadOnly(base)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotGen uint64
+	if err := ro.WithPublishedBundle(ctx, "pub", rec.CurrentGeneration, rec.CurrentInfo.SHA256Fingerprint, true, "ops", func(_ context.Context, b CertificateBundle) error {
+		gotGen = b.Generation
+		return nil
+	}); err != nil || gotGen != 1 {
+		t.Fatalf("WithPublishedBundle on read-only store failed: gen=%d err=%v", gotGen, err)
+	}
+
+	// Concurrent adoption during callback must fail post-check with ErrConflict.
+	err = ro.WithPublishedBundle(ctx, "pub", rec.CurrentGeneration, rec.CurrentInfo.SHA256Fingerprint, false, "ops", func(ctx context.Context, _ CertificateBundle) error {
+		_, issueErr := rw.Issue(ctx, "pub", IssueOptions{Force: true})
+		return issueErr
+	})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict on concurrent change during WithPublishedBundle, got %v", err)
+	}
+}
+
+func TestHTTP01AndTLSALPNPruneRespectsExpiresAndLeavesNoFences(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	base := memory.New()
+	m, err := New(WithStore(base), WithClock(func() time.Time { return now }), WithTLSALPNEnabled(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := "token-12345678901234567890"
+	if err := m.setHTTP01Token(ctx, "run-1", "a.example.test", tok, tok+".thumb"); err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM, err := generateTLSALPNCertificateAt("a.example.test", tok+".thumb", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := tlsChallengeEntry{Host: "a.example.test", Operation: "run-1", Owner: "run-1", Dispatch: 1, Cert: certPEM, Key: keyPEM, Expires: now.Add(5 * time.Minute)}
+	if err := m.setTLSALPNChallenge(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	// Pruning before Expires must retain active challenges even if store wall clock differs.
+	if err := m.pruneHTTP01Tokens(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.pruneTLSALPNChallenges(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.Get(ctx, objstore.Key{Scope: objstore.DefaultScope, Kind: CollHTTP01, Name: tok}); err != nil {
+		t.Fatalf("active HTTP-01 token prematurely pruned: %v", err)
+	}
+	if _, err := base.Get(ctx, objstore.Key{Scope: objstore.DefaultScope, Kind: CollTLSALPN01, Name: tlsChallengeID("a.example.test")}); err != nil {
+		t.Fatalf("active TLS-ALPN-01 challenge prematurely pruned: %v", err)
+	}
+
+	// Advancing clock past Expires prunes both cleanly and leaves 0 CollFences.
+	now = now.Add(6 * time.Minute)
+	if err := m.pruneHTTP01Tokens(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.pruneTLSALPNChallenges(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := base.List(ctx, objstore.Range{Scope: objstore.DefaultScope, Kind: CollHTTP01}); err != nil || len(rows) != 0 {
+		t.Fatalf("expired HTTP-01 token remained: %d err=%v", len(rows), err)
+	}
+	if rows, err := base.List(ctx, objstore.Range{Scope: objstore.DefaultScope, Kind: CollTLSALPN01}); err != nil || len(rows) != 0 {
+		t.Fatalf("expired TLS-ALPN challenge remained: %d err=%v", len(rows), err)
+	}
+	if fences, err := base.List(ctx, objstore.Range{Scope: objstore.DefaultScope, Kind: CollFences}); err != nil || len(fences) != 0 {
+		t.Fatalf("single-key challenge ops leaked CollFences: %d err=%v", len(fences), err)
+	}
+}
+
+func TestConcurrentBootstrapSelfSignedStart(t *testing.T) {
+	ctx := t.Context()
+	shared := memory.New()
+	m1, err := New(WithStore(shared), WithBootstrapSelfSigned(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := New(WithStore(shared), WithBootstrapSelfSigned(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = m1.Shutdown(context.Background())
+		_ = m2.Shutdown(context.Background())
+	}()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, m := range []*Manager{m1, m2} {
+		wg.Add(1)
+		go func(mgr *Manager) {
+			defer wg.Done()
+			errs <- mgr.Start(ctx)
+		}(m)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent bootstrap Start failed: %v", err)
+		}
+	}
+	for _, m := range []*Manager{m1, m2} {
+		if err := m.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if pair, err := m.GetCertificate(&tls.ClientHelloInfo{ServerName: "localhost"}); err != nil || pair == nil {
+			t.Fatalf("bootstrap certificate missing after concurrent start: %v", err)
+		}
+	}
+}

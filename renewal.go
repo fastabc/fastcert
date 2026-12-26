@@ -197,7 +197,7 @@ func interruptOperation(op Operation, now time.Time) Operation {
 // then retries independently claimed terminal DNS cleanup. Unexpired runs
 // are never touched, and locally registered expired runs lose ownership too.
 func (m *Manager) Recover(ctx context.Context) error {
-	rows, err := m.ledger().List(ctx, CollOperations)
+	rows, err := m.ledgerFor(ctx).List(ctx, CollOperations)
 	if err != nil {
 		return err
 	}

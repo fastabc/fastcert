@@ -83,7 +83,7 @@ Every configured hostname must occur in exactly one group; no unknown hosts, dup
 }
 ```
 
-The default CA is Let's Encrypt production. `directory_url` and optional `directory_ca_file` set the ACME directory and its HTTPS trust separately from the issued chain's `ca_file`. Ordinary builds reject loopback CA directories; local test overrides are test-only. Never start this mode merely to test config syntax. Create the state directory owned by the effective Unix service user, mode 0700, and use an absolute 0400/0600 regular seal-key file with exactly 32 raw random bytes. Keep the state and key together in secure backups. Do not share this single-writer file state across hosts. For replicated services prefer central issuance/edge termination or `files`.
+The default CA is Let's Encrypt production. `directory_url` and optional `directory_ca_file` set the ACME directory and its HTTPS trust separately from the issued chain's `ca_file`. Ordinary builds reject loopback CA directories; local test overrides are test-only. Never start this mode merely to test config syntax. Create the state directory owned by the effective Unix service user, mode 0700, and use an absolute owner-only (0400/0600) regular seal-key file containing a non-zero 32-byte raw, hex, or base64 key (loaded via `cryptox.ReadKey32File`). Keep the state and key together in secure backups. Do not share this single-writer file state across hosts. For replicated services prefer central issuance/edge termination or `files`.
 
 | Challenge | Requirements |
 | --- | --- |

@@ -36,7 +36,7 @@ func prepareDNSRecord(r resolvedDNSProvider, credentialID string, target DNSTarg
 		}
 	}
 	rec := PendingDNSRecord{
-		Provider: r.name, CredentialID: credentialID, CredentialRevision: r.credentialRevision, CredentialVersion: r.credentialVersion,
+		Provider: r.name, CredentialID: credentialID, CredentialVersion: r.credentialVersion,
 		Identifier: target.Identifier, Domain: target.Domain, FQDN: target.FQDN, EffectiveFQDN: target.EffectiveFQDN,
 		Value: target.Value, Zone: target.Zone, StatefulOnly: r.stateful, CleanupStatus: "pending", CleanupMode: mode,
 	}
@@ -52,7 +52,7 @@ func prepareDNSRecord(r resolvedDNSProvider, credentialID string, target DNSTarg
 // deleter. Incomplete legacy records, malformed or unrelated owner/zone pairs,
 // and providers requiring token/key authorization are never replayed.
 func (r PendingDNSRecord) exactTarget() (DNSTarget, bool) {
-	if r.CleanupMode != dnsCleanupExact || r.StatefulOnly || r.Provider == "" || (r.CredentialID != "" && (r.CredentialRevision == 0 || r.CredentialVersion == "")) {
+	if r.CleanupMode != dnsCleanupExact || r.StatefulOnly || r.Provider == "" || (r.CredentialID != "" && r.CredentialVersion == "") {
 		return DNSTarget{}, false
 	}
 	if r.Domain == "" || r.Domain != strings.TrimPrefix(domainmatch.NormalizeDomain(r.Identifier), "*.") ||
@@ -186,7 +186,7 @@ func (m *Manager) recoverDNSRecords(ctx context.Context, op Operation) error {
 			} else {
 				cleanupErr = providerErr
 			}
-		case r.name != claimed.Provider || r.credentialRevision != claimed.CredentialRevision || r.credentialVersion != claimed.CredentialVersion || r.stateful:
+		case r.name != claimed.Provider || r.credentialVersion != claimed.CredentialVersion || r.stateful:
 			manualReason = "manual DNS cleanup required; provider or credential identity changed"
 		default:
 			if p, ok := r.provider.(DNSCleanupProvider); !ok || !p.ExactCleanup() {

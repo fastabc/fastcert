@@ -108,9 +108,22 @@ func TestSanitizeDiagnosticDetail(t *testing.T) {
 			t.Fatalf("SanitizeDiagnosticDetail leaked %q in %q", leak, got)
 		}
 	}
+	for _, err := range []error{
+		objstore.ErrNotFenced,
+		objstore.ErrReadOnly,
+		objstore.ErrTransactionTooLarge,
+		fastcert.ErrCommitPending,
+		fastcert.ErrConflict,
+		fastcert.ErrForbidden,
+		fastcert.ErrCandidateNeedsReview,
+	} {
+		if detail := fastcert.FailureDetail(err); detail == "" {
+			t.Fatalf("FailureDetail(%v) returned empty string", err)
+		}
+	}
 }
 
-func TestFileStoreEncryptionAndMetaDigest(t *testing.T) {
+func TestEncryptedStoreAndMetaDigest(t *testing.T) {
 	var key [32]byte
 	_, _ = rand.Read(key[:])
 	kr, err := cryptox.NewStaticKeyRing("k1", map[string][32]byte{"k1": key})
@@ -283,15 +296,7 @@ func TestManagerStateMachineSafety(t *testing.T) {
 		t.Fatalf("SyncIfChanged: %v", err)
 	}
 
-	// 4. ReloadCmd rejected.
-	if _, err := mgr2.Configure(ctx, fastcert.CertificateRecord{
-		ID: "c-shell", Domains: []string{"shell.example.test"}, CA: fastcert.CASelfSigned,
-		Deploy: fastcert.DeployConfig{ReloadCmd: "nginx -s reload"},
-	}); !errors.Is(err, fastcert.ErrValidation) {
-		t.Fatalf("expected reload_cmd rejection, got %v", err)
-	}
-
-	// 5. HTTP-01 handler rejects query strings.
+	// 4. HTTP-01 handler rejects query strings.
 	validTok := "abcdefghijklmnopqrstuv1234"
 	req := httptest.NewRequest(http.MethodGet, fastcert.HTTP01Prefix+validTok+"?x=1", nil)
 	req.Host = "example.test"

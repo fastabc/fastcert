@@ -2,9 +2,23 @@ package tlsstore_test
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"math/big"
+	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/tlsstore"
@@ -65,7 +79,12 @@ func TestStoreExactWildcardAndIP(t *testing.T) {
 	for _, tc := range []struct {
 		host string
 		want *tls.Certificate
-	}{{"api.example.com", &exact}, {"WEB.EXAMPLE.COM.", &wild}, {"198.51.100.7", &ipPair}} {
+	}{
+		{"api.example.com", &exact},
+		{"api.example.com:443", &exact},
+		{"WEB.EXAMPLE.COM.", &wild},
+		{"198.51.100.7", &ipPair},
+	} {
 		t.Run(tc.host, func(t *testing.T) {
 			got, err := store.GetCertificate(&tls.ClientHelloInfo{ServerName: tc.host})
 			if err != nil {
@@ -104,44 +123,287 @@ func TestBytesTicketKeySource(t *testing.T) {
 	for i := range raw {
 		raw[i] = byte(i + 1)
 	}
-	src, err := tlsstore.NewBytesTicketKeySource(func() ([]byte, error) { return raw, nil })
+	src, err := tlsstore.NewBytesTicketKeySource(func() ([]byte, error) { return bytes.Clone(raw), nil })
 	if err != nil {
 		t.Fatalf("NewBytesTicketKeySource: %v", err)
 	}
 	if got := tlsstore.TicketKeysAsBytes(src.Load()); len(got) != 1 || got[0][0] != 1 {
 		t.Fatalf("unexpected ticket keys: %+v", got)
 	}
+	// All-zero keys must be rejected.
+	if _, err := tlsstore.ParseTicketKeys(make([]byte, 32)); err == nil {
+		t.Fatal("expected all-zero raw ticket key to be rejected")
+	}
+	if _, err := tlsstore.ParseTicketKeys([]byte(hex.EncodeToString(make([]byte, 32)) + "\n")); err == nil {
+		t.Fatal("expected all-zero hex ticket key to be rejected")
+	}
+
+	// Context-aware loader supports rotation and honors cancellation.
+	var gen atomic.Int32
+	ctxSrc, err := tlsstore.NewContextTicketKeySource(t.Context(), func(ctx context.Context) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		buf := make([]byte, 32)
+		buf[0] = byte(gen.Add(1))
+		return buf, nil
+	})
+	if err != nil {
+		t.Fatalf("NewContextTicketKeySource: %v", err)
+	}
+	if got := ctxSrc.Load(); len(got) != 1 || got[0][0] != 1 {
+		t.Fatalf("unexpected initial key: %+v", got)
+	}
+	if err := ctxSrc.Reload(t.Context()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if got := ctxSrc.Load(); len(got) != 1 || got[0][0] != 2 {
+		t.Fatalf("unexpected rotated key: %+v", got)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := ctxSrc.Reload(canceled); err == nil {
+		t.Fatal("expected canceled context to fail Reload")
+	}
+}
+
+func TestFileTicketKeySourceSecurity(t *testing.T) {
+	dir := t.TempDir()
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 7)
+	}
+	hexLine := []byte("# comment\n" + hex.EncodeToString(key) + "\n")
+	keyPath := filepath.Join(dir, "ticket.keys")
+	if err := os.WriteFile(keyPath, hexLine, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := tlsstore.NewFileTicketKeySource(keyPath)
+	if err != nil {
+		t.Fatalf("NewFileTicketKeySource(0600): %v", err)
+	}
+	if got := src.Load(); len(got) != 1 || got[0][0] != 7 {
+		t.Fatalf("unexpected key: %+v", got)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(keyPath, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := src.Reload(t.Context()); err != nil {
+			t.Fatalf("expected 0640 group-readable key file to succeed: %v", err)
+		}
+		if err := os.Chmod(keyPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := src.Reload(t.Context()); err == nil {
+			t.Fatal("expected world-readable 0644 ticket key file to be rejected")
+		}
+		if err := os.Chmod(keyPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(dir, "link.keys")
+		if err := os.Symlink(keyPath, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tlsstore.NewFileTicketKeySource(linkPath); err == nil {
+			t.Fatal("expected symlink ticket key file to be rejected")
+		}
+	}
 }
 
 func TestInstallACMEHandshake(t *testing.T) {
 	normalCert := makeCert(t, []string{"app.test"}, 30)
-	chalCert := makeCert(t, []string{"chal.test"}, 1)
+	chalCert := makeCert(t, []string{"app.test"}, 1)
+	var prevCalled atomic.Bool
 	base := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ClientAuth: tls.RequireAndVerifyClientCert,
+		ClientCAs:  x509.NewCertPool(),
+		NextProtos: []string{"h2"},
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			prevCalled.Store(true)
+			return nil, nil
+		},
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &normalCert, nil },
-		NextProtos:     []string{"h2"},
 	}
 	wrapped := tlsstore.InstallACMEHandshake(base, func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 		return &chalCert, nil
 	})
-	gotNormal, err := wrapped.GetCertificate(&tls.ClientHelloInfo{ServerName: "app.test", SupportedProtos: []string{"h2"}})
-	if err != nil || string(gotNormal.Certificate[0]) != string(normalCert.Certificate[0]) {
-		t.Fatal("expected normal handshake to delegate to base")
-	}
-	// A mixed client ALPN list must remain on the normal path, never
-	// select a short-lived ACME challenge certificate.
+
+	// 1. Mixed ALPN lists containing acme-tls/1 alongside other protocols must fail closed.
 	for _, protos := range [][]string{
 		{"h2", tlsstore.ACMEALPNProtocol},
+		{tlsstore.ACMEALPNProtocol, "http/1.1"},
 		{tlsstore.ACMEALPNProtocol, tlsstore.ACMEALPNProtocol},
-		nil,
 	} {
-		mixed, err := wrapped.GetCertificate(&tls.ClientHelloInfo{ServerName: "app.test", SupportedProtos: protos})
-		if err != nil || mixed != &normalCert {
-			t.Fatalf("non-exclusive ALPN received challenge certificate: %v", err)
+		if _, err := wrapped.GetConfigForClient(&tls.ClientHelloInfo{ServerName: "app.test", SupportedProtos: protos}); err == nil {
+			t.Fatalf("expected mixed ALPN %v to be rejected", protos)
 		}
 	}
-	gotChal, err := wrapped.GetCertificate(&tls.ClientHelloInfo{ServerName: "app.test", SupportedProtos: []string{tlsstore.ACMEALPNProtocol}})
-	if err != nil || string(gotChal.Certificate[0]) != string(chalCert.Certificate[0]) {
-		t.Fatal("expected acme-tls/1 handshake to invoke challenge func")
+
+	// 2. Normal handshake delegates to existing GetConfigForClient and enforces mTLS.
+	runHandshake := func(protos []string) (*tls.ConnectionState, error) {
+		cConn, sConn := net.Pipe()
+		defer cConn.Close()
+		defer sConn.Close()
+		_ = cConn.SetDeadline(time.Now().Add(3 * time.Second))
+		_ = sConn.SetDeadline(time.Now().Add(3 * time.Second))
+		srv := tls.Server(sConn, wrapped)
+		cli := tls.Client(cConn, &tls.Config{
+			ServerName:         "app.test",
+			NextProtos:         protos,
+			InsecureSkipVerify: true,
+		})
+		errCh := make(chan error, 1)
+		go func() { errCh <- srv.Handshake() }()
+		cliErr := cli.Handshake()
+		_ = cConn.Close()
+		srvErr := <-errCh
+		if cliErr != nil {
+			return nil, cliErr
+		}
+		if srvErr != nil {
+			return nil, srvErr
+		}
+		st := cli.ConnectionState()
+		return &st, nil
+	}
+	if _, err := runHandshake([]string{"h2"}); err == nil {
+		t.Fatal("expected normal handshake without client cert to fail mTLS")
+	}
+	if !prevCalled.Load() {
+		t.Fatal("expected base GetConfigForClient to be called on normal handshake")
+	}
+
+	// 3. Exclusive acme-tls/1 handshake bypasses mTLS ClientAuth and serves challenge cert.
+	st, err := runHandshake([]string{tlsstore.ACMEALPNProtocol})
+	if err != nil {
+		t.Fatalf("expected acme-tls/1 handshake to succeed on mTLS listener: %v", err)
+	}
+	if st.NegotiatedProtocol != tlsstore.ACMEALPNProtocol {
+		t.Fatalf("unexpected ALPN %q", st.NegotiatedProtocol)
+	}
+	if len(st.PeerCertificates) == 0 || !bytes.Equal(st.PeerCertificates[0].Raw, chalCert.Certificate[0]) {
+		t.Fatal("expected challenge certificate for acme-tls/1 handshake")
+	}
+}
+
+func makeTrustedChain(t *testing.T, now time.Time, dnsNames []string, usage x509.ExtKeyUsage) (tls.Certificate, []byte, []byte, *x509.CertPool, time.Time) {
+	t.Helper()
+	caPub, caKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intPub, intKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafPub, leafKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "root"},
+		NotBefore: now.Add(-2 * time.Hour), NotAfter: now.Add(48 * time.Hour),
+		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, caPub, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, _ := x509.ParseCertificate(caDER)
+
+	interExpiry := now.Add(time.Hour)
+	intTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "inter"},
+		NotBefore: now.Add(-time.Hour), NotAfter: interExpiry,
+		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	intDER, err := x509.CreateCertificate(rand.Reader, intTmpl, caCert, intPub, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intCert, _ := x509.ParseCertificate(intDER)
+
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "leaf"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{usage}, DNSNames: dnsNames,
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, intCert, leafPub, intKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainPEM := append(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intDER})...,
+	)
+	keyDER, _ := x509.MarshalPKCS8PrivateKey(leafKey)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	pair, err := tls.X509KeyPair(chainPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(caCert)
+	return pair, chainPEM, keyPEM, roots, interExpiry
+}
+
+func TestSlotTrustRootsAndAllowAnyServerName(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	cur := now
+	pair, chainPEM, keyPEM, roots, interExpiry := makeTrustedChain(t, now, []string{"edge.example.test"}, x509.ExtKeyUsageServerAuth)
+
+	// Slot with TrustRoots rejects untrusted self-signed cert.
+	selfSigned := makeCert(t, []string{"edge.example.test"}, 30)
+	if _, err := tlsstore.NewSlot(&selfSigned, tlsstore.SlotOptions{TrustRoots: roots, Now: func() time.Time { return cur }}); err == nil {
+		t.Fatal("expected untrusted cert to fail SlotOptions.TrustRoots")
+	}
+
+	// Slot with TrustRoots and no ExpectedDNSNames uses AllowAnyServerName and enforces intermediate expiry.
+	slot, err := tlsstore.NewSlot(&pair, tlsstore.SlotOptions{TrustRoots: roots, Now: func() time.Time { return cur }})
+	if err != nil {
+		t.Fatalf("NewSlot(TrustRoots): %v", err)
+	}
+	if slot.Load() == nil {
+		t.Fatal("expected valid slot before intermediate expiry")
+	}
+	cur = interExpiry
+	if slot.Load() != nil {
+		t.Fatal("expected slot.Load() to return nil once intermediate CA expires")
+	}
+
+	// ServingFileOptions.AllowAnyServerName validates trust without fixed SNI and rejects mixed options.
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "cert.pem")
+	keyPath := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certPath, chainPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tlsstore.NewServingFileSource(tlsstore.ServingFileOptions{
+		CertPath: certPath, KeyPath: keyPath, TrustRoots: roots,
+		ServerName: "edge.example.test", AllowAnyServerName: true,
+	}); err == nil {
+		t.Fatal("expected mutually exclusive ServerName + AllowAnyServerName to fail")
+	}
+	src, err := tlsstore.NewServingFileSource(tlsstore.ServingFileOptions{
+		CertPath: certPath, KeyPath: keyPath, TrustRoots: roots, AllowAnyServerName: true,
+	})
+	if err != nil {
+		t.Fatalf("NewServingFileSource(AllowAnyServerName): %v", err)
+	}
+	defer src.Stop()
+	if !src.Ready() {
+		t.Fatal("expected AllowAnyServerName source ready")
+	}
+	for _, sni := range []string{"", "any-client.test", "edge.example.test"} {
+		if got, err := src.GetCertificate(&tls.ClientHelloInfo{ServerName: sni}); err != nil || got == nil {
+			t.Fatalf("GetCertificate(%q): got=%v err=%v", sni, got, err)
+		}
 	}
 }
 

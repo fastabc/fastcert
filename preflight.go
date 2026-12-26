@@ -3,16 +3,26 @@ package fastcert
 import (
 	"context"
 	"fmt"
-	"github.com/fastabc/fastkit/netx/ssrf"
 	"math"
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/fastabc/fastkit/netx/ssrf"
+)
+
+// Preflight check result statuses reported in PreflightItem.Status.
+const (
+	PreflightStatusOK      = "ok"
+	PreflightStatusWarning = "warning"
+	PreflightStatusError   = "error"
 )
 
 // PreflightItem describes a single pre-issuance readiness check result.
+// Check is one of: clock, configuration, targets, directory, domain_proof,
+// issuer, eab, dns_credentials, challenge.
 type PreflightItem struct {
-	Check  string `json:"check"`  // domain_proof | challenge | dns_credentials | dns_zone | eab | clock
+	Check  string `json:"check"`
 	Status string `json:"status"` // ok | warning | error
 	Detail string `json:"detail,omitempty"`
 }
@@ -32,9 +42,6 @@ func supportedCA(ca string) bool {
 func normalizeCertificateSpec(rec CertificateRecord, defaultCA string) (CertificateRecord, []string, []netip.Addr, error) {
 	fail := func(reason string) (CertificateRecord, []string, []netip.Addr, error) {
 		return CertificateRecord{}, nil, nil, fmt.Errorf("%w: %s", ErrValidation, reason)
-	}
-	if rec.Deploy.ReloadCmd != "" {
-		return fail("reload_cmd is forbidden; use DeployHook")
 	}
 	if rec.RenewBeforeSeconds < 0 || rec.RenewBeforeSeconds > math.MaxInt64/int64(time.Second) {
 		return fail("invalid renewal lead")
@@ -154,9 +161,9 @@ func (m *Manager) checkDomainProof(ctx context.Context, domains, ips []string) e
 // Preflight runs non-mutating readiness checks for the same specification
 // grammar as Configure and Issue. It performs no order creation or DNS writes.
 func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]PreflightItem, error) {
-	items := []PreflightItem{{Check: "clock", Status: "ok"}}
+	items := []PreflightItem{{Check: "clock", Status: PreflightStatusOK}}
 	if m.now().Year() < 2024 {
-		items[0] = PreflightItem{Check: "clock", Status: "error", Detail: "system clock is before 2024"}
+		items[0] = PreflightItem{Check: "clock", Status: PreflightStatusError, Detail: "system clock is before 2024"}
 	}
 	settings, err := m.GetSettings(ctx)
 	if err != nil {
@@ -164,11 +171,11 @@ func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]Prefl
 	}
 	rec, domains, _, err := normalizeCertificateSpec(rec, settings.DefaultCA)
 	if err != nil {
-		return append(items, PreflightItem{Check: "configuration", Status: "error", Detail: SanitizeDiagnosticDetail(err.Error())}), nil
+		return append(items, PreflightItem{Check: "configuration", Status: PreflightStatusError, Detail: SanitizeDiagnosticDetail(err.Error())}), nil
 	}
-	items = append(items, PreflightItem{Check: "targets", Status: "ok"})
+	items = append(items, PreflightItem{Check: "targets", Status: PreflightStatusOK})
 	if err := m.checkDirectoryPolicy(rec); err != nil {
-		items = append(items, PreflightItem{Check: "directory", Status: "error", Detail: FailureDetail(err)})
+		items = append(items, PreflightItem{Check: "directory", Status: PreflightStatusError, Detail: FailureDetail(err)})
 		return items, nil
 	}
 	if m.domainProof != nil {
@@ -178,43 +185,43 @@ func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]Prefl
 			if detail == "" {
 				detail = "identifier ownership verification failed"
 			}
-			items = append(items, PreflightItem{Check: "domain_proof", Status: "error", Detail: detail})
+			items = append(items, PreflightItem{Check: "domain_proof", Status: PreflightStatusError, Detail: detail})
 		} else {
-			items = append(items, PreflightItem{Check: "domain_proof", Status: "ok"})
+			items = append(items, PreflightItem{Check: "domain_proof", Status: PreflightStatusOK})
 		}
 	}
 	if rec.CA == CASelfSigned {
-		return append(items, PreflightItem{Check: "challenge", Status: "ok", Detail: "self-signed certificates do not use ACME challenges"}), nil
+		return append(items, PreflightItem{Check: "challenge", Status: PreflightStatusOK, Detail: "self-signed certificates do not use ACME challenges"}), nil
 	}
 	if m.issuer == nil {
-		items = append(items, PreflightItem{Check: "issuer", Status: "error", Detail: "no ACME issuer configured"})
+		items = append(items, PreflightItem{Check: "issuer", Status: PreflightStatusError, Detail: "no ACME issuer configured"})
 	} else {
-		items = append(items, PreflightItem{Check: "issuer", Status: "ok"})
+		items = append(items, PreflightItem{Check: "issuer", Status: PreflightStatusOK})
 	}
 	eab := rec.EAB
 	if eab.KID == "" && eab.HMACKey == "" {
 		eab = settings.DefaultEAB
 	}
 	if !validEAB(eab) {
-		items = append(items, PreflightItem{Check: "eab", Status: "error", Detail: "both eab kid and hmac_key are required"})
+		items = append(items, PreflightItem{Check: "eab", Status: PreflightStatusError, Detail: "both eab kid and hmac_key are required"})
 	} else if eab.KID != "" {
-		items = append(items, PreflightItem{Check: "eab", Status: "ok"})
+		items = append(items, PreflightItem{Check: "eab", Status: PreflightStatusOK})
 	}
 	switch rec.ChallengeType {
 	case ChallengeDNS01:
 		if _, err := m.resolveDNSProviderDetails(ctx, rec.DNSProvider, rec.DNSCredentialID); err != nil {
-			items = append(items, PreflightItem{Check: "dns_credentials", Status: "error", Detail: "DNS-01 provider or credentials unavailable"})
+			items = append(items, PreflightItem{Check: "dns_credentials", Status: PreflightStatusError, Detail: "DNS-01 provider or credentials unavailable"})
 		} else {
-			items = append(items, PreflightItem{Check: "dns_credentials", Status: "ok"})
+			items = append(items, PreflightItem{Check: "dns_credentials", Status: PreflightStatusOK})
 		}
 	case ChallengeTLSALPN01:
 		if !m.tlsALPNEnabled {
-			items = append(items, PreflightItem{Check: "challenge", Status: "error", Detail: "tls-alpn-01 is not enabled on this manager"})
+			items = append(items, PreflightItem{Check: "challenge", Status: PreflightStatusError, Detail: "tls-alpn-01 is not enabled on this manager"})
 		} else {
-			items = append(items, PreflightItem{Check: "challenge", Status: "ok"})
+			items = append(items, PreflightItem{Check: "challenge", Status: PreflightStatusOK})
 		}
 	default:
-		items = append(items, PreflightItem{Check: "challenge", Status: "ok"})
+		items = append(items, PreflightItem{Check: "challenge", Status: PreflightStatusOK})
 	}
 	return items, nil
 }

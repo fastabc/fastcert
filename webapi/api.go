@@ -16,18 +16,25 @@ import (
 const maxRequestBytes int64 = 128 << 10
 
 // ErrStepUpRequired may be returned by StepUpHook when an otherwise authorized
-// request needs fresh proof. A bad proof, ordinary permission denial, or nil
-// hook must return ErrForbidden instead and never advertise a usable challenge.
-var ErrStepUpRequired = errors.New("fastcert webapi: fresh step-up proof required")
+// request needs fresh proof. ErrStepUpTOTPRequired signals that fresh TOTP MFA
+// verification is specifically required (e.g. fastiam.ErrStepUpTOTPRequired).
+// A bad proof, ordinary permission denial, or nil hook must return ErrForbidden
+// instead and never advertise a usable challenge.
+var (
+	ErrStepUpRequired     = errors.New("fastcert webapi: fresh step-up proof required")
+	ErrStepUpTOTPRequired = errors.New("fastcert webapi: fresh TOTP step-up proof required")
+)
 
 // Config wires Manager and optional security hooks into the HTTP handler.
+// Security audit events are emitted through Manager's configured fastcert.AuditHook
+// (via fastcert.WithAuditHook).
 type Config struct {
 	Manager  *fastcert.Manager
 	AuthHook func(r *http.Request, action string) error
-	// StepUpHook must approve private-key export. A nil hook denies export with HTTP 403.
+	// StepUpHook must approve private-key export and key-bearing publish targets.
+	// A nil hook denies those actions with HTTP 403.
 	StepUpHook func(r *http.Request, action string) error
 	ActorFunc  func(r *http.Request) string
-	AuditHook  fastcert.AuditHook
 	// PublishTargets are optional, immutable, host-owned deployment destinations.
 	PublishTargets []PublishTarget
 }
@@ -53,6 +60,9 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("POST /certificates/{id}/cancel", a.cancelRun)
 	mux.HandleFunc("POST /certificates/{id}/reset", a.resetCertificate)
 	mux.HandleFunc("GET /certificates/{id}/bundle", a.getBundle)
+	mux.HandleFunc("GET /certificates/{id}/versions", a.listBundleVersions)
+	mux.HandleFunc("GET /certificates/{id}/versions/{generation}/bundle", a.getBundleVersion)
+	mux.HandleFunc("POST /certificates/{id}/versions/{generation}/rollback", a.rollbackBundleVersion)
 	mux.HandleFunc("POST /certificates/{id}/export-key", a.exportKey)
 	mux.HandleFunc("GET /certificates/{id}/publish-targets", a.listPublishTargets)
 	mux.HandleFunc("POST /certificates/{id}/publish", a.publish)
@@ -94,6 +104,10 @@ func (a *api) authorize(w http.ResponseWriter, r *http.Request, action string, r
 			return false
 		}
 		if err := a.cfg.StepUpHook(r, action); err != nil {
+			if errors.Is(err, ErrStepUpTOTPRequired) {
+				_ = httpx.WriteJSON(w, http.StatusForbidden, map[string]string{"code": "STEP_UP_TOTP_REQUIRED", "error": "fresh TOTP step-up proof required"})
+				return false
+			}
 			if errors.Is(err, ErrStepUpRequired) {
 				_ = httpx.WriteJSON(w, http.StatusForbidden, map[string]string{"code": "STEP_UP_REQUIRED", "error": "fresh step-up proof required"})
 				return false

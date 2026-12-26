@@ -1,6 +1,7 @@
 // Package libdns adapts libdns RecordAppender/RecordDeleter providers to
-// fastcert.DNSProvider. Heavy cloud SDK providers (route53, googleclouddns)
-// live in separate nested submodules so lightweight builds stay small.
+// fastcert.DNSProvider. Heavy cloud SDK providers (azure, googleclouddns,
+// linode, netlify, oraclecloud, route53) live in separate nested submodules so
+// lightweight builds stay small.
 package libdns
 
 import (

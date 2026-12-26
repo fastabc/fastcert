@@ -56,10 +56,17 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 		}
 	}
 
-	var rollbackAudits int
+	var rollbackRequested, rollbackOK int
+	var rollbackActor string
 	m, closeMgr := openMgr(func(_ context.Context, ev fastcert.AuditEvent) error {
 		if ev.Action == "certificate.rollback" {
-			rollbackAudits++
+			rollbackActor = ev.Actor
+			switch ev.Outcome {
+			case "requested":
+				rollbackRequested++
+			case "ok":
+				rollbackOK++
+			}
 		}
 		return nil
 	})
@@ -93,7 +100,13 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 	// Reopen persisted encrypted store and inspect archived versions.
 	m2, closeMgr2 := openMgr(func(_ context.Context, ev fastcert.AuditEvent) error {
 		if ev.Action == "certificate.rollback" {
-			rollbackAudits++
+			rollbackActor = ev.Actor
+			switch ev.Outcome {
+			case "requested":
+				rollbackRequested++
+			case "ok":
+				rollbackOK++
+			}
 		}
 		return nil
 	})
@@ -114,34 +127,34 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 	}
 
 	// Evicted generations return ErrNotFound.
-	if _, err := m2.GetBundleVersion(ctx, "web", 3, false); !errors.Is(err, fastcert.ErrNotFound) {
+	if _, err := m2.GetBundleVersion(ctx, "web", 3); !errors.Is(err, fastcert.ErrNotFound) {
 		t.Fatalf("expected evicted gen 3 ErrNotFound, got %v", err)
 	}
 
-	// GetBundleVersion clears KeyPEM unless includeKey=true.
-	pubGen10, err := m2.GetBundleVersion(ctx, "web", 10, false)
+	// GetBundleVersion always clears KeyPEM; ExportBundleVersionKey audits and returns KeyPEM.
+	pubGen10, err := m2.GetBundleVersion(ctx, "web", 10)
 	if err != nil || len(pubGen10.KeyPEM) != 0 || pubGen10.Info.SHA256Fingerprint != fps[10] {
-		t.Fatalf("GetBundleVersion(10, false) mismatch: fp=%q keyLen=%d err=%v", pubGen10.Info.SHA256Fingerprint, len(pubGen10.KeyPEM), err)
+		t.Fatalf("GetBundleVersion(10) mismatch: fp=%q keyLen=%d err=%v", pubGen10.Info.SHA256Fingerprint, len(pubGen10.KeyPEM), err)
 	}
-	fullGen10, err := m2.GetBundleVersion(ctx, "web", 10, true)
-	if err != nil || len(fullGen10.KeyPEM) == 0 {
-		t.Fatalf("GetBundleVersion(10, true) missing key: err=%v", err)
+	keyGen10, err := m2.ExportBundleVersionKey(ctx, "web", 10, "ops-user")
+	if err != nil || len(keyGen10) == 0 {
+		t.Fatalf("ExportBundleVersionKey(10) missing key: err=%v", err)
 	}
 
 	// Rollback to generation 10 advances CurrentGeneration monotonically to 24 and updates live SNI serving.
-	rolled, err := m2.RollbackBundleVersion(ctx, "web", 10)
+	rolled, err := m2.RollbackBundleVersion(ctx, "web", 10, fastcert.RollbackOptions{Actor: "ops-user"})
 	if err != nil {
 		t.Fatalf("RollbackBundleVersion(10): %v", err)
 	}
-	if rolled.CurrentGeneration != 24 || rolled.CurrentInfo.SHA256Fingerprint != fps[10] || rollbackAudits != 1 {
-		t.Fatalf("rollback result unexpected: gen=%d fp=%s audits=%d", rolled.CurrentGeneration, rolled.CurrentInfo.SHA256Fingerprint, rollbackAudits)
+	if rolled.CurrentGeneration != 24 || rolled.CurrentInfo.SHA256Fingerprint != fps[10] || rollbackRequested != 1 || rollbackOK != 1 || rollbackActor != "ops-user" {
+		t.Fatalf("rollback result unexpected: gen=%d fp=%s req=%d ok=%d actor=%q", rolled.CurrentGeneration, rolled.CurrentInfo.SHA256Fingerprint, rollbackRequested, rollbackOK, rollbackActor)
 	}
 	pair, err := m2.GetCertificate(&tls.ClientHelloInfo{ServerName: "web.example.test"})
 	if err != nil || pair == nil {
 		t.Fatalf("GetCertificate after rollback: %v", err)
 	}
 	activeBundle, err := m2.GetBundle(ctx, "web", true)
-	if err != nil || !bytes.Equal(activeBundle.FullchainPEM, fullGen10.FullchainPEM) || activeBundle.Generation != 24 {
+	if err != nil || !bytes.Equal(activeBundle.FullchainPEM, pubGen10.FullchainPEM) || !bytes.Equal(activeBundle.KeyPEM, keyGen10) || activeBundle.Generation != 24 {
 		t.Fatalf("active bundle after rollback mismatch: gen=%d err=%v", activeBundle.Generation, err)
 	}
 
@@ -202,5 +215,88 @@ func TestBundleVersionArchivingOptionAndSettings(t *testing.T) {
 	vs, err := m.ListBundleVersions(ctx, "cfg")
 	if err != nil || len(vs) != 3 || vs[0].Generation != 5 || vs[2].Generation != 3 {
 		t.Fatalf("expected versions [5,4,3], got %+v (err=%v)", vs, err)
+	}
+}
+
+func TestRollbackEnforcesAuditDeployReceiptAndExpectedConfigVersion(t *testing.T) {
+	ctx := t.Context()
+	denyAudit := false
+	badReceipt := false
+	var deployedGens []uint64
+	m, err := fastcert.New(
+		fastcert.WithAuditHook(func(_ context.Context, ev fastcert.AuditEvent) error {
+			if denyAudit && (ev.Action == "certificate.rollback" || ev.Action == "certificate.export_key") {
+				return fastcert.ErrForbidden
+			}
+			return nil
+		}),
+		fastcert.WithDeployHook(func(_ context.Context, req fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
+			deployedGens = append(deployedGens, req.Generation)
+			if badReceipt {
+				return fastcert.DeployReceipt{OperationID: req.OperationID, Generation: req.Generation, SHA256Fingerprint: "WRONG"}, nil
+			}
+			return fastcert.DeployReceipt{
+				OperationID:       req.OperationID,
+				Generation:        req.Generation,
+				SHA256Fingerprint: req.Bundle.Info.SHA256Fingerprint,
+			}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := m.Configure(ctx, fastcert.CertificateRecord{
+		ID: "rb", Domains: []string{"rb.example.test"}, CA: fastcert.CASelfSigned, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := m.Issue(ctx, "rb", fastcert.IssueOptions{Force: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gen1, err := m.GetBundleVersion(ctx, "rb", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. Fail-closed audit rejects both ExportBundleVersionKey and RollbackBundleVersion.
+	denyAudit = true
+	if _, err := m.ExportBundleVersionKey(ctx, "rb", 1, "alice"); !errors.Is(err, fastcert.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden on denied version key export, got %v", err)
+	}
+	if _, err := m.RollbackBundleVersion(ctx, "rb", 1, fastcert.RollbackOptions{Actor: "alice"}); !errors.Is(err, fastcert.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden on denied rollback, got %v", err)
+	}
+	denyAudit = false
+
+	// 2. Stale ExpectedConfigVersion returns ErrPreconditionFailed without invoking DeployHook.
+	beforeDeploys := len(deployedGens)
+	if _, err := m.RollbackBundleVersion(ctx, "rb", 1, fastcert.RollbackOptions{Actor: "alice", ExpectedConfigVersion: "stale"}); !errors.Is(err, fastcert.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed, got %v", err)
+	}
+	if len(deployedGens) != beforeDeploys {
+		t.Fatal("deployHook must not run when ExpectedConfigVersion mismatches")
+	}
+
+	// 3. Mismatched DeployReceipt aborts rollback without advancing active generation.
+	badReceipt = true
+	if _, err := m.RollbackBundleVersion(ctx, "rb", 1, fastcert.RollbackOptions{Actor: "alice", ExpectedConfigVersion: rec.ConfigVersion}); err == nil {
+		t.Fatal("expected rollback failure on bad DeployReceipt")
+	}
+	cur, err := m.Get(ctx, "rb")
+	if err != nil || cur.CurrentGeneration != 2 {
+		t.Fatalf("failed rollback mutated active generation: gen=%d err=%v", cur.CurrentGeneration, err)
+	}
+	// Reset failed rollback operation before retrying.
+	if err := m.Reset(ctx, "rb"); err != nil {
+		t.Fatalf("Reset after failed rollback deploy: %v", err)
+	}
+
+	// 4. Valid DeployReceipt completes rollback atomically as generation 3.
+	badReceipt = false
+	rolled, err := m.RollbackBundleVersion(ctx, "rb", 1, fastcert.RollbackOptions{Actor: "alice", ExpectedConfigVersion: rec.ConfigVersion})
+	if err != nil || rolled.CurrentGeneration != 3 || rolled.CurrentInfo.SHA256Fingerprint != gen1.Info.SHA256Fingerprint {
+		t.Fatalf("rollback with valid receipt failed: rec=%+v err=%v", rolled, err)
 	}
 }

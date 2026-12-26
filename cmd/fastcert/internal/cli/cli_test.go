@@ -247,14 +247,62 @@ func TestSelfSignedLifecycleDefaultLegoAndAlternateLayouts(t *testing.T) {
 		t.Fatalf("expected forced renew gen=2 (%d): out=%s err=%s", code, forceOut, errOut)
 	}
 
-	// 6. A successfully adopted run is not resettable.
+	// 6. Archived versions & monotonic rollback.
+	code, verOut, errOut := runCLI(t, []string{"versions", "app.local.test", "--no-dotenv", "--path", stateRoot, "--json"}, cli.Runtime{})
+	if code != 0 {
+		t.Fatalf("versions failed (%d): out=%s err=%s", code, verOut, errOut)
+	}
+	var vers []struct {
+		Generation uint64 `json:"generation"`
+		Current    bool   `json:"current"`
+		Info       struct {
+			SHA256Fingerprint string `json:"sha256_fingerprint"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal([]byte(verOut), &vers); err != nil || len(vers) != 2 || vers[0].Generation != 2 || !vers[0].Current || vers[1].Generation != 1 {
+		t.Fatalf("unexpected versions output: %s err=%v", verOut, err)
+	}
+	gen1FP := vers[1].Info.SHA256Fingerprint
+
+	code, rbOut, errOut := runCLI(t, []string{"rollback", "app.local.test", "1", "--no-dotenv", "--path", stateRoot}, cli.Runtime{})
+	if code != 0 || !strings.Contains(rbOut, "1 -> 3") {
+		t.Fatalf("rollback failed (%d): out=%s err=%s", code, rbOut, errOut)
+	}
+	rolledCertPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rolledInfo, err := fastcert.InspectPEMBytes(rolledCertPEM, fastcert.CertificateBundle{}.Info.NotBefore)
+	if err != nil || !strings.EqualFold(rolledInfo.SHA256Fingerprint, gen1FP) {
+		t.Fatalf("rollback did not export gen1 certificate: got=%s want=%s err=%v", rolledInfo.SHA256Fingerprint, gen1FP, err)
+	}
+
+	// 7. Read-only list/versions/export succeed while an active writer holds file.Open lock.
+	activeWriter, err := file.Open(filepath.Join(stateRoot, "state"), file.Options{})
+	if err != nil {
+		t.Fatalf("open active writer: %v", err)
+	}
+	defer activeWriter.Close()
+	concurrentOut := filepath.Join(dir, "concurrent-export")
+	for _, args := range [][]string{
+		{"list", "--no-dotenv", "--path", stateRoot},
+		{"versions", "app.local.test", "--no-dotenv", "--path", stateRoot},
+		{"export", "app.local.test", "--no-dotenv", "--path", stateRoot, "--out", concurrentOut, "--layout", "flat"},
+	} {
+		if code, _, errOut := runCLI(t, args, cli.Runtime{}); code != 0 {
+			t.Fatalf("read-only %v failed while writer held lock (%d): %s", args, code, errOut)
+		}
+	}
+
+	// 8. A successfully adopted run is not resettable.
+	_ = activeWriter.Close()
 	code, _, errOut = runCLI(t, []string{"reset", "app.local.test", "--no-dotenv", "--path", stateRoot}, cli.Runtime{})
 	if code == 0 {
 		t.Fatal("successful run must not reset", errOut)
 	}
 }
 
-func TestEncryptedFileStoreSealerKeyEnv(t *testing.T) {
+func TestEncryptedStateStoreKeyEnvFileAndKeyRing(t *testing.T) {
 	initAllTestProviders(t)
 	dir := t.TempDir()
 	stateRoot := filepath.Join(dir, "enc")
@@ -263,12 +311,12 @@ func TestEncryptedFileStoreSealerKeyEnv(t *testing.T) {
 	if _, err := rand.Read(key); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TEST_FASTCERT_SEALER_KEY", hex.EncodeToString(key))
+	t.Setenv("TEST_FASTCERT_STATE_KEY", hex.EncodeToString(key))
 
 	code, _, errOut := runCLI(t, []string{
 		"run", "--no-dotenv",
 		"--path", stateRoot,
-		"--sealer-key-env", "TEST_FASTCERT_SEALER_KEY",
+		"--state-key-env", "TEST_FASTCERT_STATE_KEY",
 		"--ca", "selfsigned",
 		"-d", "sealed.local.test",
 	}, cli.Runtime{})
@@ -286,7 +334,7 @@ func TestEncryptedFileStoreSealerKeyEnv(t *testing.T) {
 			return rerr
 		}
 		if bytes.Contains(raw, []byte("BEGIN EC PRIVATE KEY")) || bytes.Contains(raw, []byte("BEGIN PRIVATE KEY")) {
-			t.Fatalf("plaintext private key leaked in encrypted FileStore file %s", p)
+			t.Fatalf("plaintext private key leaked in encrypted state file %s", p)
 		}
 		return nil
 	})
@@ -294,28 +342,76 @@ func TestEncryptedFileStoreSealerKeyEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reading without sealer must fail; reading with sealer succeeds.
+	// Reading without key fails; reading with --state-key-env or 0600 --state-key-file succeeds.
 	code, _, _ = runCLI(t, []string{"list", "--no-dotenv", "--path", stateRoot}, cli.Runtime{})
 	if code == 0 {
-		t.Fatal("expected list without sealer key to fail on encrypted FileStore")
+		t.Fatal("expected list without state key to fail on encrypted store")
 	}
 	code, out, errOut := runCLI(t, []string{
-		"list", "--no-dotenv", "--path", stateRoot, "--sealer-key-env", "TEST_FASTCERT_SEALER_KEY",
+		"list", "--no-dotenv", "--path", stateRoot, "--state-key-env", "TEST_FASTCERT_STATE_KEY",
 	}, cli.Runtime{})
 	if code != 0 || !strings.Contains(out, "sealed.local.test") {
-		t.Fatalf("list with sealer key failed (%d): out=%s err=%s", code, out, errOut)
+		t.Fatalf("list with state key env failed (%d): out=%s err=%s", code, out, errOut)
+	}
+
+	keyFile := filepath.Join(dir, "state.key")
+	if err := os.WriteFile(keyFile, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runCLI(t, []string{
+		"list", "--no-dotenv", "--path", stateRoot, "--state-key-file", keyFile,
+	}, cli.Runtime{})
+	if code != 0 || !strings.Contains(out, "sealed.local.test") {
+		t.Fatalf("list with 0600 state key file failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if err := os.Chmod(keyFile, 0o644); err == nil {
+		if code, _, _ := runCLI(t, []string{"list", "--no-dotenv", "--path", stateRoot, "--state-key-file", keyFile}, cli.Runtime{}); code == 0 {
+			t.Fatal("expected 0644 state key file to be rejected")
+		}
+	}
+
+	// FileKeyRing directory works for rotatable encryption.
+	ringDir := filepath.Join(dir, "keyring")
+	if err := os.Mkdir(ringDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ringDir, "k1.key"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ringDir, "active"), []byte("k1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ringState := filepath.Join(dir, "ring-state")
+	code, _, errOut = runCLI(t, []string{
+		"run", "--no-dotenv",
+		"--path", ringState,
+		"--state-keyring-dir", ringDir,
+		"--ca", "selfsigned",
+		"-d", "ring.local.test",
+	}, cli.Runtime{})
+	if code != 0 {
+		t.Fatalf("run with FileKeyRing failed (%d): %s", code, errOut)
+	}
+	code, out, errOut = runCLI(t, []string{
+		"list", "--no-dotenv", "--path", ringState, "--state-keyring-dir", ringDir,
+	}, cli.Runtime{})
+	if code != 0 || !strings.Contains(out, "ring.local.test") {
+		t.Fatalf("list with FileKeyRing failed (%d): out=%s err=%s", code, out, errOut)
 	}
 }
 
-func TestRegistrarFailureClosesSealer(t *testing.T) {
-	t.Setenv("TEST_FASTCERT_SEALER_KEY", strings.Repeat("ab", 32))
+func TestRegistrarFailureClosesEncryptedStore(t *testing.T) {
+	t.Setenv("TEST_FASTCERT_STATE_KEY", strings.Repeat("ab", 32))
 	var captured *fastcert.Manager
 	stateRoot := t.TempDir()
 	store, err := file.Open(filepath.Join(stateRoot, "state"), file.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.List(t.Context(), objstore.Range{Scope: objstore.DefaultScope, Kind: fastcert.CollCerts}); err != nil {
+	if _, err := store.Put(t.Context(), objstore.Object{
+		Key:  objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollSettings, Name: "default"},
+		Data: []byte(`{"config_version":"cfg_fixture"}`),
+	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
 	}
@@ -323,7 +419,7 @@ func TestRegistrarFailureClosesSealer(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, stderr := runCLI(t, []string{
-		"list", "--no-dotenv", "--path", stateRoot, "--sealer-key-env", "TEST_FASTCERT_SEALER_KEY",
+		"list", "--no-dotenv", "--path", stateRoot, "--state-key-env", "TEST_FASTCERT_STATE_KEY",
 	}, cli.Runtime{ExtraRegistrar: func(m *fastcert.Manager, _ cli.CLIConfig, _ map[string]string) error {
 		captured = m
 		return errors.New("registration failed")
@@ -331,7 +427,7 @@ func TestRegistrarFailureClosesSealer(t *testing.T) {
 	if code == 0 || captured == nil || !strings.Contains(stderr, "registration failed") {
 		t.Fatal("expected registrar failure")
 	}
-	if _, err := captured.UpdateSettings(t.Context(), fastcert.DefaultSettings()); err == nil || !errors.Is(err, fastcert.ErrForbidden) && !strings.Contains(err.Error(), "closed") {
+	if _, err := captured.UpdateSettings(t.Context(), fastcert.Settings{DefaultEmail: "check@example.test"}); err == nil || (!errors.Is(err, fastcert.ErrForbidden) && !strings.Contains(err.Error(), "closed")) {
 		t.Fatalf("expected closed/read-only store, got %v", err)
 	}
 }
@@ -361,7 +457,7 @@ func TestDNSCommandsCredentialsAndPreflight(t *testing.T) {
 		t.Fatalf("dns info route53 failed (%d): out=%s err=%s", code, r53Out, errOut)
 	}
 
-	// Save credential from .env into FileStore, list, run preflight, then delete.
+	// Save credential from .env into local state store, list, run preflight, then delete.
 	code, _, errOut = runCLI(t, []string{
 		"dns", "cred", "set", "cf-main",
 		"--no-dotenv", "--path", stateRoot, "--env-file", envPath, "--dns", "cloudflare",
@@ -439,6 +535,18 @@ func TestGoogleCloudDNSFileCredentialFromDotEnv(t *testing.T) {
 	}, cli.Runtime{})
 	if code != 0 || !strings.Contains(out, "dns_credentials") {
 		t.Fatalf("gcp preflight from .env failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	// World-readable service account JSON must be rejected.
+	if err := os.Chmod(saFile, 0o644); err == nil {
+		if code, _, _ := runCLI(t, []string{
+			"preflight", "--no-dotenv",
+			"--path", filepath.Join(dir, "state2"),
+			"--env-file", envPath,
+			"-d", "*.gcp.example.com",
+			"--dns", "googleclouddns",
+		}, cli.Runtime{}); code == 0 {
+			t.Fatal("expected 0644 gcp service-account file to be rejected")
+		}
 	}
 }
 

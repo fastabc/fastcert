@@ -3,6 +3,7 @@ package ondemand
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,7 +69,10 @@ func (c *AskClient) Allow(ctx context.Context, serverName string) error {
 	if err != nil {
 		return errors.New("ondemand: ask check failed")
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return errors.New("ondemand: ask denied")
 	}

@@ -12,7 +12,7 @@ import (
 )
 
 func (a *api) listRuns(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.runs", false) {
+	if !a.authorize(w, r, ActionCertificatesRuns, false) {
 		return
 	}
 	runs, err := a.cfg.Manager.ListRuns(r.Context(), r.PathValue("id"))
@@ -49,7 +49,7 @@ func (a *api) scopedRun(r *http.Request) (fastcert.Operation, error) {
 }
 
 func (a *api) getRun(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.runs", false) {
+	if !a.authorize(w, r, ActionCertificatesRuns, false) {
 		return
 	}
 	op, err := a.scopedRun(r)
@@ -69,7 +69,7 @@ func terminal(state string) bool {
 }
 
 func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "certificates.runs", false) {
+	if !a.authorize(w, r, ActionCertificatesRuns, false) {
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -91,7 +91,7 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 	var lastState, lastStage string
 	write := func(ev fastcert.RunEvent, errorCode string) bool {
-		if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, "certificates.runs") != nil {
+		if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, ActionCertificatesRuns) != nil {
 			return false
 		}
 		ev.Message = presentation.Diagnostic(ev.Message)
@@ -183,7 +183,7 @@ live:
 				return
 			}
 		case <-ticker.C:
-			if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, "certificates.runs") != nil {
+			if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, ActionCertificatesRuns) != nil {
 				return
 			}
 			op, err = a.scopedRun(r)

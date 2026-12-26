@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -107,4 +108,90 @@ func TestDelayOnlyDoesNotShortenRequiredWait(t *testing.T) {
 			t.Fatal("delay ignored cancellation", err)
 		}
 	})
+}
+
+func TestPropagatorReusesKnownZoneAndCachesNS(t *testing.T) {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := pc.LocalAddr().String()
+
+	target := fastcert.BuildDNSTarget("app.example.test", "tok456.thumb", "example.test", "", 60)
+	var soaCount, nsCount, aCount, txtCount atomic.Int32
+	mux := dns.NewServeMux()
+	mux.HandleFunc(".", func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		m.Authoritative = true
+		for _, q := range r.Question {
+			switch q.Qtype {
+			case dns.TypeSOA:
+				soaCount.Add(1)
+			case dns.TypeNS:
+				nsCount.Add(1)
+				if rr, err := dns.NewRR("example.test. 60 IN NS ns1.example.test."); err == nil {
+					m.Answer = append(m.Answer, rr)
+				}
+			case dns.TypeA:
+				aCount.Add(1)
+				if rr, err := dns.NewRR("ns1.example.test. 60 IN A 127.0.0.1"); err == nil {
+					m.Answer = append(m.Answer, rr)
+				}
+			case dns.TypeTXT:
+				n := txtCount.Add(1)
+				if n >= 2 && q.Name == target.EffectiveFQDN {
+					if rr, err := dns.NewRR(q.Name + ` 60 IN TXT "` + target.Value + `"`); err == nil {
+						m.Answer = append(m.Answer, rr)
+					}
+				} else {
+					m.Rcode = dns.RcodeNameError
+				}
+			}
+		}
+		_ = w.WriteMsg(m)
+	})
+	srv := &dns.Server{PacketConn: pc, Handler: mux}
+	go func() { _ = srv.ActivateAndServe() }()
+	t.Cleanup(func() { _ = srv.Shutdown() })
+
+	p := prop.New(prop.WithAllowLoopbackResolvers(true), prop.WithQueryTimeout(time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := p.Wait(ctx, target, fastcert.DNSPropagationOptions{
+		PropagationMode:      fastcert.DNSPropagationAuthoritativeOnly,
+		RecursiveNameservers: []string{addr},
+		Timeout:              3 * time.Second,
+		PollingInterval:      30 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("Wait failed: %v", err)
+	}
+	if soaCount.Load() != 0 {
+		t.Fatalf("expected 0 SOA queries when target.Zone is known, got %d", soaCount.Load())
+	}
+	if nsCount.Load() != 1 || aCount.Load() != 1 {
+		t.Fatalf("expected NS and A to be cached across polling rounds (1 each), got NS=%d A=%d", nsCount.Load(), aCount.Load())
+	}
+	if txtCount.Load() < 2 {
+		t.Fatalf("expected at least 2 TXT queries, got %d", txtCount.Load())
+	}
+}
+
+func TestPropagatorRejectsBlockedCustomResolvers(t *testing.T) {
+	p := prop.New() // allowLocalNS=false
+	target := fastcert.BuildDNSTarget("app.example.test", "tok.thumb", "example.test", "", 60)
+	for _, blocked := range [][]string{
+		{"127.0.0.1:53"},
+		{"[::1]:53"},
+		{"169.254.169.254:53"},
+		{"1.1.1.1:8053"},
+	} {
+		err := p.Wait(t.Context(), target, fastcert.DNSPropagationOptions{
+			RecursiveNameservers: blocked,
+			Timeout:              time.Second,
+		})
+		if !errors.Is(err, fastcert.ErrValidation) {
+			t.Fatalf("expected ErrValidation for blocked custom resolver %v, got %v", blocked, err)
+		}
+	}
 }

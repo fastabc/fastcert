@@ -13,6 +13,7 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/cmd/fastcert/internal/cli"
+	"github.com/fastabc/fastkit/fsx"
 	"github.com/fastabc/fastkit/objstore/file"
 )
 
@@ -52,11 +53,11 @@ func TestCLIExplicitZeroResetsStoredDNSTimings(t *testing.T) {
 		if code, _, diag := runCLI(t, args, cli.Runtime{}); code != 0 {
 			t.Fatal("self-signed fixture run:", diag)
 		}
-		store, err := file.Open(filepath.Join(dir, "state"), file.Options{})
+		store, err := file.OpenReadOnly(filepath.Join(dir, "state"), file.ReadOnlyOptions{Owner: fsx.OwnerCurrentUser})
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, err := fastcert.New(fastcert.WithStore(fastcert.NewReadOnlyStore(store)))
+		m, err := fastcert.New(fastcert.WithStore(store))
 		if err != nil {
 			_ = store.Close()
 			t.Fatal(err)
@@ -106,12 +107,12 @@ func TestCLIPreservesOmittedSettingsAndResetsExplicitFields(t *testing.T) {
 	}
 	get := func() fastcert.Settings {
 		t.Helper()
-		st, err := file.Open(filepath.Join(dir, "state"), file.Options{})
+		st, err := file.OpenReadOnly(filepath.Join(dir, "state"), file.ReadOnlyOptions{Owner: fsx.OwnerCurrentUser})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer st.Close()
-		m, err := fastcert.New(fastcert.WithStore(fastcert.NewReadOnlyStore(st)))
+		m, err := fastcert.New(fastcert.WithStore(st))
 		if err != nil {
 			t.Fatal(err)
 		}

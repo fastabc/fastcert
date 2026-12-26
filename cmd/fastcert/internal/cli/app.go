@@ -70,6 +70,8 @@ var knownCommands = map[string]string{
 	"config":    "config",
 	"env":       "env",
 	"export":    "export",
+	"versions":  "versions",
+	"rollback":  "rollback",
 	"reset":     "reset",
 	"version":   "version",
 	"help":      "help",
@@ -143,6 +145,10 @@ func runCommand(ctx context.Context, rawArgs []string, rt Runtime) error {
 		return cmdEnv(ctx, lc, rest, rt)
 	case "export":
 		return cmdExport(ctx, lc, rest, rt)
+	case "versions":
+		return cmdVersions(ctx, lc, rest, rt)
+	case "rollback":
+		return cmdRollback(ctx, lc, rest, rt)
 	case "reset":
 		return cmdReset(ctx, lc, rest, rt)
 	default:
@@ -259,13 +265,15 @@ Commands:
     dns list              List all built-in libdns providers and required env vars
     dns info <provider>   Show fields, aliases, and env vars for a provider
     dns env <provider>    Print shell 'export' .env template for a provider
-    dns cred <set|list|rm> Manage stored DNS credentials in FileStore
+    dns cred <set|list|rm> Manage stored DNS credentials in local state store
   config                Inspect merged FastConf configuration (files + .env + env + flags)
     config dump           Print effective config (secrets redacted by default)
     config explain [path] Trace which layer provided a field value
     config template       Generate sample config (--format env|yaml|jsonschema)
   env [id]              Print shell 'export FASTCERT_*' variables for eval
-  export [id]           Export an adopted certificate from state to disk
+  export [id]           Export an adopted certificate from state to disk (read-only)
+  versions [id]         List archived bundle generations for a certificate
+  rollback <id> <gen>   Roll back a certificate to an archived generation
   reset <id>            Clear an unconfirmed/failed operation state
   version               Show CLI version and built-in provider count
 
@@ -311,6 +319,10 @@ Key Flags:
   --key-type, -k <type>     ec256 (default), ec384, rsa2048
   --profile <name>          auto (default), shortlived, tlsserver
   --days <n>                Renewal window in days (default: 30)
+  --state-key-env <var>     Env var with 32-byte hex/base64 state encryption key
+  --state-key-file <path>   0600 file with 32-byte raw/hex/base64 state encryption key
+  --state-keyring-dir <dir> Private FileKeyRing directory for rotatable state encryption
+  --state-key-scope <scope> AEAD encryption scope (default: fastcert/cli)
   --force                   Force issuance / renewal
   --export-env              Print 'export FASTCERT_*' variables after run/renew/export
   --json                    JSON output

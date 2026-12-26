@@ -62,9 +62,6 @@ func (m *Manager) setHTTP01Token(ctx context.Context, owner, host, token, keyAut
 	}
 	normHost := normalizeChallengeHost(host)
 	return m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "http01:"+token); err != nil {
-			return err
-		}
 		var prev httpChallengeEntry
 		err := getJSON(ctx, tx, CollHTTP01, token, &prev)
 		if err == nil && prev.Owner != owner && m.now().Before(prev.Expires) {
@@ -84,9 +81,6 @@ func (m *Manager) setHTTP01Token(ctx context.Context, owner, host, token, keyAut
 
 func (m *Manager) clearHTTP01Token(ctx context.Context, owner, token string) error {
 	return m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "http01:"+token); err != nil {
-			return err
-		}
 		var prev httpChallengeEntry
 		err := getJSON(ctx, tx, CollHTTP01, token, &prev)
 		if errors.Is(err, ErrNotFound) {
@@ -95,7 +89,11 @@ func (m *Manager) clearHTTP01Token(ctx context.Context, owner, token string) err
 		if err != nil {
 			return err
 		}
-		if owner != "" && prev.Owner != owner && m.now().Before(prev.Expires) {
+		if owner == "" {
+			if m.now().Before(prev.Expires) {
+				return nil
+			}
+		} else if prev.Owner != owner && m.now().Before(prev.Expires) {
 			return ErrConflict
 		}
 		return tx.Delete(ctx, CollHTTP01, token)
@@ -103,16 +101,22 @@ func (m *Manager) clearHTTP01Token(ctx context.Context, owner, token string) err
 }
 
 func (m *Manager) pruneHTTP01Tokens(ctx context.Context) error {
-	rows, err := m.ledger().List(ctx, CollHTTP01)
+	rows, err := m.ledgerFor(ctx).List(ctx, CollHTTP01)
 	if err != nil {
 		return err
 	}
 	now := m.now()
 	for _, row := range rows {
-		if now.Sub(row.UpdatedAt) > 5*time.Minute {
-			if err := m.clearHTTP01Token(ctx, "", row.Key.Name); err != nil {
-				return err
+		var ch httpChallengeEntry
+		if err := unmarshalJSON(row.Data, &ch); err != nil {
+			if now.Sub(row.UpdatedAt) <= 5*time.Minute {
+				continue
 			}
+		} else if now.Before(ch.Expires) {
+			continue
+		}
+		if err := m.clearHTTP01Token(ctx, "", row.Key.Name); err != nil {
+			return err
 		}
 	}
 	return nil

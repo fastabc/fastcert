@@ -209,13 +209,15 @@ fastcert export example.com --layout versioned --out /etc/ssl/fastcert
 
 ### 可选状态库静态加密
 
-提供 32 字节密钥（64 位 hex 或 base64），即可启用 `fastkit/objstore/encrypted`（AES-256-GCM）对 `<path>/state` 进行静态加密：
+提供单个 32 字节非零密钥（支持原始字节、64 位 hex 或 base64，通过 `cryptox.StaticKeyRing` 加载），或使用多密钥目录（`cryptox.OpenFileKeyRing`）支持密钥轮换，即可启用 `fastkit/objstore/encrypted`（AES-256-GCM）对 `<path>/state` 进行静态加密：
 
 ```sh
 export FASTCERT_MASTER_KEY="$(openssl rand -hex 32)"
-fastcert run --sealer-key-env FASTCERT_MASTER_KEY --ca selfsigned -d internal.local
-# 或从受限权限文件读取密钥：
-fastcert list --sealer-key-file /etc/fastcert/sealer.key
+fastcert run --state-key-env FASTCERT_MASTER_KEY --ca selfsigned -d internal.local
+# 或从仅所有者可读（0400/0600）的常规文件读取密钥：
+fastcert list --state-key-file /etc/fastcert/state.key
+# 或使用受管多密钥目录（支持轮换及可选 --state-key-scope）：
+fastcert list --state-keyring-dir /etc/fastcert/keyring --state-key-scope prod-edge
 ```
 
 ---
@@ -288,14 +290,16 @@ fastcert list --sealer-key-file /etc/fastcert/sealer.key
 | `dns list` | `dns ls` | 列出所有内置 `libdns` 提供商及必填环境变量 |
 | `dns info <name>` | `dns show` | 查看指定提供商字段、别名及全部识别的环境变量 |
 | `dns env <name>` | `dns export` | 输出指定提供商的 `export` 风格 `.env` 模板 |
-| `dns cred set <id>` | `save` | 将命名 DNS 凭据存入本地 `FileStore`（需配合 `--dns`） |
+| `dns cred set <id>` | `save` | 将命名 DNS 凭据存入本地状态库（需配合 `--dns`） |
 | `dns cred list` | `ls` | 列出已保存的 DNS 凭据档（密钥值自动脱敏） |
 | `dns cred rm <id>` | `delete`, `del` | 删除已保存的 DNS 凭据档 |
 | `config dump` | `show` | 输出合并后的生效配置（`--format yaml\|json\|toml`，默认脱敏，`--unredacted` 可显示明文） |
 | `config explain <path>` | — | 追溯指定配置路径的生效来源层（密钥保持脱敏） |
 | `config template` | `init`, `schema` | 生成配置模板（`--format env\|export\|yaml\|jsonschema`） |
 | `env [id]` | — | 输出 POSIX 安全转义的 `export FASTCERT_*=...` 供 `eval` 消费 |
-| `export [id]` | — | 将已采纳证书按 `--layout` 重新导出到 `--out` |
+| `export [id]` | — | 将已采纳证书按 `--layout` 重新导出到 `--out`（非加锁只读访问，不阻塞活动写者） |
+| `versions [id]` | — | 按代次倒序列出证书的归档历史版本（只读） |
+| `rollback <id> <gen>` | — | 校验并将指定历史版本单调晋升为 `CurrentGeneration + 1`，同步重新导出 |
 | `reset <id>` | — | 清除 `order_unconfirmed` 或失败状态标记 |
 | `version` | `-v`, `--version` | 显示 CLI 版本与内置 `libdns` 提供商数量 |
 
@@ -320,7 +324,7 @@ fastcert list --sealer-key-file /etc/fastcert/sealer.key
 | `--days` | 新建记录 `30` | 提前续期窗口（天）；`renew` 时省略则沿用已保存的策略 |
 | `--dns` | — | DNS-01 提供商名称、别名或 `manual` |
 | `--dns.cred` | — | 内联 `key=value` DNS 凭据覆盖（可重复） |
-| `--dns.cred-id` | — | `FileStore` 中已保存的 DNS 凭据档 ID |
+| `--dns.cred-id` | — | 本地状态库中已保存的 DNS 凭据档 ID |
 | `--dns.zone` / `--dns.cname-target` | — | 显式指定 DNS Zone 或 `_acme-challenge` CNAME 委托目标 |
 | `--dns.propagation-mode` | `authoritative_only` | `authoritative_only`、`authoritative_and_recursive`、`delay_only` |
 | `--dns.resolvers` | 系统默认 | 自定义递归 DNS 解析器（`host` 或 `host:port`） |
@@ -329,5 +333,6 @@ fastcert list --sealer-key-file /etc/fastcert/sealer.key
 | `--tls` / `--tls.port` | `false` / `:443` | 独立 TLS-ALPN-01 监听（支持简写 `--tls=:4433`） |
 | `--eab.kid` / `--eab.hmac` | — | ACME External Account Binding 凭据（如 ZeroSSL / GTS） |
 | `--ca-root` / `--allow-loopback-ca` | — | 自定义 ACME HTTPS 根证书 PEM 及允许回环 CA（Pebble / 内网 CA） |
-| `--sealer-key-env` / `--sealer-key-file` | — | 32 字节 hex/base64 密钥，用于 AES-256-GCM 加密 `FileStore` |
+| `--state-key-env` / `--state-key-file` | — | 非零 32 字节密钥（raw/hex/base64，0400/0600 常规文件），用于 AES-256-GCM 加密本地状态库 |
+| `--state-keyring-dir` / `--state-key-scope` | — / `fastcert/cli` | 多密钥 `cryptox.FileKeyRing` 目录（支持轮换）及 AEAD 作用域绑定 |
 | `--force` / `--export-env` / `--json` / `--quiet`（`-q`） | `false` | 强制签发续期、输出 shell `export`、输出 JSON、静默进度日志 |

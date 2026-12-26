@@ -18,7 +18,7 @@ func StandardDNSFactories() map[string]fastcert.DNSProviderFactory {
 			if err != nil {
 				return nil, err
 			}
-			return WrapChallengeProvider(name, p), nil
+			return WrapChallengeProvider(p)
 		}
 	}
 	return out

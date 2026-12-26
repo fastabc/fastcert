@@ -18,13 +18,13 @@ import (
 // when compiled with -tags lego_dns_curated.
 func StandardDNSFactories() map[string]fastcert.DNSProviderFactory {
 	return map[string]fastcert.DNSProviderFactory{
-		"alidns":       wrapFactory("alidns", alidns.NewDNSProvider),
-		"baiducloud":   wrapFactory("baiducloud", baiducloud.NewDNSProvider),
-		"cloudflare":   wrapFactory("cloudflare", cloudflare.NewDNSProvider),
-		"godaddyv3":    wrapFactory("godaddyv3", godaddyv3.NewDNSProvider),
-		"ibmcloud":     wrapFactory("ibmcloud", ibmcloud.NewDNSProvider),
-		"namecheap":    wrapFactory("namecheap", namecheap.NewDNSProvider),
-		"tencentcloud": wrapFactory("tencentcloud", tencentcloud.NewDNSProvider),
-		"vultr":        wrapFactory("vultr", vultr.NewDNSProvider),
+		"alidns":       wrapFactory(alidns.NewDNSProvider),
+		"baiducloud":   wrapFactory(baiducloud.NewDNSProvider),
+		"cloudflare":   wrapFactory(cloudflare.NewDNSProvider),
+		"godaddyv3":    wrapFactory(godaddyv3.NewDNSProvider),
+		"ibmcloud":     wrapFactory(ibmcloud.NewDNSProvider),
+		"namecheap":    wrapFactory(namecheap.NewDNSProvider),
+		"tencentcloud": wrapFactory(tencentcloud.NewDNSProvider),
+		"vultr":        wrapFactory(vultr.NewDNSProvider),
 	}
 }

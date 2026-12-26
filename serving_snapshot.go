@@ -28,8 +28,40 @@ type servingRecord struct {
 // if its persisted bundle is unreadable. An incomplete refresh returns error
 // and leaves the watermark dirty so a later sync retries it.
 func (m *Manager) Refresh(ctx context.Context) error {
+	certsRng := objstore.Range{Scope: m.storeScope, Kind: CollCerts}
+	bundlesRng := objstore.Range{Scope: m.storeScope, Kind: CollBundles}
+	view, err := m.storeFor(ctx).View(ctx, []objstore.Range{certsRng, bundlesRng})
+	if err != nil {
+		return translateStoreErr(err)
+	}
+	return m.applyServingView(view, certsRng, bundlesRng)
+}
+
+func (m *Manager) applyServingView(view objstore.View, certsRng, bundlesRng objstore.Range) error {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
+
+	certObjs := view.Objects[certsRng]
+	bundleObjs := view.Objects[bundlesRng]
+	certs := make([]CertificateRecord, 0, len(certObjs))
+	metas := make([]objstore.ObjectMeta, 0, len(certObjs)+len(bundleObjs))
+	for _, row := range certObjs {
+		var rec CertificateRecord
+		if err := decodeStoredCertificate(row.Data, row.Key.Name, &rec); err != nil {
+			return err
+		}
+		certs = append(certs, rec)
+		metas = append(metas, row.Meta())
+	}
+	sort.Slice(certs, func(i, j int) bool { return certs[i].ID < certs[j].ID })
+
+	bundlesByID := make(map[string]objstore.Object, len(bundleObjs))
+	for _, row := range bundleObjs {
+		bundlesByID[row.Key.Name] = row
+		metas = append(metas, row.Meta())
+	}
+	digest := hashObjectMetas(metas)
+
 	next := make(map[string]servingRecord)
 	windows := make(map[string]servingWindow)
 	m.mu.RLock()
@@ -37,74 +69,60 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	m.mu.RUnlock()
 	var nextValidityChange time.Time
 	now := m.now()
-	var digest string
 	var invalid error
-	err := m.withTx(ctx, func(tx *storeTx) error {
-		before, err := computeMetaDigestFrom(ctx, tx)
-		if err != nil {
-			return err
+
+	for _, rec := range certs {
+		if !rec.Enabled || rec.CurrentGeneration == 0 {
+			continue
 		}
-		certs, err := listCertificateRecords(ctx, tx)
-		if err != nil {
-			return err
+		var b CertificateBundle
+		row, ok := bundlesByID[rec.ID]
+		var err error
+		if !ok {
+			err = ErrNotFound
+		} else {
+			err = unmarshalJSON(row.Data, &b)
 		}
-		for _, rec := range certs {
-			if !rec.Enabled || rec.CurrentGeneration == 0 {
-				continue
-			}
-			var b CertificateBundle
-			err := getJSON(ctx, tx, CollBundles, rec.ID, &b)
-			var info CertInfo
-			var slot *tlsstore.Slot
-			if err == nil {
-				var pair *tls.Certificate
-				var w servingWindow
-				pair, info, w, err = validateAdoptedBundle(rec, b, now)
-				if !w.end.IsZero() {
-					windows[rec.ID] = w
-					if errors.Is(err, tlsstore.ErrPresentedValidityWindow) {
-						// Correctly persisted but currently unusable. Do not publish or
-						// retain this slot; keep healthy siblings and renewal operational.
-						if now.Before(w.begin) && (nextValidityChange.IsZero() || w.begin.Before(nextValidityChange)) {
-							nextValidityChange = w.begin
-						}
-						continue
+		var info CertInfo
+		var slot *tlsstore.Slot
+		if err == nil {
+			var pair *tls.Certificate
+			var w servingWindow
+			pair, info, w, err = validateAdoptedBundle(rec, b, now)
+			if !w.end.IsZero() {
+				windows[rec.ID] = w
+				if errors.Is(err, tlsstore.ErrPresentedValidityWindow) {
+					// Correctly persisted but currently unusable. Do not publish or
+					// retain this slot; keep healthy siblings and renewal operational.
+					if now.Before(w.begin) && (nextValidityChange.IsZero() || w.begin.Before(nextValidityChange)) {
+						nextValidityChange = w.begin
 					}
-				}
-				if err == nil {
-					slot, err = tlsstore.NewSlot(pair, tlsstore.SlotOptions{StrictVerify: true, Now: m.now})
+					continue
 				}
 			}
-			if err != nil {
-				invalid = errors.Join(invalid, fmt.Errorf("fastcert: refresh certificate %q: adopted bundle unavailable or invalid", rec.ID))
-				// Keep the known validity interval of this exact adopted identity.
-				// Even after its slot expires, the shorter chain lifetime must
-				// continue to drive renewal while the bundle remains unreadable.
-				if old, ok := previousWindows[rec.ID]; ok && old.generation == rec.CurrentGeneration &&
-					strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) {
-					windows[rec.ID] = old
-				}
-				if old, ok := m.serving[rec.ID]; ok && old.generation == rec.CurrentGeneration &&
-					strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) && old.entry.Slot.Load() != nil {
-					next[rec.ID] = old
-				}
-				continue
+			if err == nil {
+				slot, err = tlsstore.NewSlot(pair, tlsstore.SlotOptions{StrictVerify: true, Now: m.now})
 			}
-			next[rec.ID] = servingRecord{generation: rec.CurrentGeneration, fingerprint: info.SHA256Fingerprint,
-				entry: tlsstore.Entry{DNSNames: info.DNSNames, IPs: info.IPs, Slot: slot}}
 		}
-		digest, err = computeMetaDigestFrom(ctx, tx)
 		if err != nil {
-			return err
+			invalid = errors.Join(invalid, fmt.Errorf("fastcert: refresh certificate %q: adopted bundle unavailable or invalid", rec.ID))
+			// Keep the known validity interval of this exact adopted identity.
+			// Even after its slot expires, the shorter chain lifetime must
+			// continue to drive renewal while the bundle remains unreadable.
+			if old, ok := previousWindows[rec.ID]; ok && old.generation == rec.CurrentGeneration &&
+				strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) {
+				windows[rec.ID] = old
+			}
+			if old, ok := m.serving[rec.ID]; ok && old.generation == rec.CurrentGeneration &&
+				strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) && old.entry.Slot.Load() != nil {
+				next[rec.ID] = old
+			}
+			continue
 		}
-		if before != digest {
-			return fmt.Errorf("%w: certificate snapshot changed during refresh", ErrConflict)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
+		next[rec.ID] = servingRecord{generation: rec.CurrentGeneration, fingerprint: info.SHA256Fingerprint,
+			entry: tlsstore.Entry{DNSNames: info.DNSNames, IPs: info.IPs, Slot: slot}}
 	}
+
 	m.serving = next
 	m.publishServingLocked()
 	m.mu.Lock()
@@ -169,7 +187,7 @@ func (m *Manager) SyncIfChanged(ctx context.Context) error {
 }
 
 func (m *Manager) computeMetaDigest(ctx context.Context) (string, error) {
-	return computeMetaDigestFrom(ctx, m.ledger())
+	return computeMetaDigestFrom(ctx, m.ledgerFor(ctx))
 }
 
 func computeMetaDigestFrom(ctx context.Context, store ledgerReader) (string, error) {
@@ -181,12 +199,11 @@ func computeMetaDigestFrom(ctx context.Context, store ledgerReader) (string, err
 		}
 		all = append(all, metas...)
 	}
-	sort.Slice(all, func(i, j int) bool {
-		if all[i].Key.Kind != all[j].Key.Kind {
-			return all[i].Key.Kind < all[j].Key.Kind
-		}
-		return all[i].Key.Name < all[j].Key.Name
-	})
+	return hashObjectMetas(all), nil
+}
+
+func hashObjectMetas(all []objstore.ObjectMeta) string {
+	objstore.SortObjectMeta(all)
 	h := sha256.New()
 	var buf [16]byte
 	for _, meta := range all {
@@ -198,5 +215,5 @@ func computeMetaDigestFrom(ctx context.Context, store ledgerReader) (string, err
 		binary.BigEndian.PutUint64(buf[8:], uint64(meta.Revision))
 		_, _ = h.Write(buf[:])
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil))
 }

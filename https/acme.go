@@ -9,13 +9,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/issuer/xacme"
 	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/fsx"
 	"github.com/fastabc/fastkit/lifecycle"
 	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/encrypted"
@@ -24,19 +23,9 @@ import (
 
 const acmeALPN = fastcert.ACMEProtocol
 
-func hasACMEState(dir string) bool {
-	if st, err := os.Lstat(filepath.Join(dir, "snapshot.json")); err == nil && st.Mode().IsRegular() {
-		return true
-	}
-	if st, err := os.Lstat(filepath.Join(dir, "wal")); err == nil && st.IsDir() {
-		return true
-	}
-	return false
-}
-
 func newACME(c Config, origins Origins, serving bool) (*acmeSource, error) {
 	inputs, e := readACMEInputs(c, origins)
-	defer clear(inputs.key)
+	defer clear(inputs.key[:])
 	if e != nil {
 		return nil, e
 	}
@@ -55,24 +44,34 @@ func newACME(c Config, origins Origins, serving bool) (*acmeSource, error) {
 			src.Close()
 		}
 	}()
-	if !serving && !hasACMEState(cfg.StateDir) {
-		return nil, errors.New("https: ACME state has not been initialized")
-	}
-	src.rawStore, e = file.Open(cfg.StateDir, file.Options{})
-	if e != nil {
-		if serving {
+	var raw objstore.Store
+	if !serving {
+		has, hasErr := file.HasStateWithOptions(cfg.StateDir, file.ReadOnlyOptions{Owner: fsx.OwnerCurrentUser})
+		if hasErr != nil {
+			return nil, errors.New("https: cannot open ACME state")
+		}
+		if !has {
+			return nil, errors.New("https: ACME state has not been initialized")
+		}
+		ro, roErr := file.OpenReadOnly(cfg.StateDir, file.ReadOnlyOptions{Owner: fsx.OwnerCurrentUser})
+		if roErr != nil {
+			return nil, errors.New("https: cannot open ACME state")
+		}
+		src.rawStore = ro
+		raw = ro
+	} else {
+		rw, rwErr := file.Open(cfg.StateDir, file.Options{})
+		if rwErr != nil {
 			return nil, errors.New("https: ACME state already in use or cannot be locked")
 		}
-		return nil, errors.New("https: cannot open ACME state")
+		src.rawStore = rw
+		raw = rw
 	}
-	var key32 [32]byte
-	copy(key32[:], inputs.key)
-	defer clear(key32[:])
-	src.keyRing, e = cryptox.NewStaticKeyRing("https-v1", map[string][32]byte{"https-v1": key32})
+	src.keyRing, e = cryptox.NewStaticKeyRing("https-v1", map[string][32]byte{"https-v1": inputs.key})
 	if e != nil {
 		return nil, errors.New("https: cannot initialize sealed storage")
 	}
-	src.encStore, e = encrypted.Wrap(src.rawStore, encrypted.Policy{
+	src.encStore, e = encrypted.Wrap(raw, encrypted.Policy{
 		Scope:      "fastcert/https",
 		ProtectAll: true,
 		Keys:       src.keyRing,
@@ -82,7 +81,7 @@ func newACME(c Config, origins Origins, serving bool) (*acmeSource, error) {
 	}
 	var stg objstore.Store = src.encStore
 	if !serving {
-		stg = fastcert.NewReadOnlyStore(src.encStore)
+		stg = objstore.NewReadOnly(src.encStore)
 	}
 	src.store = stg
 	opts := []fastcert.Option{fastcert.WithStore(stg), fastcert.WithIssuer(xacme.NewIssuer()), fastcert.WithDeployHook(src.deploy), fastcert.WithTrustedRoots(inputs.directoryRoots), fastcert.WithAllowLoopbackCA(cfg.localCA()), fastcert.WithTLSALPNEnabled(cfg.challenge() == fastcert.ChallengeTLSALPN01), fastcert.WithRenewInterval(5 * time.Minute)}

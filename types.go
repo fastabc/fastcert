@@ -72,6 +72,22 @@ const (
 	StateSuperseded   = "superseded"
 )
 
+// Certificate activity states reported by Manager.LatestActivities.
+const (
+	ActivityIdle        = "idle"
+	ActivityActive      = "active"
+	ActivityAttention   = "attention"
+	ActivityUnavailable = "unavailable"
+)
+
+// DNS propagation check statuses reported in DNSCheck.Status.
+const (
+	DNSCheckStatusMatch          = "match"
+	DNSCheckStatusNegative       = "negative"
+	DNSCheckStatusMismatch       = "mismatch"
+	DNSCheckStatusTransportError = "transport_error"
+)
+
 // Storage collection names (objstore Key.Kind) shared by core and backends.
 const (
 	CollCerts          = "certs"
@@ -169,12 +185,11 @@ type EABConfig struct {
 }
 
 // DeployConfig describes an optional host-side file publication target.
-// ReloadCmd is intentionally rejected: fastcert never executes shell commands.
+// fastcert never executes shell commands; use DeployHook for host reloads.
 type DeployConfig struct {
 	FullchainFile string `json:"fullchain_file,omitempty"`
 	CertFile      string `json:"cert_file,omitempty"`
 	KeyFile       string `json:"key_file,omitempty"`
-	ReloadCmd     string `json:"reload_cmd,omitempty"`
 }
 
 // CertificateRecord stores a managed certificate specification and adopted status.
@@ -285,25 +300,24 @@ func (o *OrderCheckpoint) releaseMaterial() {
 
 // PendingDNSRecord tracks a presented DNS-01 TXT record for crash recovery cleanup.
 type PendingDNSRecord struct {
-	Provider           string            `json:"provider"`
-	CredentialID       string            `json:"credential_id,omitempty"`
-	Identifier         string            `json:"identifier"`
-	FQDN               string            `json:"fqdn"`
-	EffectiveFQDN      string            `json:"effective_fqdn"`
-	Value              string            `json:"value"`
-	Zone               string            `json:"zone,omitempty"`
-	StatefulOnly       bool              `json:"stateful_only,omitempty"`
-	CleanupStatus      string            `json:"cleanup_status,omitempty"`
-	Metadata           map[string]string `json:"metadata,omitempty"`
-	Domain             string            `json:"domain,omitempty"`
-	CredentialVersion  string            `json:"credential_version,omitempty"`
-	CredentialRevision uint64            `json:"credential_revision,omitempty"`
-	CleanupMode        string            `json:"cleanup_mode,omitempty"`
-	CleanupAttempts    int               `json:"cleanup_attempts,omitempty"`
-	CleanupNextAt      time.Time         `json:"cleanup_next_at,omitempty"`
-	CleanupClaim       string            `json:"cleanup_claim,omitempty"`
-	CleanupClaimUntil  time.Time         `json:"cleanup_claim_until,omitempty"`
-	CleanupError       string            `json:"cleanup_error,omitempty"`
+	Provider          string            `json:"provider"`
+	CredentialID      string            `json:"credential_id,omitempty"`
+	Identifier        string            `json:"identifier"`
+	FQDN              string            `json:"fqdn"`
+	EffectiveFQDN     string            `json:"effective_fqdn"`
+	Value             string            `json:"value"`
+	Zone              string            `json:"zone,omitempty"`
+	StatefulOnly      bool              `json:"stateful_only,omitempty"`
+	CleanupStatus     string            `json:"cleanup_status,omitempty"`
+	Metadata          map[string]string `json:"metadata,omitempty"`
+	Domain            string            `json:"domain,omitempty"`
+	CredentialVersion string            `json:"credential_version,omitempty"`
+	CleanupMode       string            `json:"cleanup_mode,omitempty"`
+	CleanupAttempts   int               `json:"cleanup_attempts,omitempty"`
+	CleanupNextAt     time.Time         `json:"cleanup_next_at,omitempty"`
+	CleanupClaim      string            `json:"cleanup_claim,omitempty"`
+	CleanupClaimUntil time.Time         `json:"cleanup_claim_until,omitempty"`
+	CleanupError      string            `json:"cleanup_error,omitempty"`
 }
 
 // Operation tracks one certificate issuance, renewal, or deployment run.

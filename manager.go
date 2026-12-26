@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
 	"time"
 
@@ -118,6 +119,13 @@ func WithSyncInterval(d time.Duration) Option {
 	}
 }
 
+// WithWatchSync enables sub-second SNI snapshot synchronization driven by
+// fastkit/objstore.Follow alongside nextValidityChange wakeups and periodic
+// SyncIfChanged fallback.
+func WithWatchSync(enabled bool) Option {
+	return func(m *Manager) { m.watchSync = enabled }
+}
+
 // WithRenewInterval sets the background renewal check interval.
 func WithRenewInterval(d time.Duration) Option {
 	return func(m *Manager) {
@@ -173,6 +181,7 @@ type Manager struct {
 	dnsProp              DNSPropagator
 	leaseStore           objstore.LeaseStore
 	leaseStoreSet        bool
+	leaseStoreNative     bool
 	nodeID               string
 	domainProof          DomainProof
 	deployHook           DeployHookFunc
@@ -186,6 +195,7 @@ type Manager struct {
 	hostStack            NetworkStack
 	nowFn                func() time.Time
 	syncInterval         time.Duration
+	watchSync            bool
 	renewInterval        time.Duration
 	pollInterval         time.Duration
 	tlsALPNEnabled       bool
@@ -256,6 +266,11 @@ func New(opts ...Option) (*Manager, error) {
 	if !m.leaseStoreSet {
 		if ls, ok := objstore.LeaseStoreOf(m.store); ok {
 			m.leaseStore = ls
+			m.leaseStoreNative = true
+		}
+	} else if m.leaseStore != nil {
+		if storeLS, ok := objstore.LeaseStoreOf(m.store); ok && sameLeaseStore(m.leaseStore, storeLS) {
+			m.leaseStoreNative = true
 		}
 	}
 	if m.sniFallback != nil {
@@ -359,8 +374,15 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.state = managerRunning
 	if m.periodicRegistrar == nil {
 		m.wg.Add(2)
-		go m.syncLoop(runCtx)
+		if m.watchSync {
+			go m.watchSyncLoop(runCtx)
+		} else {
+			go m.syncLoop(runCtx)
+		}
 		go m.renewLoop(runCtx)
+	} else if m.watchSync {
+		m.wg.Add(1)
+		go m.watchSyncLoop(runCtx)
 	}
 	return nil
 }
@@ -436,6 +458,12 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	})
 }
 
+// EmitAudit invokes the configured AuditHook (if any) with a normalized timestamp.
+// Returning an error fails closed on sensitive actions.
+func (m *Manager) EmitAudit(ctx context.Context, ev AuditEvent) error {
+	return m.emitAudit(ctx, ev)
+}
+
 func (m *Manager) emitAudit(ctx context.Context, ev AuditEvent) error {
 	if m.auditHook == nil {
 		return nil
@@ -446,14 +474,17 @@ func (m *Manager) emitAudit(ctx context.Context, ev AuditEvent) error {
 	return m.auditHook(ctx, ev)
 }
 
+func sameLeaseStore(a, b objstore.LeaseStore) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	return ta == tb && ta.Comparable() && a == b
+}
+
 func (m *Manager) effectiveStack(settings Settings) NetworkStack {
 	if m.hostStack != "" {
 		return m.hostStack
-	}
-	if iss, ok := m.issuer.(NetworkStackIssuer); ok {
-		if stack, locked := iss.NetworkStackPolicy(); locked {
-			return stack
-		}
 	}
 	if settings.NetworkStack != "" {
 		return settings.NetworkStack

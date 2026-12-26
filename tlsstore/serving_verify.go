@@ -18,9 +18,13 @@ import (
 // VerifyPolicy specifies the certificate purpose and identity independently
 // of its host's authorization and routing policy. Zero Usage is ServerAuth;
 // use ClientAuth explicitly to verify a client chain without hostname.
+// Set AllowAnyServerName with ServerAuth only when verifying a server chain
+// by TrustRoots, EKU, non-CA leaf, and validity without binding a fixed SNI
+// (mutually exclusive with ServerName and ExactDNSName).
 type VerifyPolicy struct {
 	ServerName            string
 	ExactDNSName          string // requires a literal DNS SAN, including "*.example.test"
+	AllowAnyServerName    bool
 	TrustRoots            *x509.CertPool
 	Now                   time.Time
 	Usage                 x509.ExtKeyUsage
@@ -29,6 +33,8 @@ type VerifyPolicy struct {
 
 // VerifiedPair describes the actual DER leaf and trusted verification path.
 // Validity covers every CA in the selected path. Treat the result read-only.
+// SHA256Fingerprint is encoded as 64 lowercase hexadecimal characters (use
+// strings.EqualFold when comparing with fastcert.CertInfo.SHA256Fingerprint).
 type VerifiedPair struct {
 	Leaf                *x509.Certificate
 	Chain               []*x509.Certificate
@@ -202,6 +208,9 @@ func VerifyPair(pair *tls.Certificate, policy VerifyPolicy) (VerifiedPair, error
 	if err = verifyKey(pair, leaf); err != nil {
 		return VerifiedPair{}, err
 	}
+	if policy.AllowAnyServerName && (policy.ServerName != "" || policy.ExactDNSName != "") {
+		return fail("AllowAnyServerName cannot be combined with ServerName or ExactDNSName")
+	}
 	host := policy.ServerName
 	if policy.ExactDNSName != "" {
 		if !literalDNSName(policy.ExactDNSName) {
@@ -220,11 +229,11 @@ func VerifyPair(pair *tls.Certificate, policy VerifyPolicy) (VerifiedPair, error
 		if host == "" {
 			host = policy.ExactDNSName
 			if suffix, ok := strings.CutPrefix(host, "*."); ok {
-				host = "certdist-check." + suffix
+				host = "wildcard-probe." + suffix
 			}
 		}
 	}
-	if host != "" && !ValidServerName(host) || host == "" && usage == x509.ExtKeyUsageServerAuth {
+	if host != "" && !ValidServerName(host) || (host == "" && usage == x509.ExtKeyUsageServerAuth && !policy.AllowAnyServerName) {
 		return fail("invalid or missing TLS server name")
 	}
 	if policy.RequirePresentedChain {

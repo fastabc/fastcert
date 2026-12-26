@@ -86,7 +86,10 @@ func (s *Store) Replace(entries []Entry, defaultSlot *Slot) {
 // LookupCertificate resolves only explicit exact DNS, single-label wildcard DNS,
 // or exact IP SAN matches without invoking Fallback or falling back to defaultSlot.
 func (s *Store) LookupCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	snap := s.snap.Load()
+	return lookupInSnapshot(s.snap.Load(), hello)
+}
+
+func lookupInSnapshot(snap *snapshot, hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if snap != nil && hello != nil && hello.ServerName != "" {
 		sni := normalizeSNIFast(hello.ServerName)
 		if slot := snap.exact[sni]; slot != nil {
@@ -117,10 +120,10 @@ func (s *Store) LookupCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate,
 // GetCertificate resolves the best matching certificate without taking any lock.
 // Exact DNS/IP matches win over single-label wildcard matches, which win over Fallback and Default.
 func (s *Store) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	if cert, err := s.LookupCertificate(hello); err == nil && cert != nil {
+	snap := s.snap.Load()
+	if cert, err := lookupInSnapshot(snap, hello); err == nil && cert != nil {
 		return cert, nil
 	}
-	snap := s.snap.Load()
 	if fb := s.fallback.Load(); fb != nil && *fb != nil {
 		if cert, err := (*fb)(hello); err == nil && cert != nil {
 			return cert, nil
@@ -136,21 +139,15 @@ func (s *Store) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, er
 
 // normalizeSNIFast avoids allocations for standard lowercase SNI hostnames without trailing dots.
 func normalizeSNIFast(sni string) string {
-	needsNorm := false
 	n := len(sni)
 	if n > 0 && (sni[n-1] == '.' || sni[0] == '[') {
-		needsNorm = true
-	} else {
-		for i := 0; i < n; i++ {
-			c := sni[i]
-			if c >= 'A' && c <= 'Z' || c <= ' ' {
-				needsNorm = true
-				break
-			}
+		return domainmatch.NormalizeDomain(domainmatch.StripAuthority(sni))
+	}
+	for i := range n {
+		c := sni[i]
+		if (c >= 'A' && c <= 'Z') || c <= ' ' || c == ':' {
+			return domainmatch.NormalizeDomain(domainmatch.StripAuthority(sni))
 		}
 	}
-	if !needsNorm {
-		return sni
-	}
-	return domainmatch.NormalizeDomain(domainmatch.StripAuthority(sni))
+	return sni
 }

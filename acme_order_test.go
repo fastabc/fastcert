@@ -410,3 +410,99 @@ func TestMismatchedOrderLocatorRequiresReconciliation(t *testing.T) {
 		})
 	}
 }
+
+type countingChallengeHook struct {
+	before, after int
+}
+
+func (h *countingChallengeHook) BeforeChallenge(context.Context, string, string) error {
+	h.before++
+	return nil
+}
+func (h *countingChallengeHook) AfterChallenge(context.Context, string, string) error {
+	h.after++
+	return nil
+}
+
+type challengeSetupSession struct {
+	mockSession
+	challengeType string
+	token         string
+}
+
+func (s *challengeSetupSession) NewOrder(context.Context, fastcert.OrderRequest) (fastcert.Order, error) {
+	return fastcert.Order{Location: "https://ca/order/1", Status: "pending", Authorizations: []string{"https://ca/auth/1"}, FinalizeURL: "https://ca/fin/1"}, nil
+}
+func (s *challengeSetupSession) GetAuthorization(context.Context, string) (fastcert.Authorization, error) {
+	return fastcert.Authorization{
+		URL:        "https://ca/auth/1",
+		Identifier: "hook.example.test",
+		Type:       "dns",
+		Status:     "pending",
+		Challenges: []fastcert.Challenge{{Type: s.challengeType, URL: "https://ca/ch/1", Token: s.token, KeyAuthorization: s.token + ".thumb"}},
+	}, nil
+}
+
+func TestChallengeHookAfterAlwaysCalledOnSetupFailure(t *testing.T) {
+	ctx := t.Context()
+	// Invalid short token triggers setHTTP01Token failure AFTER BeforeChallenge succeeds.
+	hook := &countingChallengeHook{}
+	sess := &challengeSetupSession{challengeType: fastcert.ChallengeHTTP01, token: "short"}
+	m, err := fastcert.New(
+		fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return sess }}),
+		fastcert.WithChallengeHook(hook),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Configure(ctx, fastcert.CertificateRecord{
+		ID: "hook-http", Domains: []string{"hook.example.test"}, CA: fastcert.CACustom,
+		CustomDirectoryURL: "https://ca.example.test/dir", ChallengeType: fastcert.ChallengeHTTP01, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Issue(ctx, "hook-http", fastcert.IssueOptions{}); err == nil {
+		t.Fatal("expected HTTP-01 setup failure")
+	}
+	if hook.before != 1 || hook.after != 1 {
+		t.Fatalf("expected balanced Before/AfterChallenge on HTTP-01 failure, got before=%d after=%d", hook.before, hook.after)
+	}
+
+	// Store failure on CollTLSALPN01 triggers failure AFTER BeforeChallenge succeeds.
+	hookTLS := &countingChallengeHook{}
+	badStore := &failTLSALPNStore{Store: memory.New()}
+	mTLS, err := fastcert.New(
+		fastcert.WithStore(badStore),
+		fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session {
+			return &challengeSetupSession{challengeType: fastcert.ChallengeTLSALPN01, token: "validtoken12345678901234"}
+		}}),
+		fastcert.WithChallengeHook(hookTLS),
+		fastcert.WithTLSALPNEnabled(true),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mTLS.Configure(ctx, fastcert.CertificateRecord{
+		ID: "hook-tls", Domains: []string{"hook.example.test"}, CA: fastcert.CACustom,
+		CustomDirectoryURL: "https://ca.example.test/dir", ChallengeType: fastcert.ChallengeTLSALPN01, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mTLS.Issue(ctx, "hook-tls", fastcert.IssueOptions{}); err == nil {
+		t.Fatal("expected TLS-ALPN-01 setup failure")
+	}
+	if hookTLS.before != 1 || hookTLS.after != 1 {
+		t.Fatalf("expected balanced Before/AfterChallenge on TLS-ALPN-01 failure, got before=%d after=%d", hookTLS.before, hookTLS.after)
+	}
+}
+
+type failTLSALPNStore struct{ objstore.Store }
+
+func (s *failTLSALPNStore) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
+	for _, ch := range changes {
+		if ch.Object.Key.Kind == fastcert.CollTLSALPN01 && !ch.Delete && !ch.CheckOnly {
+			return 0, errors.New("synthetic tlsalpn store failure")
+		}
+	}
+	return s.Store.Apply(ctx, changes)
+}

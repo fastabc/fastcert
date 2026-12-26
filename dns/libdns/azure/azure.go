@@ -3,8 +3,6 @@
 package azure
 
 import (
-	"strings"
-
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/libdns/azure"
@@ -29,24 +27,15 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 // New constructs an Azure DNS fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
 	return clibdns.NewProvider(&azure.Provider{
-		SubscriptionId:    cred(creds, "subscription_id", "subscriptionId"),
-		ResourceGroupName: cred(creds, "resource_group_name", "resourceGroupName"),
-		TenantId:          cred(creds, "tenant_id", "tenantId"),
-		ClientId:          cred(creds, "client_id", "clientId"),
-		ClientSecret:      cred(creds, "client_secret", "clientSecret"),
+		SubscriptionId:    clibdns.Credential(creds, "subscription_id", "subscriptionId"),
+		ResourceGroupName: clibdns.Credential(creds, "resource_group_name", "resourceGroupName"),
+		TenantId:          clibdns.Credential(creds, "tenant_id", "tenantId"),
+		ClientId:          clibdns.Credential(creds, "client_id", "clientId"),
+		ClientSecret:      clibdns.Credential(creds, "client_secret", "clientSecret"),
 	})
 }
 
 // Register adds Azure DNS to the dns/libdns registry.
 func Register() error {
 	return clibdns.Register(Descriptor(), New)
-}
-
-func cred(creds map[string]string, keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(creds[k]); v != "" {
-			return v
-		}
-	}
-	return ""
 }

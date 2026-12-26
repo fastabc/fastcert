@@ -381,7 +381,7 @@ func TestMaintenanceLeaseLossStopsRenewal(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
 		err := m.runMaintenanceLeader(ctx)
-		if !errors.Is(err, context.Canceled) || attempts != 1 || lease.renewals != 2 || lease.releases != 1 {
+		if !errors.Is(err, context.Canceled) || attempts != 1 || lease.renewals != 2 || lease.releases != 0 {
 			t.Fatalf("err=%v attempts=%d renewals=%d releases=%d", err, attempts, lease.renewals, lease.releases)
 		}
 	})

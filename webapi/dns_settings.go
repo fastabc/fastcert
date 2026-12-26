@@ -9,14 +9,14 @@ import (
 )
 
 func (a *api) listDNSProviders(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "dns.read", false) {
+	if !a.authorize(w, r, ActionDNSRead, false) {
 		return
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, a.cfg.Manager.DNSProviders())
 }
 
 func (a *api) listDNSCredentials(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "dns.read", false) {
+	if !a.authorize(w, r, ActionDNSRead, false) {
 		return
 	}
 	list, err := a.cfg.Manager.ListDNSCredentials(r.Context())
@@ -46,7 +46,7 @@ func (d dnsCredentialInput) model() (fastcert.DNSCredentialRecord, error) {
 }
 
 func (a *api) createDNSCredential(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "dns.write", false) {
+	if !a.authorize(w, r, ActionDNSWrite, false) {
 		return
 	}
 	var body dnsCredentialInput
@@ -68,7 +68,7 @@ func (a *api) createDNSCredential(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) updateDNSCredential(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "dns.write", false) {
+	if !a.authorize(w, r, ActionDNSWrite, false) {
 		return
 	}
 	version, ok := expectedVersion(w, r)
@@ -100,7 +100,7 @@ func (a *api) updateDNSCredential(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) deleteDNSCredential(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "dns.delete", false) {
+	if !a.authorize(w, r, ActionDNSDelete, false) {
 		return
 	}
 	version, ok := expectedVersion(w, r)
@@ -115,7 +115,7 @@ func (a *api) deleteDNSCredential(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) getSettings(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "settings.read", false) {
+	if !a.authorize(w, r, ActionSettingsRead, false) {
 		return
 	}
 	s, err := a.cfg.Manager.GetSettings(r.Context())
@@ -128,7 +128,7 @@ func (a *api) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) updateSettings(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, "settings.write", false) {
+	if !a.authorize(w, r, ActionSettingsWrite, false) {
 		return
 	}
 	version, ok := expectedVersion(w, r)
@@ -153,7 +153,7 @@ func (a *api) updateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if !a.allowEAB(w, r, "", "settings.eab.write", s.DefaultEAB) {
+	if !a.allowEAB(w, r, "", ActionSettingsEABWrite, s.DefaultEAB) {
 		return
 	}
 	saved, err := a.cfg.Manager.UpdateSettingsConditional(r.Context(), s.model(), eab, version)

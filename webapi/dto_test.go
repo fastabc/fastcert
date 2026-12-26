@@ -192,7 +192,10 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 	if conflict := req("POST", "/certificates/leaf/issue", "certificates.issue,certificates.runs", ""); conflict.Code != 409 || !strings.Contains(conflict.Body.String(), a.ID) || conflict.Header().Get("Location") != "./runs/"+a.ID {
 		t.Fatal("authorized run read must preserve conflict navigation")
 	}
-	if req("POST", "/certificates/leaf/cancel", "certificates.cancel", `{"run_id":"`+a.ID+`"}`).Code != 200 {
+	if req("POST", "/certificates/leaf/cancel", "certificates.cancel", `{"run_id":"`+a.ID+`"}`).Code != 400 {
+		t.Fatal("legacy run_id field must be rejected")
+	}
+	if req("POST", "/certificates/leaf/cancel", "certificates.cancel", `{"operation_id":"`+a.ID+`"}`).Code != 200 {
 		t.Fatal("cancel failed")
 	}
 	waitRun(t, m, a.ID, fastcert.StateDeployFailed)
@@ -203,23 +206,23 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 }
 
 func TestEABMutationHasIndependentAuthority(t *testing.T) {
-	m, err := fastcert.New()
+	allow := false
+	audited := 0
+	m, err := fastcert.New(fastcert.WithAuditHook(func(_ context.Context, event fastcert.AuditEvent) error {
+		audited++
+		if event.Action != webapi.ActionSettingsEABWrite || event.Metadata["change"] != "replace" || len(event.Metadata) != 1 {
+			t.Fatalf("unexpected audit metadata: %+v", event)
+		}
+		return fmt.Errorf("audit unavailable")
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	allow := false
-	audited := 0
 	h := webapi.NewHandler(webapi.Config{Manager: m, AuthHook: func(_ *http.Request, action string) error {
-		if action == "settings.eab.write" && !allow {
+		if action == webapi.ActionSettingsEABWrite && !allow {
 			return fastcert.ErrForbidden
 		}
 		return nil
-	}, AuditHook: func(_ context.Context, event fastcert.AuditEvent) error {
-		audited++
-		if event.Action != "settings.eab.write" || event.Metadata["change"] != "replace" || len(event.Metadata) != 1 {
-			t.Fatalf("unexpected audit metadata")
-		}
-		return fmt.Errorf("audit unavailable")
 	}})
 	request := func(body string) int {
 		r := httptest.NewRequest("PUT", "/settings", strings.NewReader(body))

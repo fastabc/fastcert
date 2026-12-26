@@ -33,18 +33,18 @@ FastCert 将证书的**内部状态持久化（`fastkit/objstore.Store`）**与*
 FastCert 将持久化、WAL 崩溃恢复、静态加密与分布式选主租约统一委托给 [`github.com/fastabc/fastkit/objstore`](https://github.com/fastabc/fastkit) 与 [`store_tx.go`](../../store_tx.go)：
 
 - **`objstore/memory`**（`memory.New()`）：默认内存存储，用于测试或非持久化场景。
-- **`objstore/file`**（`file.Open(absDir, file.Options{})`）：单机持久化存储，采用原子快照（`snapshot.json`）+ CRC32C 二进制增量 WAL（`wal/`），强制校验 `0700` 非软链私有目录并持有排他目录锁。写入落盘确认不确定时（`objstore.ErrCommitUncertain`）转换为 `fastcert.ErrCommitPending`，调用方必须通过存储重读对账，不可盲目重试外部副作用。
-- **`objstore/etcd`**：多副本高可用分布式存储与 `objstore.LeaseStore`。`Manager` 会自动通过 `objstore.LeaseStoreOf(store)` 发现底层租约后端（也可显式使用 `WithLeaseStore`）。
+- **`objstore/file`**（`file.Open(absDir, file.Options{})`）：单机持久化存储，采用原子快照（`snapshot.fks`）+ CRC32C 二进制增量 WAL（`wal/`），强制校验 `0700` 非软链私有目录并持有排他目录锁。写入落盘确认不确定时（`objstore.ErrCommitUncertain`）转换为 `fastcert.ErrCommitPending`，调用方必须通过存储重读对账，不可盲目重试外部副作用。
+- **`objstore/etcd`**：多副本高可用分布式存储与 `objstore.LeaseStore`。`Manager` 会自动通过 `objstore.LeaseStoreOf(store)` 发现底层租约后端（也可显式使用 `WithLeaseStore`），启用 `WithWatchSync(true)` 可基于 `objstore.Follow` 实现亚秒级推送同步。
 - **透明 AES-256-GCM 静态加密（`objstore/encrypted.Wrap`）**：通过 `encrypted.Policy{Scope: ..., ProtectAll: true, Keys: keyRing}` 包装任意 `objstore.Store`，配合 `cryptox.StaticKeyRing`、`cryptox.OpenFileKeyRing` 或 `cryptox.CachedKeyRing` 使用。AEAD AAD 绑定 `(policy.Scope, Key.Scope, Key.Kind, Key.Name, KeyID)`，防跨集合/跨部署密文重放，同时保留零解密 `ListMeta` 与在线 `encrypted.Rekey`。
-- **只读诊断封装（`fastcert.NewReadOnlyStore`）**：包装任意 `objstore.Store`，所有写操作与租约操作默认拒绝并返回 `ErrForbidden`，仅允许读取。
+- **只读诊断（`file.OpenReadOnly` / `objstore.NewReadOnly`）**：通过 `file.HasStateWithOptions` 判断本地状态是否存在，使用不占目录锁的 `file.OpenReadOnly` 在存在活动写者时并发只读检查，并通过 `objstore.NewReadOnly` 包装任意 `objstore.Store` 使所有写与租约操作默认 fail-closed 拒绝。
 
 ### 2. 证书历史版本归档（默认 20 代）
 
-实现见 [`bundle_versions.go`](../../bundle_versions.go)。
+实现见 [`bundle_versions.go`](../../bundle_versions.go) 与 [`bundle_rollback.go`](../../bundle_rollback.go)。
 
 - 每次证书采纳提交时，会在同一围栏事务内将已采纳的 `CertificateBundle` 归档到 `CollBundleVersions`（键格式 `<certID>/<20位零填充代数>`）。
 - 默认每张证书保留最近 **20** 个已采纳版本（`DefaultMaxBundleVersions = 20`），超出上限的旧版本自动清理；可通过 `WithMaxBundleVersions(n)`（传 `0` 关闭）或 `Settings.History.MaxBundleVersions` 调整。
-- `ListBundleVersions(ctx, certID)` 按代数倒序返回摘要（不含私钥）；`GetBundleVersion(ctx, certID, gen, includeKey)` 按代数读取指定版本；`RollbackBundleVersion(ctx, certID, gen)` 在校验完整证书链与密钥对后，将历史版本以 `CurrentGeneration + 1`（保持代数严格单调递增）恢复为当前激活版本，立即刷新 SNI 快照并记录 `certificate.rollback` 审计事件。
+- `ListBundleVersions(ctx, certID)` 按代数倒序返回摘要（不含私钥）；`GetBundleVersion(ctx, certID, gen)` 仅返回公开证书材料（导出历史版本私钥需调用带审计门禁的 `ExportBundleVersionKey(ctx, certID, gen, actor)`）；`RollbackBundleVersion(ctx, certID, gen, opts)` 执行 fail-closed 审计、`ExpectedConfigVersion` 原子前置校验与持锁后的 `DeployHook`/`DeployReceipt` 校验，随后将历史版本以 `CurrentGeneration + 1`（保持代数严格单调递增）恢复为当前激活版本，立即刷新 SNI 快照并记录 `certificate.rollback` 审计事件。
 - 删除证书时会在同一围栏事务内一并清理该证书全部历史归档版本，不留孤立私钥材料。
 
 ---
@@ -67,8 +67,8 @@ FastCert 将持久化、WAL 崩溃恢复、静态加密与分布式选主租约�
 ```
 
 核心契约与安全边界：
-- **根目录白名单**：构造时通过 `allowedRoots` 固定允许写入的根目录，并校验路径为规范绝对路径、归属当前运维用户且权限符合 `fsx.OperatorManaged`。
-- **禁止执行 Shell**：`Publish` 明确拒绝非空 `reload_cmd`。
+- **根目录白名单与属主保持**：构造时通过 `allowedRoots` 固定允许写入的根目录，并校验路径为规范绝对路径、归属当前运维用户且权限符合 `fsx.OperatorManaged`。在 Unix 上以 `root` 运行时，`VersionedPublisher` 与 `FlatPublisher` 仍可向非 root 服务用户目录写入，并在原子重命名/切换前将新建子目录、暂存文件及 `current` 软链自动保持为目标目录的 `(uid, gid)`。
+- **禁止执行 Shell**：`Publish` 不接受任何重载命令参数，外部进程重载由发布器之外的编排层处理。
 - **两阶段与单调演进**：支持拆分 `Stage` → `Promote` → `Prune` 或单锁 `Publish`；基于实际 DER/证书链重新校验指纹与密钥对，拒绝低于或冲突于当前代数的回退覆盖。
 - **崩溃语义与旧版本保留**：重命名后目录 `fsync` 失败会返回 `ErrPublishPending`，需对账 `Current`/`Promote` 而非盲目回滚；成功切换后清理保留 **`current` 及其直接上一代**。清理失败可能残留更早代次，应查看 `PromoteResult.PruneError`，持匹配回执调用 `Prune` 重试，不要任意删除。
 - **审计门禁**：配置 `AuditHook` 时采用 fail-closed，审计拒绝则不落盘。
@@ -91,9 +91,9 @@ FastCert 将持久化、WAL 崩溃恢复、静态加密与分布式选主租约�
 
 ### 3. CLI 导出与默认目录
 
-实现见 [`cmd/fastcert/internal/cli/config.go`](../../cmd/fastcert/internal/cli/config.go)、[`manager.go`](../../cmd/fastcert/internal/cli/manager.go) 与 [`output.go`](../../cmd/fastcert/internal/cli/output.go)。
+实现见 [`cmd/fastcert/internal/cli/config_schema.go`](../../cmd/fastcert/internal/cli/config_schema.go)、[`config_flags.go`](../../cmd/fastcert/internal/cli/config_flags.go)、[`config_loader.go`](../../cmd/fastcert/internal/cli/config_loader.go)、[`manager.go`](../../cmd/fastcert/internal/cli/manager.go) 与 [`output.go`](../../cmd/fastcert/internal/cli/output.go)。
 
-- 默认工作目录 `--path` 为 `.fastcert`，内部 `objstore/file` 状态库位于 `<path>/state/`（可通过 `--sealer-key-file` 或 `--sealer-key-env` 启用 `objstore/encrypted` AES-256-GCM 静态加密）。
+- 默认工作目录 `--path` 为 `.fastcert`，内部 `objstore/file` 状态库位于 `<path>/state/`（可通过 `--state-key-file`、`--state-key-env` 或 `--state-keyring-dir` + `--state-key-scope` 启用 `objstore/encrypted` AES-256-GCM 静态加密）。
 - 导出根目录 `--out` 默认与 `--path` 相同，支持 `--layout lego|flat|versioned`：
   - **`lego`（CLI 默认）**：写入 `<out>/certificates/`（`0700`，泛域名 `*` 替换为 `_`）：
     - `<base>.crt`（`0644`，fullchain PEM）
@@ -119,10 +119,10 @@ FastCert 将持久化、WAL 崩溃恢复、静态加密与分布式选主租约�
 ## 四、运维、备份与恢复建议
 
 1. **明确主备份对象**：
-   - 权威数据是 `objstore` 后端（包含 `snapshot.json` 与 `wal/` 的 `objstore/file` 目录，或 `etcd` 快照）及对应的 **`cryptox.KeyRing` 主密钥**。
+   - 权威数据是 `objstore` 后端（包含 `snapshot.fks` 与 `wal/` 的 `objstore/file` 目录，或 `etcd` 快照）及对应的 **`cryptox.KeyRing` 主密钥**。
    - 外部导出目录（`lego`/`flat`/`versioned`）属于派生视图，可随时从账本重新导出（如 `fastcert export` 或重新调用 `Publisher`）。
 2. **`objstore/file` 备份一致性**：
-   - 备份前优先停止写入（或调用 `Compact()` / 关闭存储）或在文件系统快照级别采集，确保 `snapshot.json` 与 `wal/` 来自同一时间点。
+   - 备份前优先停止写入（或调用 `Compact()` / 关闭存储）或在文件系统快照级别采集，确保 `snapshot.fks` 与 `wal/` 来自同一时间点。
 3. **加密密钥保管**：
    - 生产环境建议始终通过 `objstore/encrypted.Wrap`（`ProtectAll: true`）启用静态加密，并通过外部 KMS 或受限权限密钥文件（`cryptox.OpenFileKeyRing` / `cryptox.StaticKeyRing`）保管 32 字节密钥；密钥丢失后无法解密历史证书、归档版本、ACME 账号与 DNS 凭据。
 4. **权限基线**：
