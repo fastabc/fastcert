@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,32 @@ type servingRecord struct {
 	generation  uint64
 	fingerprint string
 	entry       tlsstore.Entry
+}
+
+// servingSnapshot is immutable after publication. Both refresh and removal
+// construct a replacement; TLS never waits for a store read or certificate parse.
+type servingSnapshot map[string]servingRecord
+
+func (m *Manager) currentServing() servingSnapshot {
+	if snap := m.serving.Load(); snap != nil {
+		return *snap
+	}
+	return nil
+}
+
+// LookupCertificateForID returns only the currently adopted, valid certificate
+// for the trusted record ID, and only if its real leaf covers the exact TLS
+// host. It never consults another record, a default slot or a fallback. The
+// returned certificate is shared and must not be modified.
+func (m *Manager) LookupCertificateForID(id, host string) (*tls.Certificate, error) {
+	if !tlsstore.ValidServerName(host) {
+		return nil, tlsstore.ErrNoCertificate
+	}
+	pair := m.currentServing()[id].entry.Slot.Load()
+	if pair == nil || pair.Leaf == nil || pair.Leaf.VerifyHostname(host) != nil {
+		return nil, tlsstore.ErrNoCertificate
+	}
+	return pair, nil
 }
 
 // Refresh reads one consistent metadata/bundle view and atomically publishes
@@ -99,7 +126,8 @@ func (m *Manager) applyServingViewLocked(view objstore.View, certsRng, bundlesRn
 	}
 	digest := hashObjectMetas(metas)
 
-	next := make(map[string]servingRecord)
+	previous := m.currentServing()
+	next := make(servingSnapshot)
 	windows := make(map[string]servingWindow)
 	m.mu.RLock()
 	previousWindows := m.servingWindows
@@ -149,7 +177,7 @@ func (m *Manager) applyServingViewLocked(view objstore.View, certsRng, bundlesRn
 				strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) {
 				windows[rec.ID] = old
 			}
-			if old, ok := m.serving[rec.ID]; ok && old.generation == rec.CurrentGeneration &&
+			if old, ok := previous[rec.ID]; ok && old.generation == rec.CurrentGeneration &&
 				strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) && old.entry.Slot.Load() != nil {
 				next[rec.ID] = old
 			}
@@ -160,8 +188,7 @@ func (m *Manager) applyServingViewLocked(view objstore.View, certsRng, bundlesRn
 	}
 
 	m.servingRevision = view.Revision
-	m.serving = next
-	m.publishServingLocked()
+	m.publishServingLocked(next)
 	m.mu.Lock()
 	m.servingWindows, m.nextValidityChange = windows, nextValidityChange
 	if invalid == nil {
@@ -173,30 +200,32 @@ func (m *Manager) applyServingViewLocked(view objstore.View, certsRng, bundlesRn
 	return invalid
 }
 
-func (m *Manager) publishServingLocked() {
-	ids := make([]string, 0, len(m.serving))
-	for id := range m.serving {
+func (m *Manager) publishServingLocked(next servingSnapshot) {
+	ids := make([]string, 0, len(next))
+	for id := range next {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	entries := make([]tlsstore.Entry, 0, len(ids))
 	var defaultSlot *tlsstore.Slot
 	for _, id := range ids {
-		entry := m.serving[id].entry
+		entry := next[id].entry
 		if defaultSlot == nil {
 			defaultSlot = entry.Slot
 		}
 		entries = append(entries, entry)
 	}
 	m.sniStore.Replace(entries, defaultSlot)
+	m.serving.Store(&next)
 }
 func (m *Manager) removeServingID(id string) {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
 	m.removalEpoch++
 	m.requireFreshView = true
-	delete(m.serving, id)
-	m.publishServingLocked()
+	next := maps.Clone(m.currentServing())
+	delete(next, id)
+	m.publishServingLocked(next)
 	m.mu.Lock()
 	m.metaDigest = ""
 	m.mu.Unlock()

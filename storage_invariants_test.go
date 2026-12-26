@@ -442,3 +442,29 @@ func TestConcurrentBootstrapSelfSignedStart(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigureRetainsLatestLabelsAfterContention(t *testing.T) {
+	ctx := t.Context()
+	store := &interceptOwnershipStore{Store: memory.New()}
+	m, err := New(WithStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := CertificateRecord{ID: "app", CA: CASelfSigned, Domains: []string{"app.example.test"}, Labels: map[string]string{"tenant": "before"}}
+	if _, err := m.Configure(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	store.onCertGet = func() {
+		update := spec
+		update.Labels = map[string]string{"tenant": "after"}
+		if _, err := m.Configure(ctx, update); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec.Labels = nil
+	spec.Name = "new name"
+	saved, err := m.Configure(ctx, spec)
+	if err != nil || saved.Labels["tenant"] != "after" || saved.Name != spec.Name {
+		t.Fatal("retry overwrote a concurrent routing change", err)
+	}
+}

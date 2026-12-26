@@ -194,6 +194,10 @@ type DeployConfig struct {
 
 // CertificateRecord stores a managed certificate specification and adopted status.
 type CertificateRecord struct {
+	// Labels are public routing metadata. Nil retains existing labels on
+	// update. An explicit empty map clears them. Never store credentials here.
+	Labels map[string]string `json:"labels,omitempty"`
+
 	ID                 string       `json:"id"`
 	ConfigVersion      string       `json:"config_version,omitempty"`   // opaque config version, independent of run state
 	IssuanceVersion    string       `json:"issuance_version,omitempty"` // changes only with certificate issuance inputs
@@ -257,6 +261,11 @@ type CertificateBundle struct {
 
 // DeployRequest is passed to a host DeployHookFunc prior to adopting a candidate bundle.
 type DeployRequest struct {
+	// Trigger describes deployment, independent of caller-supplied run metadata.
+	Trigger    string            `json:"trigger,omitempty"` // issue, renew or rollback
+	IsRollback bool              `json:"is_rollback,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"` // independent snapshot for the hook
+
 	CertID      string            `json:"cert_id"`
 	OperationID string            `json:"operation_id"`
 	Generation  uint64            `json:"generation"`

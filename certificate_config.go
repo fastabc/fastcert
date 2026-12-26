@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -37,6 +38,9 @@ func decodeStoredCertificate(data []byte, id string, rec *CertificateRecord) err
 	if err := unmarshalJSON(data, rec); err != nil {
 		return err
 	}
+	if !validCertificateLabels(rec.Labels) {
+		return errors.New("fastcert: invalid persisted certificate labels")
+	}
 	if !isSafeID(id) || rec.ID != id || strings.TrimSpace(rec.ConfigVersion) == "" || strings.TrimSpace(rec.IssuanceVersion) == "" {
 		return errors.New("fastcert: invalid persisted certificate identity or version")
 	}
@@ -59,8 +63,12 @@ func sameIssuanceSpec(a, b CertificateRecord) bool {
 		a.DNSZone == b.DNSZone && a.DNSCNAMETarget == b.DNSCNAMETarget && a.EAB == b.EAB
 }
 
+func sameDeploymentSpec(a, b CertificateRecord) bool {
+	return a.Deploy == b.Deploy && maps.Equal(a.Labels, b.Labels)
+}
+
 func sameOperationalSpec(a, b CertificateRecord) bool {
-	return sameIssuanceSpec(a, b) && a.Deploy == b.Deploy && a.Enabled == b.Enabled
+	return sameIssuanceSpec(a, b) && sameDeploymentSpec(a, b) && a.Enabled == b.Enabled
 }
 
 func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABConfig, createOnly bool, expected *string) (CertificateRecord, error) {
@@ -71,13 +79,14 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 	if err != nil {
 		return CertificateRecord{}, err
 	}
-	in, _, _, err = normalizeCertificateSpec(in, settings.DefaultCA)
+	spec, _, _, err := normalizeCertificateSpec(in, settings.DefaultCA)
 	if err != nil {
 		return CertificateRecord{}, err
 	}
-	if err := m.checkDirectoryPolicy(in); err != nil {
+	if err := m.checkDirectoryPolicy(spec); err != nil {
 		return CertificateRecord{}, err
 	}
+	spec.Labels = maps.Clone(spec.Labels)
 	version, err := cryptox.RandomID("cfg_")
 	if err != nil {
 		return CertificateRecord{}, err
@@ -86,6 +95,8 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 	var saved CertificateRecord
 	var refresh bool
 	err = m.withTx(ctx, func(tx *storeTx) error {
+		// On conflict, inherit omitted fields from this attempt's fenced read.
+		in := spec
 		if err := tx.Fence(ctx, "cert:"+in.ID); err != nil {
 			return err
 		}
@@ -105,6 +116,9 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 			if *expected == "" || previous.ConfigVersion != *expected {
 				return ErrPreconditionFailed
 			}
+		}
+		if in.Labels == nil {
+			in.Labels = previous.Labels
 		}
 		in.EAB = previous.EAB
 		if eab != nil {
@@ -134,7 +148,7 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 				// uncertain external effect at the old destination. Require an
 				// explicit reset before editing that target; its historical
 				// reconciliation flag remains independent of the new operation.
-				if previous.Deploy != in.Deploy && latest.ReconcileRequired && latest.State != StateSuperseded {
+				if !sameDeploymentSpec(previous, in) && latest.ReconcileRequired && latest.State != StateSuperseded {
 					return ErrCandidateNeedsReview
 				}
 			}

@@ -2,6 +2,18 @@
 
 [Release qualification](#release-qualification)
 
+## [v0.3.1] — unreleased
+
+### SDK
+
+- Added validated public certificate labels, conditional label replacement and exact list filtering. Deployment hooks receive current labels, a lifecycle trigger and an explicit rollback flag. Routing changes follow the existing deployment conflict and reconciliation rules.
+- Added `https.ModeExternal` and `https.NewManagerSource` for strict multi-origin serving from an existing Manager. The host membership method is now `Origins.AllowsHost` (previously `HasHost`). Host-trusted hostname-to-record bindings use the exact adopted certificate, never another record with an overlapping SAN. Default HTTPS builds exclude the FastCert root, ACME issuers and DNS drivers.
+- Updated all 15 module manifests to FastKit v0.3.3. Go minimums are unchanged.
+
+### CLI
+
+- With the same-version SDK, JSON certificate views include public labels and updates preserve them. Labels are managed through the SDK or Web API.
+
 ## [v0.3.0] — release candidate (not yet published)
 
 ### SDK

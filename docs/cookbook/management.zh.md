@@ -14,6 +14,18 @@
 
 POST 只创建（重复 ID 返回 409）；GET/list 返回 `version`，单条 GET/POST/PUT 返回带双引号的强 ETag。证书 PUT/DELETE 与 settings PUT 需要准确的 `If-Match`（缺失 428、非法 400、过期 412、对象不存在 404）。DNS 凭据 POST 只创建，PUT/DELETE 使用准确的 `If-Match`，厂商身份不可改。
 
+### 证书标签
+
+通过 `CertificateRecord.Labels` 或在证书 POST、PUT 中提交 `"labels":{"tenant":"default","mesh_dist":"edge-wildcard"}`。每张证书最多 16 项，区分大小写。键长 1–63，以 ASCII 字母或数字开头，可含字母、数字及 `._-`。值长 0–128，另可含 `:/@+`。`fastcert.ValidCertificateLabel` 不区分大小写地拒绝 `key`、`secret`、`token`、`password`、`eab` 等凭据前缀。标签对读取者可见，禁止填写凭据。
+
+列表和详情返回非空标签。`GET /certificates?label=tenant:default` 精确匹配一个键值对，加号需编码为 `%2B`。空值仅匹配存在且值为空的键。重复或畸形过滤条件返回 400。FastUI 表单每行填写一项 `键=值`，列表搜索也可用该格式精确匹配。调用方可省略过滤参数，持有证书写权限也可修改路由标签。宿主须独立限制租户可读范围，并在写入时校验目标归属及权限。共享库存的通用列表授权覆盖整组记录；仅授予可读取全库的管理员，或由宿主提供按权威归属隔离的列表。
+
+更新时省略标签（Go 中传 nil）会保留原值，传对象则整组替换，`{}` 清空全部。PUT 需携带当前强 ETag 作为 `If-Match`。修改标签会推进配置版本，不改变签发身份，也不会自动重新部署。操作执行中或外部部署结果待核对时禁止改投其他目标。重置失败部署前须先核对原目标。
+
+`DeployRequest.Labels` 是当前标签的独立副本，回滚也使用当前配置。首次采纳前的签发对应 `Trigger=issue`，后续签发对应 `renew`。仅 `RollbackBundleVersion` 会设置 `Trigger=rollback` 和 `IsRollback=true`。调用方提供的运行元数据无法开启回滚。部署完成后仍须返回精确匹配的回执。
+
+管理与边缘证书共用 Manager 时，须按证书 ID 从宿主可信策略确定用途、租户和目标；不得从可编辑标签、查询参数或回滚标记推导授权。需要分发的记录若未配置发布能力，应在启用前拒绝；发布方无法确认本次候选时，回调返回错误，不能编造成功回执。权威发布端已接收与节点已实际对外使用是不同的观测结果。回滚所需的二次验证和审计由宿主明确配置。
+
 ### 签发
 
 `POST /certificates/{id}/issue` 返回 202 和持久化的 `operation_id`，不代表证书已签发完成。通过 `GET /certificates/{id}/runs/{runId}` 或其 `/events` 流确认结果，断流不算成功。涉及已有操作的 409 仅在对应证书获得独立 runs 读取授权时披露操作 ID 和状态；本次新受理的 202 仍返回自己的操作回执。重置必须指定确切可重置的 `operation_id`，取消必须指定对应的活动 `operation_id`。`Manager.Issue` 是同步接口。`RunBroker` 每次运行最多回放 64 条事件，超过 256 个运行时优先淘汰最早的非活动运行；持久化历史用 `ListRuns` 查询。

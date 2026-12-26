@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -59,7 +60,28 @@ func (a *api) allowEAB(w http.ResponseWriter, r *http.Request, certID, action st
 	return true
 }
 
+// Replace the entire map on PUT, including {} to clear. The standard decoder
+// merges into existing maps and silently converts null string values to "".
+type certificateLabels map[string]string
+
+func (labels *certificateLabels) UnmarshalJSON(data []byte) error {
+	var raw map[string]*string
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return fastcert.ErrValidation
+	}
+	*labels = make(certificateLabels, len(raw))
+	for key, value := range raw {
+		if value == nil {
+			return fastcert.ErrValidation
+		}
+		(*labels)[key] = *value
+	}
+	return nil
+}
+
 type certificateSpec struct {
+	Labels certificateLabels `json:"labels,omitempty"`
+
 	ID                 string   `json:"id"`
 	Name               string   `json:"name,omitempty"`
 	Domains            []string `json:"domains,omitempty"`
@@ -86,6 +108,7 @@ type certificateInput struct {
 func (d certificateSpec) model() fastcert.CertificateRecord {
 	return fastcert.CertificateRecord{
 		ID:                 d.ID,
+		Labels:             d.Labels,
 		Name:               d.Name,
 		Domains:            d.Domains,
 		IPs:                d.IPs,
@@ -108,6 +131,7 @@ func (d certificateSpec) model() fastcert.CertificateRecord {
 func certificateInputFrom(r fastcert.CertificateRecord) certificateInput {
 	return certificateInput{certificateSpec: certificateSpec{
 		ID:                 r.ID,
+		Labels:             r.Labels,
 		Name:               r.Name,
 		Domains:            r.Domains,
 		IPs:                r.IPs,

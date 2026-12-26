@@ -114,6 +114,9 @@ The [host integration guide](docs/cookbook/host-integration.md) explains single-
 
 ## Features
 
+- [Certificate labels](docs/cookbook/management.md#certificate-labels) for grouping and deployment routing. Hooks receive a label snapshot and an explicit issue, renewal or rollback signal.
+- [Shared Manager HTTPS](https/README.md#shared-manager) serves adopted certificates for explicit origins without another renewal loop.
+
 - Crash-safe issuance ledger: fenced transactions keep a single recovery-material owner; uncertain CA ordering/finalization cannot be blindly repeated; a validated candidate is reused for deployment retries; adoption requires a matching deploy receipt when a deploy hook is configured.
 - Multi-SAN DNS and RFC 8738 public IP certificates, ACME profiles and EAB; standard-library HTTP-01 and TLS-ALPN-01 challenge handling; optional DNS-01 adapters.
 - Lock-free SNI snapshots, strict certificate slots (`SlotOptions.TrustRoots`, `VerifyPolicy.AllowAnyServerName`), mTLS-safe `InstallACMEHandshake`, and verified PEM rotation via [`fastkit/tlsstore`](https://github.com/fastabc/fastkit); guarded on-demand TLS with fail-closed admission, SSRF-safe ask requests, singleflight, rate limits, and `Manager.IssueOnDemand`.
@@ -122,7 +125,7 @@ The [host integration guide](docs/cookbook/host-integration.md) explains single-
 
 ## Module Layout
 
-The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.2 (which also provides `fastkit/objstore` and `fastkit/tlsstore`).
+The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.3 (which also provides `fastkit/objstore` and `fastkit/tlsstore`).
 
 | Core package | Responsibility |
 | --- | --- |
@@ -135,7 +138,7 @@ Use only the optional modules you need:
 
 | Module | Minimum Go | Purpose / build options |
 | --- | --- | --- |
-| [`https`](https/README.md) | 1.26.0 | Proxy/files by default; `fastcert_acme` adds ACME, plus `dns_cloudflare` and/or `dns_tencentcloud` for DNS-01. |
+| [`https`](https/README.md) | 1.26.0 | Proxy, files and external sources by default. `fastcert_acme` adds ACME, plus `dns_cloudflare` and/or `dns_tencentcloud` for DNS-01. |
 | [`issuer/xacme`](issuer/xacme), [`issuer/lego`](issuer/lego) | 1.26.0 | Recommended x/crypto issuer and alternate lego issuer, respectively |
 | [`dns/prop`](dns/prop) | 1.25.5 | Authoritative, recursive or delay-based DNS propagation checking |
 | [`dns/libdns`](dns/README.md) | 1.25.5 | 26 lightweight providers; `dns_<name>`, `all_dns` or `dns/libdns/all` |

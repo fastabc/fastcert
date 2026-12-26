@@ -140,7 +140,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 	var (
 		archived archivedBundleRecord
 		bundle   CertificateBundle
-		deploy   DeployConfig
+		request  DeployRequest
 		op       Operation
 	)
 	// Phase A: atomically lock CurrentGeneration+1 under the cert fence via a
@@ -176,7 +176,8 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 		if err := putJSON(ctx, tx, CollCerts, certID, rec); err != nil {
 			return err
 		}
-		archived, bundle, deploy = arch, candidate, rec.Deploy
+		archived, bundle = arch, candidate
+		request = newDeployRequest(rec, opID, bundle, true)
 		return nil
 	}); err != nil {
 		return CertificateRecord{}, err
@@ -222,13 +223,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 	}
 
 	// Phase B: deploy outside transaction and strictly verify DeployReceipt.
-	receipt, deployErr := m.deployHook(ctx, DeployRequest{
-		CertID:      certID,
-		OperationID: opID,
-		Generation:  bundle.Generation,
-		Bundle:      bundle,
-		Deploy:      deploy,
-	})
+	receipt, deployErr := m.deployHook(ctx, request)
 	if deployErr != nil {
 		return CertificateRecord{}, recordDeployFailure("deploy_hook_failed", deployErr)
 	}

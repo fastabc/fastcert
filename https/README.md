@@ -8,9 +8,10 @@
 | --- | --- | --- |
 | `proxy` (default) | Trusted external proxy | None in the application; only loopback plaintext HTTP |
 | `files` | Application | Shared SAN pair or explicitly mapped certificate groups, continuously verified and atomically reloaded |
+| `external` | Application | Host-provided source, including a shared FastCert Manager |
 | `acme` | Application | Optional built-in issuance/renewal; independent persisted certificate per DNS name and one CA account |
 
-Ordinary builds use the HTTPS runtime and FastKit’s `github.com/fastabc/fastkit/tlsstore` without a CA client, DNS adapter or provider driver. ACME-only builds without a supported DNS tag exclude both the DNS adapter and propagation checker. Build with `-tags fastcert_acme` for ACME or `-tags fastcert_acme,dns_cloudflare,dns_tencentcloud` when both supported DNS drivers are needed. Tagged dependency requirements can still appear in the module graph; import/binary dependency isolation is the actual boundary. The FastCert root stays independent of this module.
+Ordinary builds use FastKit’s `github.com/fastabc/fastkit/tlsstore` without a CA client, DNS adapter or provider driver. ACME-only builds without a supported DNS tag exclude both the DNS adapter and propagation checker. Build with `-tags fastcert_acme` for ACME or `-tags fastcert_acme,dns_cloudflare,dns_tencentcloud` when both supported DNS drivers are needed. Tagged dependency requirements can still appear in the module graph; import/binary dependency isolation is the actual boundary. The FastCert root stays independent of this module.
 
 ## Embed it
 
@@ -25,12 +26,35 @@ go run ./examples/server -config examples/server/proxy.json
 A production host uses its own configuration and handler. Construct an immutable set with `origins, err := https.NewOrigins([]string{"https://console.example.com", "https://ops.example.com"})`. Use 1–64 explicit HTTPS authorities in configured order (normalized against canonical form; duplicates after normalization are rejected), with no wildcard, path, trailing slash, query or fragment. Certificate SANs do not enlarge this list. `Values()` and `Hosts()` provide defensive copies for introspection; use `MatchAuthority(rawHost)` to resolve the actual configured origin and host, and `MatchOrigin(value)` to match a declared origin. For unsafe requests the host must compare the exact request Origin to the *same* canonical origin resolved from Host, not simply membership in the list. Then:
 
 1. `Validate(cfg, listen, origins)` for offline input validation. Bind an explicit IP:port. DNS names use A-label form. Native TLS requires an unambiguous SNI identity set; an IP literal can serve as the only native TLS name (ordinary IP clients omit SNI).
-2. `Open(ctx, cfg, origins)` to start the certificate lifecycle. A nil source represents proxy mode; in ACME mode the non-nil source may initially be unready. Only Open can initiate issuance or renewal.
+2. For `external`, supply your own source as shown below. For the other modes, call `Open(ctx, cfg, origins)` to start the certificate lifecycle. A nil source represents proxy mode; in ACME mode the non-nil source may initially be unready. Only Open can initiate issuance or renewal.
 3. `ConfigureServer(server, cfg, origins, source)` before serving, with the server's `Addr` set to the validated binding. Use its returned listener function; do not replace its TLS configuration. Native TLS requires TLS 1.2+, supports HTTP/1.1 and HTTP/2, disables session tickets, and enforces configured SNI (IP clients may omit SNI).
 4. Incorporate `source == nil || source.ReadyFor(host)` into per-name business readiness and `Ready()` for an aggregate all-names check. `Doctor(cfg, origins)` checks local certificate/adopted state without contacting a CA or DNS provider; cold ACME is valid configuration, but missing adopted certificates are not ready.
 5. Drain the host HTTP server and close the non-nil source; do not forget its background reload/renewal lifecycle.
 
 Unknown HTTP Host is rejected (421); native TLS also rejects unknown SNI and a request Host selecting a different configured name from its TLS connection (421). No default certificate fallback is used. Native modes deny handshakes when the selected verified path is invalid and refuse new app work on existing pooled connections for that unready name. Another independent verified name remains available. `WithLivenessProbe("/livez")` optionally permits a static 204 for exactly GET/HEAD on that path over an existing TLS connection, without running the app. Already-admitted requests/streams are not retroactively interrupted. In proxy mode the actual listener must be loopback. The host still owns request-origin policy, CSRF, authentication and trusted proxy behavior; the allowlist is not independent session or tenant isolation.
+
+## Shared Manager
+
+For a host that already owns a `*fastcert.Manager`, use `ModeExternal` and skip `Open`. Pass the same origins to both calls.
+
+```go
+cfg := https.Config{Mode: https.ModeExternal}
+bindings := map[string]string{"console.example.com": "control-cert", "ops.example.com": "ops-cert"}
+src, err := https.NewManagerSource(mgr, origins, bindings)
+if err != nil {
+    return err
+}
+defer src.Close()
+serve, err := https.ConfigureServer(server, cfg, origins, src)
+if err != nil {
+    return err
+}
+return serve(listener)
+```
+
+Keep the source open through HTTP draining. The host owns the Manager, its challenge handlers, issuance, renewal and shutdown. `Close` invalidates only this view. `Validate` and `Doctor` check configuration offline. External mode rejects PEM, CA, reload and ACME settings. Use `ReadyFor(host)` or `Ready()` to check live availability.
+
+`Origins.AllowsHost` checks an exact hostname without a port. Bind each hostname to its authorized certificate record ID using trusted host configuration. The source checks SNI first, then calls `Manager.LookupCertificateForID` against that exact adopted record. If the record is missing, disabled, expired, or does not cover the hostname, that host is unavailable even if another record has a matching exact or wildcard SAN. A matching exact or single-label wildcard SAN can serve a listed DNS name. The Manager enforces the presented chain validity window. The host controls which certificates may cover a given name and their trust policy. Labels do not select TLS slots. Neither fallback nor the default certificate is used. Renewal and rollback take effect on the next handshake after adoption.
 
 ## Configuration
 

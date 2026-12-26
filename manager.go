@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fastabc/fastkit/cryptox"
@@ -222,7 +223,7 @@ type Manager struct {
 	servingRevision  int64
 	removalEpoch     uint64
 	requireFreshView bool // local removal occurred without a known store revision
-	serving          map[string]servingRecord
+	serving          atomic.Pointer[servingSnapshot]
 	dnsRegistry      DNSRegistry
 }
 
@@ -247,7 +248,6 @@ func New(opts ...Option) (*Manager, error) {
 		sniStore:          tlsstore.NewStore(),
 		broker:            NewRunBroker(),
 		tlsLookups:        make(chan struct{}, maxTLSLookups),
-		serving:           make(map[string]servingRecord),
 	}
 	for _, opt := range opts {
 		if opt != nil {

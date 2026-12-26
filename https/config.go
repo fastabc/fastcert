@@ -1,6 +1,6 @@
 // Package https configures an HTTP server for an explicit HTTPS origin
 // whitelist with loopback reverse-proxy termination, externally managed PEM
-// files, or opt-in ACME.
+// files, a host-supplied source, or opt-in ACME.
 // Authorization, CSRF policy, middleware, and shutdown of the HTTP
 // server itself remain the application's responsibilities.
 package https
@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	ModeProxy = "proxy"
-	ModeFiles = "files"
-	ModeACME  = "acme"
+	ModeProxy    = "proxy"
+	ModeFiles    = "files"
+	ModeACME     = "acme"
+	ModeExternal = "external"
 )
 
 // Config is the transport-only configuration. Empty Mode means proxy; there
@@ -54,9 +55,9 @@ func validateConfig(c Config, origins Origins) error {
 	}
 	fileOptions := c.CertFile != "" || c.KeyFile != "" || c.RootDir != "" || c.ReloadInterval != "" || c.DisableReload || c.Certificates != nil
 	switch c.EffectiveMode() {
-	case ModeProxy:
+	case ModeProxy, ModeExternal:
 		if c.ACME != nil || c.CAFile != "" || fileOptions {
-			return errors.New("https: proxy mode does not accept certificates or ACME settings")
+			return errors.New("https: " + c.EffectiveMode() + " mode does not accept certificates or ACME settings")
 		}
 	case ModeFiles:
 		if c.DisableReload && c.ReloadInterval != "" {
@@ -70,7 +71,7 @@ func validateConfig(c Config, origins Origins) error {
 			return errors.New("https: acme mode requires tls.acme and does not accept file-certificate options")
 		}
 	default:
-		return errors.New("https: tls.mode must be proxy, files or acme")
+		return errors.New("https: tls.mode must be proxy, files, external or acme")
 	}
 	return nil
 }
@@ -112,7 +113,7 @@ func Validate(c Config, listen string, origins Origins) error {
 
 // CertificateSource serves only explicitly configured origins. Ready reports
 // whether every host is ready; ReadyFor checks one host independently. Close
-// stops renewal/reload and waits for mutations. Proxy termination uses nil.
+// releases the source without closing a host-owned Manager. Proxy uses nil.
 type CertificateSource interface {
 	GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error)
 	Ready() bool
@@ -123,6 +124,7 @@ type CertificateSource interface {
 // Open starts the configured certificate lifecycle. A successful ACME cold
 // start may still be unready until durable certificate adoption. The caller
 // must Close the returned non-nil source on shutdown, after draining HTTP.
+// ModeExternal requires a host-supplied source instead of Open.
 func Open(ctx context.Context, c Config, origins Origins) (CertificateSource, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -135,6 +137,8 @@ func Open(ctx context.Context, c Config, origins Origins) (CertificateSource, er
 	switch c.EffectiveMode() {
 	case ModeProxy:
 		return nil, nil
+	case ModeExternal:
+		return nil, errors.New("https: external mode requires a host-provided source passed to ConfigureServer")
 	case ModeFiles:
 		src, err = openFiles(ctx, c, origins)
 	case ModeACME:

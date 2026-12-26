@@ -12,6 +12,7 @@ All addresses and domain names below are examples. Replace them with operator-au
 | --- | --- | --- | --- |
 | `https` / `proxy` | No | No | Trusted external TLS terminator owns certificates; host listens on loopback HTTP |
 | `https` / `files` or `tlsstore.ServingFileSource` | No | No | Read and verify existing PEM on startup; poll every 10 min by default |
+| `https` / `external` | Host Manager | Host Manager | [Shared Manager](../../https/README.md#shared-manager) reads the current adopted snapshot |
 | `https` / `acme` | Immediate asynchronous first scan | Scan every 5 min | Automatically adopt into verified in-memory slots per DNS name |
 | Root `fastcert.Manager` | Missing certificate is due; first default scan after 1h, or explicitly trigger it | Scan every 1h by default | Adopt into the Manager's SNI snapshot; optional publishing for external hosts |
 
@@ -21,7 +22,7 @@ The root module requires Go 1.25.5; the `https` and `issuer/xacme` modules requi
 
 ## 2. Embed the HTTPS runtime
 
-Use the same assembly for all three modes. The host chooses its explicit listener and public HTTPS origins separately from `https.Config`. Here is a serving function for an existing unstarted `http.Server` whose non-nil Handler already implements application authentication, authorization and CSRF protection.
+The example covers `proxy`, `files` and `acme`. For `external`, replace the `Open` call with `certHTTPS.NewManagerSource(mgr, origins, hostToCertID)`. The host chooses its explicit listener and public HTTPS origins separately from `https.Config`. Here is a serving function for an existing unstarted `http.Server` whose non-nil Handler already implements application authentication, authorization and CSRF protection.
 
 ```go
 package host

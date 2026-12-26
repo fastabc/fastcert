@@ -19,6 +19,49 @@ import (
 	"github.com/fastabc/fastkit/objstore"
 )
 
+func TestServingLookupBindsIdentityAndSAN(t *testing.T) {
+	ctx := t.Context()
+	m, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "shared.example.test"
+	for _, id := range []string{"a-control", "z-edge"} {
+		if _, err := m.Configure(ctx, CertificateRecord{ID: id, Domains: []string{host}, CA: CASelfSigned, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Issue(ctx, id, IssueOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := m.LookupCertificateForID("a-control", host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.LookupCertificateForID("z-edge", host)
+	if err != nil || a.Leaf.Equal(b.Leaf) {
+		t.Fatal("same SAN routed across IDs", err)
+	}
+	for _, tc := range [][2]string{{"missing", host}, {"a-control", "other.example.test"}, {"a-control", ""}, {"a-control", "*.example.test"}} {
+		if c, err := m.LookupCertificateForID(tc[0], tc[1]); err == nil || c != nil {
+			t.Fatal("invalid identity/name accepted")
+		}
+	}
+	rec, err := m.Get(ctx, "a-control")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteCertificate(ctx, rec.ID, rec.ConfigVersion); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := m.LookupCertificateForID(rec.ID, host); err == nil || c != nil {
+		t.Fatal("withdrawn identity remained available")
+	}
+	if remaining, err := m.LookupCertificateForID("z-edge", host); err != nil || !remaining.Leaf.Equal(b.Leaf) {
+		t.Fatal("withdrawal affected sibling")
+	}
+}
+
 func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
 	m, _ := New()
 	ctx := t.Context()

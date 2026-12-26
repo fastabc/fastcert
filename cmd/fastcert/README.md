@@ -194,6 +194,8 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 Internal ACME accounts, crash-safe order checkpoints, archived bundle versions (default 20 per certificate), run history, and saved DNS credentials live in `<path>/state` (a `0700` `fastkit/objstore/file` Snapshot+WAL store with exclusive directory locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry. For full `objstore` and `publisher` layout and recovery contracts, see [docs/cookbook/storage.md](../../docs/cookbook/storage.md).
 
+With the matching SDK, `list --json` and `inspect --json` include nonempty [certificate labels](../../docs/cookbook/management.md#certificate-labels). Manage these public routing values through the SDK or Web API. The CLI preserves existing labels and has no label flag.
+
 ### Output Layouts (`--layout`)
 
 | Layout | Default | Output Files under `--out` (defaults to `--path`) |

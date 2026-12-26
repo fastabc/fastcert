@@ -2,6 +2,8 @@
 
 本文档汇总 `fastcert` 根模块、`dns/prop`、`dns/libdns`（含物理隔离重型子模块）及 `dns/lego` 各自支持的 DNS-01 提供商与传播探测组件，并附实测剥离后二进制体积增量。
 
+证书[标签](../docs/cookbook/management.zh.md#证书标签)是公开路由信息。DNS 凭据须单独存储，通过 `dns_credential_id` 引用。共享 Manager 的 HTTPS 证书源无需 DNS 构建标签。
+
 > **测量口径：** Go 1.27.5、`darwin/arm64`、`go build -ldflags="-s -w"`，在调用链中实际引用 `Present`/`CleanUp` 或 `AppendRecords`/`DeleteRecords` 以防止死代码消除。全部增量均基于已链接 `net/http`、`crypto/tls`、`encoding/json` 与 `libdns v1.1.1` 的真实基线（`6.04 MiB`）计算。多厂商合并打包会复用标准库与 `miekg/dns`，实际总增量小于单项相加。
 
 ## 分层总览

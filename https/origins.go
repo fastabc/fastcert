@@ -82,9 +82,9 @@ func (o Origins) MatchOrigin(raw string) (string, bool) {
 	return "https://" + authority, true
 }
 
-// HasHost reports whether the exact DNS/IP TLS name is listed. This check
+// AllowsHost reports whether the exact DNS/IP TLS name is listed. This check
 // intentionally ignores HTTPS port; certificate policies apply to each host.
-func (o Origins) HasHost(raw string) bool {
+func (o Origins) AllowsHost(raw string) bool {
 	host, ok := canonicalHost(raw)
 	if !ok {
 		return false

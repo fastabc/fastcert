@@ -43,6 +43,9 @@ func normalizeCertificateSpec(rec CertificateRecord, defaultCA string) (Certific
 	fail := func(reason string) (CertificateRecord, []string, []netip.Addr, error) {
 		return CertificateRecord{}, nil, nil, fmt.Errorf("%w: %s", ErrValidation, reason)
 	}
+	if !validCertificateLabels(rec.Labels) {
+		return fail("invalid certificate labels")
+	}
 	if rec.RenewBeforeSeconds < 0 || rec.RenewBeforeSeconds > math.MaxInt64/int64(time.Second) {
 		return fail("invalid renewal lead")
 	}

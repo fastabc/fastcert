@@ -32,7 +32,7 @@ func WithLivenessProbe(p string) ServerOption {
 	}
 }
 
-func nilSource(src CertificateSource) bool {
+func nilSource(src any) bool {
 	if src == nil {
 		return true
 	}

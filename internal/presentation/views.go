@@ -64,6 +64,7 @@ func publicEAB(e fastcert.EABConfig) EABStatus {
 }
 
 type Certificate struct {
+	Labels             map[string]string `json:"labels,omitempty"`
 	ID                 string            `json:"id"`
 	Name               string            `json:"name,omitempty"`
 	Domains            []string          `json:"domains,omitempty"`
@@ -97,6 +98,7 @@ type Certificate struct {
 
 func CertificateRecord(r fastcert.CertificateRecord) Certificate {
 	return Certificate{
+		Labels:             r.Labels,
 		ID:                 r.ID,
 		Name:               r.Name,
 		Domains:            r.Domains,

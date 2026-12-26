@@ -15,10 +15,33 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, ActionCertificatesList, false) {
 		return
 	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, fastcert.ErrValidation)
+		return
+	}
+	var key, value string
+	if filters, ok := query["label"]; ok {
+		var found bool
+		key, value, found = strings.Cut(filters[0], ":")
+		if len(filters) != 1 || !found || !fastcert.ValidCertificateLabel(key, value) {
+			writeError(w, fastcert.ErrValidation)
+			return
+		}
+	}
 	list, err := a.cfg.Manager.List(r.Context())
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if key != "" {
+		matched := list[:0]
+		for _, rec := range list {
+			if v, present := rec.Labels[key]; present && v == value {
+				matched = append(matched, rec)
+			}
+		}
+		list = matched
 	}
 	activities, err := a.cfg.Manager.LatestActivities(r.Context(), list)
 	if err != nil {

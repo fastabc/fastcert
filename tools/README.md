@@ -50,7 +50,9 @@ python3 tools/fastcert.py check consumer --mode local --component https
 ```
 
 The dependency gates verify exact packages/modules: root only FastKit, default
-HTTPS excludes the Manager/ACME/DNS path, ACME-only excludes DNS, and optional DNS
+HTTPS accepts the borrowed Manager through a narrow ID-bound lookup and excludes the
+FastCert root, ACME issuers and DNS packages. The independent consumer exercises real
+shared Manager adoption, TLS handshakes, rotation, rollback and withdrawal. ACME-only excludes DNS, and optional DNS
 combinations include only their selected drivers. CLI production import checks
 distinguish Full/Lite from test-only imports; the DNS gate retains the explicit
 Linux x/net allowlist. Go feature tests, root builds/tests for six OS/architecture

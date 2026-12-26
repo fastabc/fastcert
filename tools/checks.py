@@ -150,6 +150,7 @@ def assert_https_packages(paths, tags):
 
     reject(paths, lambda p: not allowed(p), f"HTTPS tags={tags or 'default'}")
     expected = {
+        BASE: acme,
         KIT + "/tlsstore": True,
         BASE + "/issuer/xacme": acme,
         "github.com/libdns/cloudflare": cf,
@@ -424,6 +425,7 @@ def https_consumer(r, mode, version, records):
         source = r.root / "https/examples/server"
         for file in ("main.go", "main_test.go", "proxy.json"):
             shutil.copyfile(source / file, tmp / file)
+        shutil.copyfile(r.root / "tools/testdata/https_consumer/manager_source_test.go", tmp / "manager_source_test.go")
         cr.run(".", "mod", "init", "example.test/fastcert-https")
         floor = records["https"]["floor"]
         module = records["https"]["path"]

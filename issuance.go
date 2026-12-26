@@ -369,13 +369,7 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		if err := run.assertOwnership(ctx); err != nil {
 			return err
 		}
-		receipt, err := m.deployHook(ctx, DeployRequest{
-			CertID:      run.cert.ID,
-			OperationID: run.op.OperationID,
-			Generation:  bundle.Generation,
-			Bundle:      bundle,
-			Deploy:      run.cert.Deploy,
-		})
+		receipt, err := m.deployHook(ctx, newDeployRequest(run.cert, run.op.OperationID, bundle, false))
 		if err != nil {
 			return run.failDeploy(ctx, "deploy_hook_failed", err)
 		}

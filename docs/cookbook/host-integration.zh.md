@@ -12,6 +12,7 @@ FastCert 是嵌入式证书生命周期库，可以不依赖独立 Worker 或外
 | --- | --- | --- | --- |
 | `https` / `proxy` | 否 | 否 | 可信外部网关管理证书，宿主只监听回环 HTTP |
 | `https` / `files` 或 `tlsstore.ServingFileSource` | 否 | 否 | 启动读取并验证现有 PEM，默认每 10 min 轮询 |
+| `https` / `external` | 宿主 Manager | 宿主 Manager | [共享 Manager](../../https/README.zh.md#共享-manager) 读取当前已采纳快照 |
 | `https` / `acme` | 启动立即异步扫描 | 每 5 min 扫描 | 每个域名自动采纳至验证后的内存证书槽位 |
 | 根模块 `fastcert.Manager` | 缺失证书判定为到期；默认等待首次 1h 扫描，或主动触发 | 默认每 1h 扫描 | 自动采纳至 Manager 的 SNI 快照，可选发布供外部进程使用 |
 
@@ -21,7 +22,7 @@ FastCert 是嵌入式证书生命周期库，可以不依赖独立 Worker 或外
 
 ## 2. 嵌入 HTTPS Runtime
 
-三种接入模式使用同一套装配流程。宿主将明确的监听地址、公开 HTTPS Origin 白名单与 `https.Config` 分开传入。以下函数接受尚未启动的 `http.Server`，其非 nil Handler 已由宿主完成认证、授权和 CSRF 防护。
+以下示例适用于 `proxy`、`files` 和 `acme`。使用 `external` 时，把 `Open` 替换为 `certHTTPS.NewManagerSource(mgr, origins, hostToCertID)`。宿主将明确的监听地址、公开 HTTPS Origin 白名单与 `https.Config` 分开传入。以下函数接受尚未启动的 `http.Server`，其非 nil Handler 已由宿主完成认证、授权和 CSRF 防护。
 
 ```go
 package host

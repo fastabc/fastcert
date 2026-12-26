@@ -14,6 +14,18 @@ All management API paths are relative to the actual mount.
 
 POST creates only (duplicate ID: 409). GET/list return `version`; single GET/POST/PUT return a quoted strong ETag. Certificate PUT/DELETE and settings PUT require `If-Match` (missing 428, malformed 400, stale 412, missing object 404). DNS credential POST creates only; PUT/DELETE require the exact `If-Match`. Provider identity is immutable.
 
+### Certificate labels
+
+Use `CertificateRecord.Labels` or send `"labels":{"tenant":"default","mesh_dist":"edge-wildcard"}` on certificate POST or PUT. Each certificate can have up to 16 case-sensitive entries. Keys start with an ASCII letter or digit and allow letters, digits and `._-` (1–63 characters). Values also allow `:/@+` (0–128 characters). `fastcert.ValidCertificateLabel` rejects reserved credential prefixes such as `key`, `secret`, `token`, `password` and `eab`, regardless of case. Values are public metadata. Never put credentials in them.
+
+List and detail responses include nonempty labels. `GET /certificates?label=tenant:default` matches one exact pair. Encode a literal plus as `%2B`. An empty value requires the key to be present. Repeated or malformed filters return 400. FastUI uses one `key=value` per line and accepts the same syntax in list search. The host must enforce tenant scope on reads and authorize destination changes on writes. Anyone with certificate write access can change routing labels. A caller can omit the list filter. On a shared inventory the generic list grant covers the whole collection; reserve it for inventory-wide operators, or expose a host-scoped projection instead.
+
+Omit labels (nil in Go) to keep them on update. A supplied object replaces the set, including `{}` to clear. PUT requires the current strong `If-Match`. Label changes advance the configuration version without changing issuance identity or redeploying the current bundle. Active operations and unconfirmed external deployments block rerouting. Reconcile the previous destination before resetting a failed deployment.
+
+`DeployRequest.Labels` is a copy of the current labels, including when an archive is restored. `Trigger` is `issue` before the first adoption, `renew` for subsequent issuance and `rollback` only during `RollbackBundleVersion`. Only that last path sets `IsRollback`. Caller-provided run metadata cannot enable rollback. Always verify the deployment and return the exact receipt.
+
+With shared management and edge certificates, choose the purpose, tenant and target from **trusted host policy keyed by certificate ID**, not writable labels, query parameters or the rollback flag. If distribution is required, reject missing publisher configuration before enabling that record and return an error when the publisher cannot acknowledge the exact candidate. Never manufacture a successful receipt. Authority acceptance and the nodes actually serving the new certificate are separate observations. Configure any required step-up and audit for rollback in the host.
+
 ### Issuance
 
 `POST /certificates/{id}/issue` returns 202 and durable `operation_id`, not a completed certificate. Check `GET /certificates/{id}/runs/{runId}` or its `/events` stream; disconnect is not success. A 409 involving an existing operation discloses its ID/state only with an independent certificate-scoped run grant; the newly accepted 202 still returns its own operation receipt. Reset needs the exact eligible `operation_id`, cancellation the matching active `operation_id`. `Manager.Issue` is synchronous. `RunBroker` replays up to 64 events per run, evicting the oldest inactive runs first above 256; use persisted `ListRuns` for history.

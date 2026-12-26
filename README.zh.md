@@ -114,6 +114,9 @@ work="$(mktemp -d)"
 
 ## 核心特性
 
+- [证书标签](docs/cookbook/management.zh.md#证书标签)支持分组和部署路由。部署钩子收到标签快照及明确的签发、续期或回滚标记。
+- [共享 Manager 的 HTTPS](https/README.zh.md#共享-manager) 仅向白名单内的主机提供已采纳证书，复用宿主的续签循环。
+
 - 崩溃安全的签发账本：通过事务围栏保证恢复材料单一归属，CA 下单/提交 CSR 结果不明确时阻止盲目重复；部署失败复用已验证的候选证书，配置部署钩子时必须收到匹配的部署回执才能采纳。
 - 多 DNS SAN、RFC 8738 公网 IP 证书、ACME Profile 与 EAB；标准库实现 HTTP-01 和 TLS-ALPN-01 验证处理，可选 DNS-01 适配器。
 - 基于 [`fastkit/tlsstore`](https://github.com/fastabc/fastkit) 的无锁 SNI 快照、严格证书 Slot（支持 `SlotOptions.TrustRoots`、`VerifyPolicy.AllowAnyServerName`）、mTLS 安全的 `InstallACMEHandshake` 与 PEM 热加载；On-Demand TLS 默认拒绝准入，支持 SSRF 安全 Ask 请求、并发去重、限流与 `Manager.IssueOnDemand`。
@@ -122,7 +125,7 @@ work="$(mktemp -d)"
 
 ## 模块布局
 
-根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.2（同时提供 `fastkit/objstore` 与 `fastkit/tlsstore`）外不引入第三方依赖。
+根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.3（同时提供 `fastkit/objstore` 与 `fastkit/tlsstore`）外不引入第三方依赖。
 
 | 核心包 | 职责 |
 | --- | --- |
@@ -135,7 +138,7 @@ work="$(mktemp -d)"
 
 | 模块 | 最低 Go 版本 | 用途 / 构建方式 |
 | --- | --- | --- |
-| [`https`](https/README.zh.md) | 1.26.0 | 默认反代/文件，`fastcert_acme` 增加自动签发，DNS-01 按需加入 `dns_cloudflare` 和/或 `dns_tencentcloud`。 |
+| [`https`](https/README.zh.md) | 1.26.0 | 默认支持反代、文件和外部证书源，`fastcert_acme` 增加自动签发，DNS-01 按需加入 `dns_cloudflare` 和/或 `dns_tencentcloud`。 |
 | [`issuer/xacme`](issuer/xacme)、[`issuer/lego`](issuer/lego) | 1.26.0 | 推荐 x/crypto 签发器及可选 lego 签发器 |
 | [`dns/prop`](dns/prop) | 1.25.5 | 权威、递归或固定等待的 DNS 传播检查 |
 | [`dns/libdns`](dns/README.zh.md) | 1.25.5 | 26 家轻量驱动；`dns_<name>`、`all_dns` 或 `dns/libdns/all` |

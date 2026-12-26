@@ -328,7 +328,7 @@ func TestHTTPSOriginWhitelist(t *testing.T) {
 	values, hosts := o.Values(), o.Hosts()
 	values[0] = "https://evil.example.org"
 	hosts[0] = "evil.example.org"
-	if o.HasHost("evil.example.org") || !o.HasHost("APP.EXAMPLE.ORG") {
+	if o.AllowsHost("evil.example.org") || !o.AllowsHost("APP.EXAMPLE.ORG") {
 		t.Fatal("mutable whitelist snapshot")
 	}
 	for _, tc := range []struct{ authority, origin, host string }{

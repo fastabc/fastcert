@@ -62,6 +62,15 @@ class DependencyGates(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing or unexpected"):
                 checks.assert_https_packages(paths - {KIT + "/tlsstore"}, tags)
 
+    def test_https_default_excludes_core_and_providers(self):
+        paths = self.https_paths("")
+        with self.assertRaises(ValueError):
+            checks.assert_https_packages(paths | {BASE}, "")
+        for dep in (BASE + "/webapi", BASE + "/issuer/xacme", BASE + "/dns/prop",
+                    BASE + "/dns/libdns", "golang.org/x/crypto/acme"):
+            with self.subTest(dep=dep), self.assertRaises(ValueError):
+                checks.assert_https_packages(paths | {dep}, "")
+
     def test_linux_dns_socket_exception_is_exact_and_tagged(self):
         for tags in ("", "fastcert_acme"):
             for path in checks.X_NET_DNS:

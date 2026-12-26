@@ -2,6 +2,8 @@
 
 This document lists the DNS-01 providers and propagation helpers supported across `fastcert` core, `dns/prop`, `dns/libdns` (including isolated submodules), and `dns/lego`, along with empirically measured stripped binary size deltas.
 
+Certificate [labels](../docs/cookbook/management.md#certificate-labels) are public routing metadata. Keep DNS credentials in the provider credential store and reference them via `dns_credential_id`. The shared HTTPS Manager source needs no DNS build tags.
+
 > **Measurement Methodology:** Go 1.27.5 on `darwin/arm64`, `go build -ldflags="-s -w"`, dead-code elimination prevented by invoking `Present`/`CleanUp` or `AppendRecords`/`DeleteRecords`. All deltas are measured over a realistic `6.04 MiB` baseline that already links `net/http`, `crypto/tls`, `encoding/json`, and `libdns v1.1.1`. Combined bundles reuse shared stdlib and `miekg/dns` packages, so their total delta is smaller than the sum of individual rows.
 
 ## Layer Overview

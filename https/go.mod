@@ -7,7 +7,7 @@ require (
 	github.com/fastabc/fastcert/dns/libdns v0.3.0
 	github.com/fastabc/fastcert/dns/prop v0.3.0
 	github.com/fastabc/fastcert/issuer/xacme v0.3.0
-	github.com/fastabc/fastkit v0.3.2
+	github.com/fastabc/fastkit v0.3.3
 )
 
 require (

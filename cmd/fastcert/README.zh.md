@@ -193,6 +193,8 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 内部 ACME 账号、崩溃安全检查点、证书历史版本归档（每证书默认 20 代）、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带排他目录锁的 `fastkit/objstore/file` Snapshot+WAL 存储）。证书文件通过 `DeployHook` + `DeployReceipt` 校验后原子落盘；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。完整的 `objstore` 与发布器磁盘契约见 [docs/cookbook/storage.zh.md](../../docs/cookbook/storage.zh.md)。
 
+配合同版 SDK，`list --json` 和 `inspect --json` 会返回非空[证书标签](../../docs/cookbook/management.zh.md#证书标签)。这些公开路由信息通过 SDK 或 Web API 管理。CLI 保留已有标签，不提供标签参数。
+
 ### 三种输出布局（`--layout`）
 
 | 布局 | 默认 | `--out` 目录结构（默认与 `--path` 相同） |

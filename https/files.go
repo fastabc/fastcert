@@ -81,7 +81,7 @@ func fileGroups(c Config, origins Origins) ([]FileCertificate, error) {
 		names := make([]string, 0, len(group.Hosts))
 		for _, name := range group.Hosts {
 			host, ok := canonicalHost(name)
-			if !ok || !origins.HasHost(host) {
+			if !ok || !origins.AllowsHost(host) {
 				return nil, errors.New("https: file certificate mapping contains an unknown hostname")
 			}
 			if _, exists := seen[host]; exists {
