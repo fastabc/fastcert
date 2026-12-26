@@ -17,7 +17,7 @@ from the FastRelease installer and development tooling.
 make module-matrix
 make fastrelease-plan
 make fastrelease-check
-make api-check                     # FastRelease v0.1.5 concurrent offline SDK API check (BASE=none until next same-commit release)
+make api-check                     # optional historical API diagnostic; BASE=none prints not evaluated
 make check                         # module layout, gofmt, local Markdown links, Python syntax, tool tests
 make tools-check                   # Python syntax + actionlint on .github/workflows/*
 ```
@@ -25,8 +25,8 @@ make tools-check                   # Python syntax + actionlint on .github/workf
 [release-policy.json](release-policy.json) is the single source of truth for
 module roles (`sdk`, `cli`, `test`) and `fastrelease` constraints; module paths,
 Go minimums and dependencies come from the Git-managed manifests. The inventory
-contains 16 Go modules: root + 12 nested SDK modules + CLI (14 publishable), and
-two integration-only modules. Integration modules are never tagged as release
+contains 15 Go modules: root + 12 nested SDK modules + CLI (14 publishable), and
+one integration-only module (test/pebble). Integration modules are never tagged as release
 products. Unknown modules, mismatched module paths, invalid dependency edges
 and unapproved replaces must be resolved before release.
 
@@ -61,7 +61,7 @@ test services and explicit opt-in.
 ## Candidate vs. published source
 
 A candidate run assembles a temporary checkout/file proxy at the exact proposed
-version, covering all 14 publishable modules; the two integration modules are
+version, covering all 14 publishable modules; the Pebble integration module is
 available only inside the checkout. Candidate runs do not imply public tags
 exist. External dependencies and previously published versions retain their
 trusted checksums; synthetic checksums for the exact candidate module/version
@@ -213,7 +213,7 @@ python3 tools/fastcert.py release push "$VERSION" --commit "$FULL_SHA" --compone
 
 4. Only the separate `cmd/fastcert/vX.Y.Z` tag triggers the publishing workflow.
    It verifies all 14 remote tags at C, checks every published SDK at its
-   exact Go floor plus the HTTPS feature matrix, runs `make api-check API_PREFETCH=1 API_VERSION="$VERSION"`,
+   exact Go floor plus the HTTPS feature matrix,
    builds real tagged Full/Lite CLI artifacts, and verifies the archives and native CLI smoke. It renders both notes from C and
    seals the version, commit, notes and checksum manifest into the validated
    artifact bundle. The publish job rechecks it and compares the notes against
@@ -256,7 +256,7 @@ roles, same-commit `sdk-first` ordering (`[13 SDK, cmd/fastcert]` with the
 used by `fastrelease` (`--policy-path tools/release-policy.json`) in CI and
 release validation. CI uses verified `fastrelease v0.1.5` for Go-floor discovery
 (`modules`), a toolchain-free `release-gates` (`check` / `plan` / `status`) job,
-a standalone `api-check` job, and isolated `fastrelease` candidate checks at each
+and isolated `fastrelease` candidate checks at each
 declared SDK Go floor using authenticated external checksum evidence
 (`FASTRELEASE_EVIDENCE` / `FASTRELEASE_EVIDENCE_SHA256`).
 
@@ -291,8 +291,8 @@ tests.
 checks to `fastrelease api-check` (`API_PREFETCH=1` warms external caches,
 `API_SKIP_PIN_ONLY=1` opts into fast local pin-only skipping, `API_JOBS=N`
 overrides concurrency, `FASTRELEASE_TARGET=<dir>` checks one SDK, and
-`FASTRELEASE_APIDIFF=<path>` selects a preinstalled pinned `apidiff`). CI and
-release gates run the full lossless check without `--skip-pin-only`.
+`FASTRELEASE_APIDIFF=<path>` selects a preinstalled pinned `apidiff`).
+This command is an opt-in diagnostic only; it is not invoked by CI or release.
 
 | Tool | FastCert-specific responsibility retained |
 | --- | --- |
@@ -308,14 +308,18 @@ The generic inventory/plan/status, API diff and SDK artifact qualification are
 FastRelease commands. Do not remove the FastCert-specific gates or add another
 role policy. GitHub Release publication itself stays in the protected workflow.
 
-**Historical v0.2.0:** this release predates the current same-commit policy,
-with staged source tags and consumer fixture path
-`scripts/testdata/root_consumer_test.go` in the tagged tree. `BASE` therefore
-defaults to `none` in the `Makefile` until the first same-commit release after
-`v0.2.0` establishes a same-commit baseline. For a historical replay or API diff
-against `v0.2.0`, pass a separately reviewed historical policy with the old
-fixture path and `same_commit: false` (for example,
-`make api-check BASE=v0.2.0 FASTRELEASE_BASE_POLICY=/path/to/v0.2.0-policy.json`);
-the new committed policy must not be forced on that cohort. Do not weaken the
-current policy, copy a substitute into the old tagged tree, or move already
-published tags.
+**Development release API policy:** FastCert v0.3.0 and further development
+releases do not maintain historical API compatibility or compatibility shims.
+`make api-check` defaults to `BASE=none` and explicitly prints “not evaluated”;
+neither CI nor the release workflow invokes it as a gate. This does not relax
+current SDK/CLI contracts, FastUI coordination, exact floor/feature tests,
+dependency provenance, or release integrity.
+
+The optional diagnostic for historical v0.2.0 uses the checked-in
+[`tools/baselines/v0.2.0.json`](baselines/v0.2.0.json) for the historical side
+only. Its staged tags and old fixture path were verified against the published
+cohort; the candidate retains the current same-commit policy. Run
+`make api-check BASE=v0.2.0 API_VERSION=v0.3.0 API_PREFETCH=1` on a frozen
+candidate to investigate historical differences (including removals); it may
+exit nonzero and is **not** a release prerequisite. Do not change immutable
+historical tags or weaken candidate provenance to get a diagnostic pass.

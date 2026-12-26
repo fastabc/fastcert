@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/tlsstore"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 func BenchmarkSNI(b *testing.B) {

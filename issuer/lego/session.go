@@ -29,9 +29,9 @@ func (s *session) EnsureAccount(ctx context.Context) (string, error) {
 		if s.in.EABKID == "" || s.in.EABHMAC == "" {
 			return "", errors.New("lego: incomplete EAB credentials")
 		}
-		hmac, err := normalizeEABHMAC(s.in.EABHMAC)
-		if err != nil {
-			return "", fmt.Errorf("lego: invalid EAB HMAC key: %w", err)
+		hmac, decodeErr := normalizeEABHMAC(s.in.EABHMAC)
+		if decodeErr != nil {
+			return "", fmt.Errorf("lego: invalid EAB HMAC key: %w", decodeErr)
 		}
 		_, err = s.core.Accounts.NewEAB(ctx, account, s.in.EABKID, hmac)
 	} else {

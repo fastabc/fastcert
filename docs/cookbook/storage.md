@@ -67,10 +67,10 @@ Implemented in [`publisher/versioned.go`](../../publisher/versioned.go).
 ```
 
 Key guarantees and security boundaries:
-- **Allowlisted roots & ownership**: `allowedRoots` restricts destination paths; directories must be clean absolute paths owned by the operator and compliant with `fsx.OperatorManaged`. When run as `root` on Unix, both `VersionedPublisher` and `FlatPublisher` retain permission to write into a non-root service user's directory and automatically preserve that directory's `(uid, gid)` on created subdirectories, staged files, and `current` symlinks before atomic rename/promotion.
+- **Allowlisted roots & ownership**: `allowedRoots` restricts destination paths; directories must be clean absolute paths owned by the operator and compliant with `fsx.OperatorManaged`. When run as `root` on Unix, both `VersionedPublisher` and `FlatPublisher` retain permission to write into a non-root service user's directory and automatically preserve that directory's `(uid, gid)` on created subdirectories and staged files. For versioned publication, the switch of `current` precedes the ownership update on that link.
 - **No shell execution**: `Publish` accepts no reload command parameter; external process reloads stay outside the publisher.
 - **Two-phase and monotonic promotions**: supports `Stage` → `Promote` → `Prune` as well as single-lock `Publish`; re-verifies the X.509 chain, fingerprint, and keypair from DER bytes, and rejects stale or lower-generation regressions.
-- **Durability and retention**: a post-rename directory sync error returns `ErrPublishPending` (reconcile `Current`/`Promote` rather than blindly rolling back). After durable promotion, cleanup retains **`current` and its immediate predecessor**. Cleanup failure may leave older generations; inspect `PromoteResult.PruneError` and retry with the matching `Prune` receipt, not an arbitrary deletion.
+- **Durability and retention**: if the switch of `current` is visible but updating its ownership or syncing the directory fails, `Promote` returns `ErrPublishPending` with `Durable=false`. Check `Current` and retry `Promote` with the same staged generation. Do not acknowledge a durable deployment, prune, or blindly roll back. After durable promotion, cleanup retains **`current` and its immediate predecessor**. Cleanup failure may leave older generations; inspect `PromoteResult.PruneError` and retry with the matching `Prune` receipt, not an arbitrary deletion.
 - **Audit gate**: when an `AuditHook` is configured, publication fails closed if the hook rejects the request.
 
 ### 2.2 `publisher.FlatPublisher` (Flat Directory Mirror)
@@ -86,7 +86,7 @@ Implemented in [`publisher/flat.go`](../../publisher/flat.go).
     └── revision                        # 0644, SHA-256(certPEM || 0x00 || keyPEM)
 ```
 
-- Strictly parses the bounded PEM certificate/key pair and verifies the presented chain validity and target domain. Requires actual operator-managed non-symlink destination directories. Under its per-domain lock, skips writes only when existing content and permissions already match.
+- Strictly parses the bounded PEM certificate/key pair and verifies the presented chain validity and target domain. Requires actual operator-managed non-symlink destination directories. Under its per-domain lock, a retry with matching content and permissions skips rewriting the files but still syncs the destination directory. This lets it finish an earlier publish that renamed the files but failed its final directory sync.
 - Stages and `fsync`s all files before renaming into place; rolls back previously renamed files from staged backups on a detected mid-commit failure. The separate renames are not a crash-atomic group; use the versioned publisher for atomic selection of a complete generation. Fresh versioned promotion rechecks certificate validity at promotion time.
 
 ### 2.3 CLI Export and Default Paths
@@ -110,7 +110,7 @@ Implemented in [`cmd/fastcert/internal/cli/config_schema.go`](../../cmd/fastcert
 - **Embedded `https` ACME mode** ([`https/acme.go`](../../https/acme.go), [`https/acme_settings.go`](../../https/acme_settings.go)):
   - Requires absolute `StateDir` and `SealKeyFile` paths and holds an exclusive directory lock on `StateDir`.
   - Persists certificates only in the encrypted `objstore/file` state and updates in-memory TLS slots through `DeployHook` without exporting plaintext PEM files to disk.
-- **Disk PEM consumer (`tlsstore.OpenServingFileSource`)** ([`tlsstore/serving_file.go`](../../tlsstore/serving_file.go)):
+- **Disk PEM consumer (`tlsstore.OpenServingFileSource`)** (`github.com/fastabc/fastkit/tlsstore`):
   - Consumes regular files in one directory (`CertPath` / `KeyPath`) or atomic `current -> versions/<id>` rotations under a stable `RootDir` managed by `VersionedPublisher`.
   - Polls and validates every 10 minutes by default; invalid replacements keep the last verified chain active until a chain member expires.
 

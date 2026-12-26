@@ -41,6 +41,8 @@ go -C https run ./examples/server -config examples/server/proxy.json -check
 go get github.com/fastabc/fastcert@v0.2.0
 ```
 
+上面的安装命令及下方的版本链接指向已发布的 v0.2.0。本分支正准备 v0.3.0，包含 `fastcert/tlsstore` 迁往 `fastkit/tlsstore` 等变化，详见 [SDK 与 CLI 候选发布说明](CHANGELOG.md)。候选源码不代表已发布标签。
+
 根 SDK 及已发布的嵌套源码模块均可使用 `v0.2.0`。例如 `go get github.com/fastabc/fastcert/https@v0.2.0` 安装可选 HTTPS 运行时。详见 [SDK Release](https://github.com/fastabc/fastcert/releases/tag/v0.2.0)、[CLI Release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.2.0) 和[发布验收](CHANGELOG.md#release-qualification)。
 
 以下示例直接使用内存账本，在本地离线签发一张**开发用自签名证书**，不需要外部签发器、DNS 驱动或网络监听，也不会建立公网受信任的证书。
@@ -106,7 +108,7 @@ work="$(mktemp -d)"
 ## 自动续签和热加载
 
 - **自动续签：** `Manager.Start(ctx)` 启动进程内恢复和续签，无需额外 worker、Redis、cron 或 FastWorkQ。默认每 **1 小时**扫描（`WithRenewInterval`），仅处理已到续签时间、已启用且允许自动续签的证书；显式注入 `WithPeriodicRegistrar` 时才由宿主调度。须保证 ACME 验证方式一直可用。`https` acme 运行时自行管理这一生命周期，单次 CLI 命令退出后则不会持续调度。
-- **热加载：** files 模式（或直接使用 `tlsstore.OpenServingFileSource`）先验证可信的初始服务端证书，默认**每 10 分钟**检查文件变化。宿主可调整间隔或关闭热加载。替换失败保留最后校验成功且仍有效的证书链；校验成功后新完整 TLS 握手自动使用新证书，不打断已有连接。外部只在启动时读取 PEM 的程序仍须自己的重载机制。原生 HTTPS 禁用 TLS Session Ticket；直接使用 TLS 的宿主需自行选择会话恢复策略。
+- **热加载：** files 模式（或直接使用 `fastkit/tlsstore.OpenServingFileSource`）先验证可信的初始服务端证书，默认**每 10 分钟**检查文件变化。宿主可调整间隔或关闭热加载。替换失败保留最后校验成功且仍有效的证书链；校验成功后新完整 TLS 握手自动使用新证书，不打断已有连接。外部只在启动时读取 PEM 的程序仍须自己的重载机制。原生 HTTPS 禁用 TLS Session Ticket；直接使用 TLS 的宿主需自行选择会话恢复策略。
 
 [宿主集成指南](docs/cookbook/host-integration.zh.md)说明单写者与多副本部署、挑战路由及 ACME 生命周期；[续签与热加载](docs/cookbook/renewal.zh.md)说明签发、发布、服役的区别。[存储与证书发布](docs/cookbook/storage.zh.md)说明持久化状态、加密、版本化 PEM 原子发布和故障恢复。
 
@@ -114,18 +116,17 @@ work="$(mktemp -d)"
 
 - 崩溃安全的签发账本：通过事务围栏保证恢复材料单一归属，CA 下单/提交 CSR 结果不明确时阻止盲目重复；部署失败复用已验证的候选证书，配置部署钩子时必须收到匹配的部署回执才能采纳。
 - 多 DNS SAN、RFC 8738 公网 IP 证书、ACME Profile 与 EAB；标准库实现 HTTP-01 和 TLS-ALPN-01 验证处理，可选 DNS-01 适配器。
-- 无锁 SNI 快照、严格证书 Slot（支持 `SlotOptions.TrustRoots`、`VerifyPolicy.AllowAnyServerName`）、mTLS 安全的 `tlsstore.InstallACMEHandshake` 与 PEM 热加载；On-Demand TLS 默认拒绝准入，支持 SSRF 安全 Ask 请求、并发去重、限流与 `Manager.IssueOnDemand`。
+- 基于 [`fastkit/tlsstore`](https://github.com/fastabc/fastkit) 的无锁 SNI 快照、严格证书 Slot（支持 `SlotOptions.TrustRoots`、`VerifyPolicy.AllowAnyServerName`）、mTLS 安全的 `InstallACMEHandshake` 与 PEM 热加载；On-Demand TLS 默认拒绝准入，支持 SSRF 安全 Ask 请求、并发去重、限流与 `Manager.IssueOnDemand`。
 - 无 shell 的原子版本化/扁平发布器（`root` 运行时保持非 root 服务目录的属主/属组）；统一接入 [`fastkit/objstore`](https://github.com/fastabc/fastkit) 存储（`memory`、单机 Snapshot+WAL `file`、分布式 `etcd`、透明 AES-256-GCM `encrypted` 加密、零解密 `ListMeta`、`file.OpenReadOnly` / `objstore.NewReadOnly` 只读诊断、`WithWatchSync` 基于 `objstore.Follow` 的亚秒级推送同步与 `objstore.LeaseStore`），并内置证书历史版本归档（每证书默认保留最近 20 代，支持单调代次回滚）。
 - 可嵌入管理 API（`webapi.AllActions()`）、历史版本查询与单调回滚接口、持久化运行结果、SSE 进度、脱敏诊断，以及统一的宿主授权/二次认证/审计钩子（`WithAuditHook` / `Manager.EmitAudit`）。
 
 ## 模块布局
 
-根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.1 外不引入第三方依赖。
+根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.2（同时提供 `fastkit/objstore` 与 `fastkit/tlsstore`）外不引入第三方依赖。
 
 | 核心包 | 职责 |
 | --- | --- |
 | `fastcert` | `Manager`、生命周期、证书历史版本归档/回滚、挑战处理器、Issuer/DNS 接口及 `objstore` 乐观事务引擎 |
-| [`tlsstore`](tlsstore) | 校验证书来源、不可变 SNI 路由、原子 Slot、文件轮询及 TLS 密钥/Ticket 工具 |
 | [`publisher`](publisher) | 版本化与扁平原子文件发布 |
 | [`ondemand`](ondemand) | 安全准入的 On-Demand TLS |
 | [`webapi`](webapi) | `net/http` 管理 API 和 SSE |
@@ -178,7 +179,7 @@ make test-tools         # 工具回归测试
 make bench
 ```
 
-通用发版门禁使用 FastRelease v0.1.5，并按各模块声明的最低 Go 版本验证。[工具指南](tools/README.md)区分本地、候选与实际发布源码验证，[发布验收](CHANGELOG.md#release-qualification)说明授权发布边界。这些验证命令不会创建标签、发布制品或请求公共 CA、真实 DNS 服务签发。
+通用发版门禁使用 FastRelease v0.1.5，并按各模块声明的最低 Go 版本验证。FastCert 仍处于开发阶段，不将历史 API 兼容性作为发版门禁；当前 API、宿主集成与 FastUI 仍须联动验收。[工具指南](tools/README.md)区分本地、候选与实际发布源码验证，[发布验收](CHANGELOG.md#release-qualification)说明授权发布边界。这些验证命令不会创建标签、发布制品或请求公共 CA、真实 DNS 服务签发。
 
 ## 许可证
 

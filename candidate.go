@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fastabc/fastcert/tlsstore"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 func candidateCoversTargets(info CertInfo, domains []string, ips []netip.Addr) bool {

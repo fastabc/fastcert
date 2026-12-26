@@ -10,7 +10,7 @@
 | `files` | 应用自身 | 共享 SAN 一组证书或显式配置独立证书组，验证并热加载 |
 | `acme` | 应用自身 | 可选内嵌签发/续签，每个 DNS 名称独立持久化证书记录，共用 CA 账号 |
 
-默认构建使用 HTTPS 运行时和 `tlsstore`，不链接 CA 客户端、DNS 适配器或服务商驱动。仅 ACME、未选支持的 DNS 标签时，也不链接 DNS adapter 和传播探测。加入 `-tags fastcert_acme` 才支持签发；需要两种 DNS 驱动时选 `-tags fastcert_acme,dns_cloudflare,dns_tencentcloud`，也可只选一个。受构建标签控制的依赖仍可出现在 Go Module 图中；实际导入和二进制链接才是此处的隔离边界。FastCert 根模块不依赖本运行时。
+默认构建使用 HTTPS 运行时和 FastKit 的 `github.com/fastabc/fastkit/tlsstore`，不链接 CA 客户端、DNS 适配器或服务商驱动。仅 ACME、未选支持的 DNS 标签时，也不链接 DNS adapter 和传播探测。加入 `-tags fastcert_acme` 才支持签发；需要两种 DNS 驱动时选 `-tags fastcert_acme,dns_cloudflare,dns_tencentcloud`，也可只选一个。受构建标签控制的依赖仍可出现在 Go Module 图中；实际导入和二进制链接才是此处的隔离边界。FastCert 根模块不依赖本运行时。
 
 ## 独立嵌入
 
@@ -91,7 +91,7 @@ HTTP Host 不在允许范围时拒绝（421）；原生 TLS 还拒绝未知 SNI 
 | `tls-alpn-01` | 每个配置名称的公网 TCP443 原始 TLS 握手和 `acme-tls/1` 抵达本监听；不能先由 HTTP 反代终止 TLS，无需 DNS 凭据。 |
 | `dns-01` | 编入需要的驱动，删除 `http_listen`，填 `dns_provider`、覆盖所有配置域名的同一个实际托管父区 `dns_zone` 和仅所有者可访问的绝对路径 `dns_credentials_file`。 |
 
-DNS 凭据文件是严格的 JSON 字符串字段对象。服务商仅支持规范名 `cloudflare`（`api_token`）及 `tencentcloud`（`secret_id`、`secret_key`）并加相应的 `dns_*` 标签。TXT TTL 为 600 秒。采用最小区域权限，不把凭据值写入应用配置，不在日志输出凭据、挑战或 PEM 私钥。本运行时为白名单中的具体规范域名分别维护采纳证书与续签记录，共享签发配置和单写者状态锁；沿用 Manager 串行签发/续签，并非并行下单。原单域、相同名称与签发器的有效记录原位保留。移除域名时停止该记录的管理与续签、保留加密状态及私钥，重新加入同一域名可复用记录。异属/重复名称或签发器不符拒绝采纳状态。HTTP-01 按白名单内挑战 Host 匹配，ALPN 按对应 SNI 和挑战协议匹配，不支持通配符、IP ACME、按需签发、跨机共享签发状态或自动降级明文。
+DNS 凭据文件是严格的 JSON 字符串字段对象。服务商仅支持规范名 `cloudflare`（`api_token`）及 `tencentcloud`（`secret_id`、`secret_key`）并加相应的 `dns_*` 标签。TXT TTL 为 600 秒。采用最小区域权限，不把凭据值写入应用配置，不在日志输出凭据、挑战或 PEM 私钥。本运行时为白名单中的具体规范域名分别维护采纳证书与续签记录，共享签发配置和单写者状态锁；沿用 Manager 串行签发/续签，并非并行下单。原单域、相同名称与签发器的有效记录原位保留。移除域名时停止该记录的管理与续签、保留加密状态及私钥，重新加入同一域名可复用记录。异属/重复名称或签发器不符拒绝采纳状态。HTTP-01 按白名单内挑战 Host 匹配，ALPN 按对应 SNI 和挑战协议匹配，不支持通配符、IP ACME、按需签发、跨机共享签发状态或自动降级明文。 已采纳的证书不会被较旧代次或同一代次不同指纹的数据覆盖；正常回滚使用新的代次。
 
 ## 验证与发布验收
 

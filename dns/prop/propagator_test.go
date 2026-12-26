@@ -94,6 +94,8 @@ func TestDelayOnlyDoesNotShortenRequiredWait(t *testing.T) {
 		// A feasible delay completes fully; delay-only mode never sends a query.
 		start = time.Now()
 		err = p.Wait(t.Context(), target, fastcert.DNSPropagationOptions{
+			// An IPv6 resolver cannot be used with IPv4-only, but delay-only needs neither.
+			NetworkStack: fastcert.NetworkStackIPv4Only, RecursiveNameservers: []string{"2001:db8::53"},
 			PropagationMode: fastcert.DNSPropagationDelayOnly, PropagationDelay: time.Second, Timeout: 2 * time.Second,
 		})
 		if err != nil || time.Since(start) != time.Second {

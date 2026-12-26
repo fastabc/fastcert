@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 type servingRecord struct {
@@ -30,25 +30,62 @@ type servingRecord struct {
 func (m *Manager) Refresh(ctx context.Context) error {
 	certsRng := objstore.Range{Scope: m.storeScope, Kind: CollCerts}
 	bundlesRng := objstore.Range{Scope: m.storeScope, Kind: CollBundles}
-	view, err := m.storeFor(ctx).View(ctx, []objstore.Range{certsRng, bundlesRng})
-	if err != nil {
-		return translateStoreErr(err)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		m.refreshMu.Lock()
+		epoch := m.removalEpoch
+		m.refreshMu.Unlock()
+		// Never hold refreshMu across storage I/O: a stalled replica read
+		// must not delay immediate withdrawal on this node.
+		view, err := m.storeFor(ctx).View(ctx, []objstore.Range{certsRng, bundlesRng})
+		if err != nil {
+			return translateStoreErr(err)
+		}
+		m.refreshMu.Lock()
+		if epoch == m.removalEpoch {
+			if view.Revision < m.servingRevision && m.requireFreshView {
+				m.refreshMu.Unlock()
+				return errors.New("fastcert: store returned an older serving snapshot")
+			}
+			m.requireFreshView = false
+			err = m.applyServingViewLocked(view, certsRng, bundlesRng)
+			m.refreshMu.Unlock()
+			return err
+		}
+		m.refreshMu.Unlock()
 	}
-	return m.applyServingView(view, certsRng, bundlesRng)
 }
 
-func (m *Manager) applyServingView(view objstore.View, certsRng, bundlesRng objstore.Range) error {
+func (m *Manager) applyWatchServingView(ctx context.Context, view objstore.View, certsRng, bundlesRng objstore.Range) error {
 	m.refreshMu.Lock()
+	// Watch reset views have no local epoch. Until a read started after
+	// withdrawal completes, use a fresh view instead of guessing its order.
+	if m.requireFreshView {
+		m.refreshMu.Unlock()
+		return m.Refresh(ctx)
+	}
 	defer m.refreshMu.Unlock()
+	return m.applyServingViewLocked(view, certsRng, bundlesRng)
+}
 
+func (m *Manager) applyServingViewLocked(view objstore.View, certsRng, bundlesRng objstore.Range) error {
+	if view.Revision < m.servingRevision {
+		return nil // a newer refresh already won; equal revisions can retry validity changes
+	}
 	certObjs := view.Objects[certsRng]
 	bundleObjs := view.Objects[bundlesRng]
 	certs := make([]CertificateRecord, 0, len(certObjs))
 	metas := make([]objstore.ObjectMeta, 0, len(certObjs)+len(bundleObjs))
+	var invalid error
 	for _, row := range certObjs {
 		var rec CertificateRecord
 		if err := decodeStoredCertificate(row.Data, row.Key.Name, &rec); err != nil {
-			return err
+			// No trustworthy identity to retain. Omit it without hiding
+			// disables/deletes or healthy updates from the same snapshot.
+			invalid = errors.Join(invalid, fmt.Errorf("fastcert: refresh certificate %q: invalid metadata", row.Key.Name))
+			continue
 		}
 		certs = append(certs, rec)
 		metas = append(metas, row.Meta())
@@ -69,7 +106,6 @@ func (m *Manager) applyServingView(view objstore.View, certsRng, bundlesRng objs
 	m.mu.RUnlock()
 	var nextValidityChange time.Time
 	now := m.now()
-	var invalid error
 
 	for _, rec := range certs {
 		if !rec.Enabled || rec.CurrentGeneration == 0 {
@@ -123,6 +159,7 @@ func (m *Manager) applyServingView(view objstore.View, certsRng, bundlesRng objs
 			entry: tlsstore.Entry{DNSNames: info.DNSNames, IPs: info.IPs, Slot: slot}}
 	}
 
+	m.servingRevision = view.Revision
 	m.serving = next
 	m.publishServingLocked()
 	m.mu.Lock()
@@ -156,6 +193,8 @@ func (m *Manager) publishServingLocked() {
 func (m *Manager) removeServingID(id string) {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
+	m.removalEpoch++
+	m.requireFreshView = true
 	delete(m.serving, id)
 	m.publishServingLocked()
 	m.mu.Lock()

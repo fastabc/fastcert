@@ -2,21 +2,24 @@
 
 [Release qualification](#release-qualification)
 
-## [Unreleased]
+## [v0.3.0] — release candidate (not yet published)
 
 ### SDK
 
-- **FastKit v0.3.1 & unified `objstore` architecture**: upgraded all 15 Go modules to `github.com/fastabc/fastkit v0.3.1`; migrated read-only diagnostics from `fastcert.NewReadOnlyStore` and `snapshot.json` checks to `file.HasStateWithOptions`, non-locking `file.OpenReadOnly`, and `objstore.NewReadOnly`; added `WithWatchSync(bool)` for sub-second push synchronization via `objstore.Follow` with expiry-driven wakeups.
+- **FastKit v0.3.2 & unified `objstore` / `tlsstore` architecture**: upgraded all 15 Go modules to `github.com/fastabc/fastkit v0.3.2`; removed the public `github.com/fastabc/fastcert/tlsstore` import path; embedders that use these helpers must import `github.com/fastabc/fastkit/tlsstore` instead; migrated read-only diagnostics from `fastcert.NewReadOnlyStore` and `snapshot.json` checks to `file.HasStateWithOptions`, non-locking `file.OpenReadOnly`, and `objstore.NewReadOnly`; added `WithWatchSync(bool)` for sub-second push synchronization via `objstore.Follow` with expiry-driven wakeups.
 - **Core reliability & crash-safe invariants**: guarded `assertOwnership` reads with `withReadCheck`, fenced certificate deletion and bundle-version pruning via `tx.DeleteFence` with bounded `maxBatchDeletes`, scoped maintenance leases with native `m.store.Fenced`, switched `Refresh` to a single consistent `Store.View` + `objstore.SortObjectMeta`, made `WithPublishedBundle` read-only via `Store.View` + `CheckOnly`, hardened `RollbackBundleVersion` with fail-closed audit, atomic `ExpectedConfigVersion`, and lock-before-deploy `DeployHook`/`DeployReceipt` validation, added audited `ExportBundleVersionKey`, fixed HTTP-01/TLS-ALPN-01 challenge clock/expiry edges, validated `RecursiveNameservers` consistently across settings and `dns/prop`, and made self-signed bootstrap idempotent.
 - **Gateway TLS, On-Demand & Publisher**: added `Manager.IssueOnDemand` (`OnDemandTemplate`, `OnDemandCertID`); rewrote `tlsstore.InstallACMEHandshake` via `GetConfigForClient` with an isolated mTLS-safe ACME challenge `tls.Config`; added `SlotOptions.TrustRoots`, `VerifyPolicy.AllowAnyServerName`, and `ServingFileOptions.AllowAnyServerName`; unified `TicketKeySource.Reload(ctx)` with `fsx.ReadProtectedFile` and `cryptox.DecodeKey32`; removed `VersionedPublisher.Publish`'s 5th `reloadCmd` parameter and `DeployConfig.ReloadCmd`; preserved non-root target directory `(uid, gid)` ownership when `VersionedPublisher` or `FlatPublisher` runs as `root` on Unix (fail-closed if `Stat_t` is unavailable); unified `https` ACME helpers onto `tlsstore.InstallACMEHandshake`, `fsx.CheckOwner`, `cryptox.ReadKey32File`, and `jsonx.DecodeBytes`.
 - **Management API & SPI cleanup**: removed unused SPIs (`BatchGetter`, `DNSClientConfigurer`, `DNSConnectivityTester`, `NetworkStackIssuer`); simplified `dns/lego.WrapChallengeProvider(p) (DNSProvider, error)`; fixed EAB Base64 padding in `issuer/lego`; removed `webapi.Config.AuditHook` in favor of unified `Manager.EmitAudit` (`WithAuditHook`); added `webapi.Action*` constants, `webapi.AllActions()`, `webapi.ErrStepUpTOTPRequired`, and bundle-version endpoints (`GET /certificates/{id}/versions`, `GET /certificates/{id}/versions/{generation}/bundle`, `POST /certificates/{id}/versions/{generation}/rollback`); aligned `POST /certificates/{id}/cancel` to `operation_id`.
-- **Release process**: repository tooling uses one module inventory and separates local checkout, isolated candidate and published-source verification; future SDK releases use one approved source commit for every SDK module (see [tooling and release guide](tools/README.md)).
+- **Publish recovery**: a retry with unchanged flat PEM files re-syncs the destination directory. Versioned promotion reports `ErrPublishPending` and `Durable=false` if applying the inherited owner or syncing the selected link fails after it becomes visible. Reconcile the same generation before acknowledging deployment.
+- **v0.3.0 review fixes**: guarded serving-view reconciliation against stale snapshots and isolated damaged records; kept template EAB settings during on-demand issuance; verified run identity during history and recovery; finalized SSE streams on broker shutdown and supported standard host middleware. HTTPS deployment receipts and persisted generations are validated before adoption. FastUI plugin-cert (separate repository) now handles custom CA directory replacement, EAB preflight, and DNS provider selection against the actual Web API.
+- **Release process**: during development, historical API compatibility is an explicit optional diagnostic, not a CI or release gate; no historical compatibility shims. Current contracts and consumer/release-integrity checks remain mandatory. Repository tooling uses one module inventory and separates local checkout, isolated candidate and published-source verification; future SDK releases use one approved source commit for every SDK module (see [tooling and release guide](tools/README.md)).
 
 ### CLI
 
 - **State encryption & key rotation**: replaced `--sealer-key-env` / `--sealer-key-file` with `--state-key-env`, `--state-key-file` (0400/0600 non-zero 32-byte raw/hex/base64 via `cryptox.ReadKey32File`), `--state-keyring-dir` (`cryptox.OpenFileKeyRing` multi-key rotation), and `--state-key-scope`.
 - **Bundle versions & read-only operations**: added `fastcert versions [id]` and `fastcert rollback <id> <generation>` subcommands; switched `fastcert export` (alongside `list`, `inspect`, `env`, `preflight`, `dns cred list`) to non-locking read-only state inspection (`file.OpenReadOnly`) so reads and exports run safely alongside an active writer.
 - **Hardening**: added startup `Recover(ctx)` before `run`/`renew`, bounded TLS-ALPN-01 server concurrency (32-slot semaphore + `WaitGroup`), hardened `lego` export with `fsx.AcquireLockContext` + backup rollback + `fsx.SyncDir`, and enforced `fsx.ReadProtectedFile` on GCP service account key files.
+- **Review fixes**: propagate CA account registration errors from lego, permit delay-only DNS propagation without unused recursive resolvers, and require explicit interactive confirmation for manual DNS rather than treating EOF as consent.
 - **Release packaging**: release preparation uses an explicit 12-archive Full/Lite matrix and verifies the exact `SHA256SUMS` set before publication.
 
 ## v0.2.0 — 2026-12-24
@@ -39,7 +42,7 @@ The root release included the embedded certificate manager, TLS store, optional 
 
 ## Release qualification
 
-FastCert uses independently versioned Go modules. A Git tag for the root does not publish any nested module. The [tooling guide](tools/README.md) describes the commands, prerequisites, candidate isolation, publication checks and stop conditions; no new version is implied by the `Unreleased` section.
+FastCert uses independently versioned Go modules. A Git tag for the root does not publish any nested module. The [tooling guide](tools/README.md) describes the commands, prerequisites, candidate isolation, publication checks and stop conditions; a candidate section is not evidence that its SDK tags or CLI artifacts have been published.
 
 ### Source module inventory
 

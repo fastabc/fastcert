@@ -39,7 +39,8 @@ func buildCLIBinary(t *testing.T) string {
 	bin := filepath.Join(t.TempDir(), "fastcert")
 	cmd := exec.Command("go", "build", "-tags", "fastcert_lite", "-o", bin, ".")
 	cmd.Dir = filepath.Join("..", "..", "cmd", "fastcert")
-	cmd.Env = append(os.Environ(), "GOWORK=off")
+	// Inherit the test runner’s module selection: the CLI must use the same
+	// candidate SDK as this integration test. Release gates explicitly set GOWORK=off.
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build cmd/fastcert failed: %v\n%s", err, string(out))

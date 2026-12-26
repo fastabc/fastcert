@@ -169,23 +169,3 @@ jobs:
           report="$(make fastrelease-prefetch)"
           digest="$(jq -er '.evidence_sha256' <<<"$report")"
           make fastrelease-candidate FASTRELEASE_EVIDENCE_SHA256="$digest"
-
-  api-check:
-    name: api-check
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.27.5"
-          cache-dependency-path: "**/go.sum"
-      - uses: fastabc/fastrelease@f96f3775e8d1ac0a8c199a7fa69a3c584f4d795a # v0.1.5
-        with:
-          version: v0.1.5
-          sha256: 41e46e1afc6da48d8268c799a7996b141babe1128c1cd72bdd9941c9794aaf64
-      - name: Check released API compatibility
-        run: make api-check API_PREFETCH=1

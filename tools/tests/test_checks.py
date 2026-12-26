@@ -40,7 +40,7 @@ class DependencyGates(unittest.TestCase):
             checks.assert_root_packages({BASE, KIT + "-lookalike/fsx"})
 
     def https_paths(self, tags):
-        paths = {BASE + "/https", BASE + "/https.test", BASE + "/tlsstore", KIT + "/fsx"}
+        paths = {BASE + "/https", BASE + "/https.test", KIT + "/tlsstore", KIT + "/fsx"}
         if tags:
             paths.update({BASE, BASE + "/issuer/xacme", "golang.org/x/crypto/acme", "golang.org/x/sys/unix"})
         if "dns_" in tags:
@@ -60,7 +60,7 @@ class DependencyGates(unittest.TestCase):
                 with self.subTest(tags=tags, bad=bad), self.assertRaises(ValueError):
                     checks.assert_https_packages(paths | {bad}, tags)
             with self.assertRaisesRegex(ValueError, "missing or unexpected"):
-                checks.assert_https_packages(paths - {BASE + "/tlsstore"}, tags)
+                checks.assert_https_packages(paths - {KIT + "/tlsstore"}, tags)
 
     def test_linux_dns_socket_exception_is_exact_and_tagged(self):
         for tags in ("", "fastcert_acme"):
@@ -491,7 +491,12 @@ class FormatAndMakefileGates(unittest.TestCase):
             self.assertEqual(prep[0], "prepare-checksums")
             self.assertEqual(prep[prep.index("--version") + 1], "v0.3.0")
 
-            self.assertIn("BASE=none", run_make("api-check"))
+            self.assertIn("not evaluated (BASE=none", run_make("api-check"))
+            self.assertIn("not evaluated (BASE=none", run_make("api-check", "BASE=none", "API_PREFETCH=1"))
+            hist_default = json.loads(run_make("api-check", "BASE=v0.2.0"))
+            self.assertEqual(hist_default[hist_default.index("--base") + 1], "v0.2.0")
+            self.assertEqual(Path(hist_default[hist_default.index("--base-policy") + 1]),
+                             REPO_ROOT / "tools" / "baselines" / "v0.2.0.json")
 
             lossless = json.loads(run_make("api-check", "BASE=v0.3.0", "API_VERSION=v0.4.0"))
             self.assertEqual(lossless[0], "api-check")

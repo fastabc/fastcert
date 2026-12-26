@@ -1,0 +1,47 @@
+{
+  "module": "github.com/fastabc/fastcert",
+  "roles": {
+    ".": "sdk",
+    "cmd/fastcert": "cli",
+    "dns/lego": "sdk",
+    "dns/libdns": "sdk",
+    "dns/libdns/azure": "sdk",
+    "dns/libdns/googleclouddns": "sdk",
+    "dns/libdns/linode": "sdk",
+    "dns/libdns/netlify": "sdk",
+    "dns/libdns/oraclecloud": "sdk",
+    "dns/libdns/route53": "sdk",
+    "dns/prop": "sdk",
+    "https": "sdk",
+    "issuer/lego": "sdk",
+    "issuer/xacme": "sdk",
+    "store/sql/integration": "test",
+    "test/pebble": "test"
+  },
+  "root_requires": [
+    "github.com/fastabc/fastkit"
+  ],
+  "same_commit": false,
+  "release_order": "dependency",
+  "tag_event_patterns": [
+    "cmd/fastcert/v*"
+  ],
+  "partial_fixtures": true,
+  "fixtures": {
+    ".": "scripts/testdata/root_consumer_test.go"
+  },
+  "build_only_targets": [
+    "dns/lego",
+    "dns/libdns",
+    "dns/libdns/azure",
+    "dns/libdns/googleclouddns",
+    "dns/libdns/linode",
+    "dns/libdns/netlify",
+    "dns/libdns/oraclecloud",
+    "dns/libdns/route53",
+    "dns/prop",
+    "https",
+    "issuer/lego",
+    "issuer/xacme"
+  ]
+}

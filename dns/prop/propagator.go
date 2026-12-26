@@ -73,6 +73,9 @@ func (p *Propagator) Wait(ctx context.Context, target fastcert.DNSTarget, opts f
 	if !ok {
 		mode = fastcert.DNSPropagationAuthoritativeOnly
 	}
+	if mode == fastcert.DNSPropagationDelayOnly {
+		return waitPropagationDelay(ctx, opts.Timeout, opts.PropagationDelay, opts.Progress)
+	}
 	recursive, err := resolveRecursiveNameservers(opts.RecursiveNameservers, stack, p.allowLocalNS)
 	if err != nil {
 		return err
@@ -86,7 +89,7 @@ func (p *Propagator) Wait(ctx context.Context, target fastcert.DNSTarget, opts f
 		exchange:     p.exchange,
 	}
 	runner.apex = runner.findZoneByFQDN
-	return runner.wait(ctx, target, opts.Timeout, opts.PollingInterval, opts.PropagationDelay, opts.Report, opts.Progress)
+	return runner.wait(ctx, target, opts.Timeout, opts.PollingInterval, opts.Report, opts.Progress)
 }
 
 func (p *Propagator) exchangeDNS(ctx context.Context, request *dns.Msg, server, network string) (*dns.Msg, error) {
@@ -111,29 +114,30 @@ type runState struct {
 	cachedNSAddrs map[string][]string
 }
 
-func (r *runState) wait(ctx context.Context, target fastcert.DNSTarget, timeout, interval, delay time.Duration, report func(fastcert.DNSCheck), progress func(int, string, []fastcert.DNSCheck)) error {
-	if r.mode == fastcert.DNSPropagationDelayOnly {
-		if delay <= 0 {
-			delay = defaultPropagationDelay
-		}
-		if timeout > 0 && delay > timeout {
-			return &fastcert.DiagnosticError{
-				Detail: "DNS-01 propagation delay exceeds its timeout; the required wait cannot complete",
-				Err:    fastcert.ErrValidation,
-			}
-		}
-		if progress != nil {
-			progress(1, fmt.Sprintf("Waiting %s before CA validation (delay-only mode)", delay.Round(time.Second)), nil)
-		}
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return ctx.Err()
+func waitPropagationDelay(ctx context.Context, timeout, delay time.Duration, progress func(int, string, []fastcert.DNSCheck)) error {
+	if delay <= 0 {
+		delay = defaultPropagationDelay
+	}
+	if timeout > 0 && delay > timeout {
+		return &fastcert.DiagnosticError{
+			Detail: "DNS-01 propagation delay exceeds its timeout; the required wait cannot complete",
+			Err:    fastcert.ErrValidation,
 		}
 	}
+	if progress != nil {
+		progress(1, fmt.Sprintf("Waiting %s before CA validation (delay-only mode)", delay.Round(time.Second)), nil)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}
+
+func (r *runState) wait(ctx context.Context, target fastcert.DNSTarget, timeout, interval time.Duration, report func(fastcert.DNSCheck), progress func(int, string, []fastcert.DNSCheck)) error {
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}

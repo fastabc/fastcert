@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fastabc/fastkit/objstore"
 )
 
 func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
@@ -74,6 +76,73 @@ func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
 	}
 	if _, err := m.LookupCertificate(&tls.ClientHelloInfo{ServerName: "b.example.test"}); err == nil {
 		t.Fatal("wrong-generation LKG still served")
+	}
+}
+
+func TestRefreshDoesNotReapplyOlderView(t *testing.T) {
+	ctx := t.Context()
+	m, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureTestCert(t, m, "rotated", true)
+	if _, err := m.Issue(ctx, "rotated", IssueOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	certs := objstore.Range{Scope: m.storeScope, Kind: CollCerts}
+	bundles := objstore.Range{Scope: m.storeScope, Kind: CollBundles}
+	older, err := m.store.View(ctx, []objstore.Range{certs, bundles})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := m.Get(ctx, "rotated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteCertificate(ctx, rec.ID, rec.ConfigVersion); err != nil {
+		t.Fatal(err)
+	}
+	// A coherent watch reset can finish after a newer local refresh.
+	if err := m.applyWatchServingView(ctx, older, certs, bundles); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.LookupCertificate(&tls.ClientHelloInfo{ServerName: "rotated.example.test"}); err == nil {
+		t.Fatal("older view replaced the current serving snapshot")
+	}
+}
+
+func TestRefreshIsolatesUnreadableCertificateRecord(t *testing.T) {
+	ctx := t.Context()
+	m, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"corrupt", "disabled", "healthy"} {
+		configureTestCert(t, m, id, true)
+		if _, err := m.Issue(ctx, id, IssueOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Model two writes made by another process; only one row is unreadable.
+	if err := m.ledger().Put(ctx, CollCerts, "corrupt", []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := m.Get(ctx, "disabled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Enabled = false
+	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Refresh(ctx); err == nil {
+		t.Fatal("corrupt metadata did not mark refresh incomplete")
+	}
+	for _, id := range []string{"corrupt", "disabled", "healthy"} {
+		_, err := m.LookupCertificate(&tls.ClientHelloInfo{ServerName: id + ".example.test"})
+		if (err == nil) != (id == "healthy") {
+			t.Errorf("%s: unexpected serving state: %v", id, err)
+		}
 	}
 }
 

@@ -3,8 +3,8 @@ module github.com/fastabc/fastcert/dns/libdns/googleclouddns
 go 1.25.5
 
 require (
-	github.com/fastabc/fastcert v0.2.0
-	github.com/fastabc/fastcert/dns/libdns v0.2.0
+	github.com/fastabc/fastcert v0.3.0
+	github.com/fastabc/fastcert/dns/libdns v0.3.0
 	github.com/libdns/googleclouddns v1.2.0
 )
 
@@ -12,7 +12,7 @@ require (
 	cloud.google.com/go/auth v0.16.1 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.2.8 // indirect
 	cloud.google.com/go/compute/metadata v0.6.0 // indirect
-	github.com/fastabc/fastkit v0.3.1 // indirect
+	github.com/fastabc/fastkit v0.3.2 // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect
 	github.com/go-logr/logr v1.4.2 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect

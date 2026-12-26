@@ -134,7 +134,7 @@ func (m *Manager) recoverDNSRecords(ctx context.Context, op Operation) error {
 				return err
 			}
 			var latest Operation
-			err := getJSON(ctx, tx, CollOperations, op.OperationID, &latest)
+			err := readStoredOperation(ctx, tx, op.OperationID, &latest)
 			if errors.Is(err, ErrNotFound) {
 				return nil
 			}
@@ -205,7 +205,7 @@ func (m *Manager) recoverDNSRecords(ctx context.Context, op Operation) error {
 				return err
 			}
 			var latest Operation
-			err := getJSON(finishCtx, tx, CollOperations, op.OperationID, &latest)
+			err := readStoredOperation(finishCtx, tx, op.OperationID, &latest)
 			if errors.Is(err, ErrNotFound) {
 				return nil
 			}

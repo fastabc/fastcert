@@ -239,3 +239,25 @@ func TestRecoverKnownFinalizationRetainsOrder(t *testing.T) {
 		t.Fatal("operator reset did not preserve evidence while releasing draft", err)
 	}
 }
+
+func TestHistoryRejectsMismatchedOperationIdentity(t *testing.T) {
+	ctx := t.Context()
+	m, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := putJSON(ctx, m.ledger(), CollOperations, "expected", Operation{
+		OperationID: "different", CertID: "cert", State: StateAdopted,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if op, err := m.GetRun(ctx, "expected"); err == nil || op.OperationID != "" {
+		t.Fatalf("mismatched history lookup: run ID=%q, err=%v", op.OperationID, err)
+	}
+	if ops, err := m.ListRuns(ctx, "cert"); err == nil || len(ops) != 0 {
+		t.Fatalf("mismatched history list: rows=%d err=%v", len(ops), err)
+	}
+	if err := m.Recover(ctx); err == nil {
+		t.Fatal("recovery accepted an operation with inconsistent identity")
+	}
+}

@@ -3,13 +3,13 @@ module github.com/fastabc/fastcert/dns/libdns/oraclecloud
 go 1.25.5
 
 require (
-	github.com/fastabc/fastcert v0.2.0
-	github.com/fastabc/fastcert/dns/libdns v0.2.0
+	github.com/fastabc/fastcert v0.3.0
+	github.com/fastabc/fastcert/dns/libdns v0.3.0
 	github.com/libdns/oraclecloud v1.1.2
 )
 
 require (
-	github.com/fastabc/fastkit v0.3.1 // indirect
+	github.com/fastabc/fastkit v0.3.2 // indirect
 	github.com/gofrs/flock v0.10.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/libdns/acmedns v0.5.0 // indirect

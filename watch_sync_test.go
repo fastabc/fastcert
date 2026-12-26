@@ -207,6 +207,34 @@ func (i inlineCertIssuer) Open(context.Context, fastcert.AccountInput, *http.Cli
 	return i.sess, nil
 }
 
+func TestIssueOnDemandUsesTemplateEAB(t *testing.T) {
+	ctx := t.Context()
+	m, err := fastcert.New(fastcert.WithIssuer(inlineCertIssuer{sess: &inlineCertSession{}}), fastcert.WithAllowLoopbackCA(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "bound.example.test"
+	tmpl := fastcert.OnDemandTemplate{
+		CA: fastcert.CACustom, CustomDirectoryURL: "https://127.0.0.1:14000/dir",
+		EAB: fastcert.EABConfig{KID: "fixture-id", HMACKey: "fixture-key"},
+	}
+	if _, err := m.IssueOnDemand(ctx, host, tmpl); err != nil {
+		t.Fatal(err)
+	}
+	id, err := fastcert.OnDemandCertID(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := m.Get(ctx, id)
+	if err != nil || rec.EAB != tmpl.EAB {
+		t.Fatalf("on-demand template account binding was not retained: %v", err)
+	}
+	tmpl.EAB.KID = ""
+	if _, err := m.IssueOnDemand(ctx, "incomplete.example.test", tmpl); !errors.Is(err, fastcert.ErrValidation) {
+		t.Fatalf("incomplete account binding: got %v, want validation error", err)
+	}
+}
+
 func TestOrderInlineCertURLNotPersisted(t *testing.T) {
 	ctx := t.Context()
 	sess := &inlineCertSession{}

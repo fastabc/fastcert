@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -14,7 +13,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/tlsstore"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 type challengeListener struct {
@@ -129,13 +128,25 @@ func waitForEnter(ctx context.Context, r io.Reader) error {
 	if r == nil {
 		return errors.New("manual DNS provider requires interactive stdin")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := bufio.NewReader(r).ReadString('\n')
-		if errors.Is(err, io.EOF) {
-			err = nil
+		// Stdin is caller-owned. Consume exactly one line, without buffering a
+		// following challenge's confirmation, or accepting EOF as Enter.
+		var b [1]byte
+		for ctx.Err() == nil {
+			if _, err := io.ReadFull(r, b[:]); err != nil {
+				done <- fmt.Errorf("manual DNS confirmation interrupted: %w", err)
+				return
+			}
+			if b[0] == '\n' {
+				done <- nil
+				return
+			}
 		}
-		done <- err
+		done <- ctx.Err()
 	}()
 	select {
 	case <-ctx.Done():

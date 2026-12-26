@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/fsx"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 func TestPromotionAfterRenameFailure(t *testing.T) {
@@ -112,5 +112,73 @@ func TestPromoteRevalidatesCertificateWindow(t *testing.T) {
 	result, err := pub.Promote(ctx, stage, stage.Target())
 	if err != nil || result.Renamed || !result.Durable {
 		t.Fatal("reconciliation attempted new activation", err)
+	}
+}
+
+// A matching mirror only establishes visibility, not that the previous
+// directory fsync succeeded. Retrying must reconcile without rewriting files.
+func TestFlatRetrySyncsVisibleGeneration(t *testing.T) {
+	root := t.TempDir()
+	const host = "flat.test"
+	dir := filepath.Join(root, host)
+	pub, err := NewFlatPublisher(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fastcert.GenerateSelfSigned([]string{host}, nil, fastcert.KeyTypeEC256, 30, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	export := func() (string, error) { return pub.ExportCertificate(t.Context(), host, b.FullchainPEM, b.KeyPEM) }
+	fault := errors.New("fixture directory sync failure")
+	pub.syncDir = func(path string) error {
+		if path == dir {
+			return fault
+		}
+		return syncFlatDir(path)
+	}
+	if _, err := export(); !errors.Is(err, fault) {
+		t.Fatalf("expected initial sync error: %v", err)
+	}
+	marker := filepath.Join(dir, flatRevisionFile)
+	before, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := export(); !errors.Is(err, fault) {
+		t.Fatalf("visible generation masked sync error: %v", err)
+	}
+	pub.syncDir = syncFlatDir
+	revision, err := export()
+	if err != nil || revision != flatDigest(b.FullchainPEM, b.KeyPEM) {
+		t.Fatalf("reconciliation failed: %v", err)
+	}
+	after, err := os.Stat(marker)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("reconciliation rewrote revision: %v", err)
+	}
+}
+
+func TestFlatSyncsPartialRenameRollback(t *testing.T) {
+	dir := t.TempDir()
+	old := []byte("old fixture")
+	path := filepath.Join(dir, flatCertFile)
+	if err := os.WriteFile(path, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	files := []flatFile{{flatCertFile, []byte("next fixture"), 0600}, {flatKeyFile, []byte("test"), 0600}}
+	renameErr, syncErr := errors.New("rename fixture"), errors.New("sync fixture")
+	rename := func(from, to string) error {
+		if to == filepath.Join(dir, flatKeyFile) {
+			return renameErr
+		}
+		return os.Rename(from, to)
+	}
+	err := commitFlatWithRollback(dir, files, dirOwner{}, rename, func(string) error { return syncErr })
+	if !errors.Is(err, renameErr) || !errors.Is(err, syncErr) {
+		t.Fatalf("rollback failure not reported: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(old) {
+		t.Fatalf("original file not restored: %v", err)
 	}
 }

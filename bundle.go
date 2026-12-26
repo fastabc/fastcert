@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 // GetBundle returns the adopted certificate bundle for certID.

@@ -232,6 +232,84 @@ func TestRefreshUsesSingleAtomicView(t *testing.T) {
 	}
 }
 
+// pauseOneViewStore models an in-flight read with an already captured revision.
+type pauseOneViewStore struct {
+	objstore.Store
+	hold     atomic.Bool
+	fail     atomic.Bool
+	captured chan objstore.View
+	release  chan struct{}
+}
+
+func (s *pauseOneViewStore) View(ctx context.Context, ranges []objstore.Range) (objstore.View, error) {
+	if s.fail.Load() {
+		return objstore.View{}, errors.New("fixture: snapshot temporarily unavailable")
+	}
+	view, err := s.Store.View(ctx, ranges)
+	if err != nil || !s.hold.CompareAndSwap(true, false) {
+		return view, err
+	}
+	select {
+	case s.captured <- view:
+	case <-ctx.Done():
+		return objstore.View{}, ctx.Err()
+	}
+	select {
+	case <-s.release:
+		return view, nil
+	case <-ctx.Done():
+		return objstore.View{}, ctx.Err()
+	}
+}
+
+func TestWithdrawalIsNotBlockedByStalledRefresh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	st := &pauseOneViewStore{Store: memory.New(), captured: make(chan objstore.View), release: make(chan struct{})}
+	m, err := New(WithStore(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureTestCert(t, m, "withdrawing", true)
+	if _, err := m.Issue(ctx, "withdrawing", IssueOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := m.Get(ctx, "withdrawing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.hold.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- m.Refresh(ctx) }()
+	var older objstore.View
+	select {
+	case older = <-st.captured:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	st.fail.Store(true)
+	if err := m.DeleteCertificate(ctx, rec.ID, rec.ConfigVersion); err != nil {
+		t.Fatal(err)
+	}
+	certs := objstore.Range{Scope: m.storeScope, Kind: CollCerts}
+	bundles := objstore.Range{Scope: m.storeScope, Kind: CollBundles}
+	if err := m.applyWatchServingView(ctx, older, certs, bundles); err == nil {
+		t.Fatal("stale reset accepted despite an outstanding local withdrawal")
+	}
+	hello := &tls.ClientHelloInfo{ServerName: "withdrawing.example.test"}
+	if _, err := m.LookupCertificate(hello); err == nil {
+		t.Fatal("stale reset restored a withdrawn slot")
+	}
+	st.fail.Store(false)
+	close(st.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.LookupCertificate(hello); err == nil {
+		t.Fatal("in-flight read restored a withdrawn slot")
+	}
+}
+
 func TestWithPublishedBundleWorksOnReadOnlyStore(t *testing.T) {
 	ctx := t.Context()
 	base := memory.New()

@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/fsx"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 func (p *VersionedPublisher) filesFor(b fastcert.CertificateBundle) (string, []fsx.StagedFileSpec, error) {

@@ -34,8 +34,8 @@ func (m *Manager) watchSyncLoop(ctx context.Context) {
 
 	err := objstore.Follow(ctx, m.store, objstore.FollowOptions{
 		Ranges: []objstore.Range{certsRng, bundlesRng},
-		OnReset: func(_ context.Context, view objstore.View) error {
-			if err := m.applyServingView(view, certsRng, bundlesRng); err != nil {
+		OnReset: func(ctx context.Context, view objstore.View) error {
+			if err := m.applyWatchServingView(ctx, view, certsRng, bundlesRng); err != nil {
 				m.logger.Warn("fastcert: watch sync reset refresh failed", "err", FailureDetail(err))
 			}
 			notify(timerReset)

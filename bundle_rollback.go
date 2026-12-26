@@ -191,7 +191,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 				return err
 			}
 			var saved Operation
-			if err := getJSON(failCtx, tx, CollOperations, opID, &saved); err != nil {
+			if err := readStoredOperation(failCtx, tx, opID, &saved); err != nil {
 				return err
 			}
 			if saved.CertID != certID || saved.Owner != opID || saved.State != StateDeploying {
@@ -251,7 +251,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 			return err
 		}
 		var saved Operation
-		if err := getJSON(ctx, tx, CollOperations, opID, &saved); err != nil {
+		if err := readStoredOperation(ctx, tx, opID, &saved); err != nil {
 			return err
 		}
 		if rec.LastRunID != opID || saved.Owner != opID || saved.State != StateDeploying || rec.CurrentGeneration+1 != bundle.Generation {

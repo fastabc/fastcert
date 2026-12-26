@@ -67,10 +67,10 @@ FastCert 将持久化、WAL 崩溃恢复、静态加密与分布式选主租约�
 ```
 
 核心契约与安全边界：
-- **根目录白名单与属主保持**：构造时通过 `allowedRoots` 固定允许写入的根目录，并校验路径为规范绝对路径、归属当前运维用户且权限符合 `fsx.OperatorManaged`。在 Unix 上以 `root` 运行时，`VersionedPublisher` 与 `FlatPublisher` 仍可向非 root 服务用户目录写入，并在原子重命名/切换前将新建子目录、暂存文件及 `current` 软链自动保持为目标目录的 `(uid, gid)`。
+- **根目录白名单与属主保持**：构造时通过 `allowedRoots` 固定允许写入的根目录，并校验路径为规范绝对路径、归属当前运维用户且权限符合 `fsx.OperatorManaged`。在 Unix 上以 `root` 运行时，`VersionedPublisher` 与 `FlatPublisher` 仍可向非 root 服务用户目录写入，并在原子重命名/切换前将新建子目录与暂存文件的属主设置为目标目录的 `(uid, gid)`。版本化发布中，`current` 软链先切换，再设置其属主。
 - **禁止执行 Shell**：`Publish` 不接受任何重载命令参数，外部进程重载由发布器之外的编排层处理。
 - **两阶段与单调演进**：支持拆分 `Stage` → `Promote` → `Prune` 或单锁 `Publish`；基于实际 DER/证书链重新校验指纹与密钥对，拒绝低于或冲突于当前代数的回退覆盖。
-- **崩溃语义与旧版本保留**：重命名后目录 `fsync` 失败会返回 `ErrPublishPending`，需对账 `Current`/`Promote` 而非盲目回滚；成功切换后清理保留 **`current` 及其直接上一代**。清理失败可能残留更早代次，应查看 `PromoteResult.PruneError`，持匹配回执调用 `Prune` 重试，不要任意删除。
+- **崩溃语义与旧版本保留**：若 `current` 已切换，但设置软链属主或同步目录失败，`Promote` 返回 `ErrPublishPending` 且 `Durable=false`。先用 `Current` 核对，再对同一暂存代次重试 `Promote`；不要确认已持久化、清理旧版本或盲目回滚。成功切换后清理保留 **`current` 及其直接上一代**。清理失败可能残留更早代次，应查看 `PromoteResult.PruneError`，持匹配回执调用 `Prune` 重试，不要任意删除。
 - **审计门禁**：配置 `AuditHook` 时采用 fail-closed，审计拒绝则不落盘。
 
 ### 2. `publisher.FlatPublisher`（扁平目录镜像）
@@ -86,7 +86,7 @@ FastCert 将持久化、WAL 崩溃恢复、静态加密与分布式选主租约�
     └── revision                        # 0644，SHA-256(certPEM || 0x00 || keyPEM)
 ```
 
-- 严格、有界解析 PEM 证书与密钥对，验证实际证书链时效与目标域名。目标目录必须为真实、宿主控制的非符号链接目录；在域名级锁内确认内容与文件权限完全匹配后才跳过写入。
+- 严格、有界解析 PEM 证书与密钥对，验证实际证书链时效与目标域名。目标目录必须为真实、宿主控制的非符号链接目录；在域名级锁内重试时，若内容与文件权限已匹配，就不重写文件，但仍同步目标目录，以补完上次已重命名、目录同步未成功的发布。
 - 先暂存并 `fsync` 全部文件，再逐个重命名；检测到中途失败时用备份回滚。多文件重命名不是崩溃原子组，推荐通过 versioned 发布器原子选择完整代次；新代次切换时重新检查证书有效期。
 
 ### 3. CLI 导出与默认目录
@@ -110,7 +110,7 @@ FastCert 将持久化、WAL 崩溃恢复、静态加密与分布式选主租约�
 - **嵌入式 `https` 模块（ACME 模式）**（[`https/acme.go`](../../https/acme.go)、[`https/acme_settings.go`](../../https/acme_settings.go)）：
   - 强制要求绝对路径的 `StateDir` 和 `SealKeyFile`，并持有状态目录锁。
   - 证书仅以加密形式持久化在 `objstore/file` 中，签发/续期后经内存 `DeployHook` 直接更新运行期 TLS 槽位，**不额外向磁盘导出明文 PEM**。
-- **磁盘 PEM 消费端（`tlsstore.OpenServingFileSource`）**（[`tlsstore/serving_file.go`](../../tlsstore/serving_file.go)）：
+- **磁盘 PEM 消费端（`tlsstore.OpenServingFileSource`）**（`github.com/fastabc/fastkit/tlsstore`）：
   - 可直接消费同目录常规文件（`CertPath` / `KeyPath`），或通过 `RootDir` 指向 `VersionedPublisher` 的稳定目录消费 `current -> versions/<id>` 原子轮换。
   - 默认每 10 分钟轮询校验并热切换新完整握手证书；新文件校验失败时保留最后有效证书，直到链中成员过期。
 

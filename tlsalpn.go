@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/domainmatch"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 // ACMEProtocol is the RFC 8737 ALPN token used for TLS-ALPN-01 validation.

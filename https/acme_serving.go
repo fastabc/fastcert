@@ -18,10 +18,10 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/encrypted"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 type verifiedBundle struct {
@@ -135,7 +135,13 @@ func (a *acmeSource) checkBundle(host string, b fastcert.CertificateBundle) (*ve
 	}
 	return &verifiedBundle{&pair, start, end, b.Generation, b.Info.SHA256Fingerprint}, nil
 }
-func (a *acmeSource) deploy(_ context.Context, r fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
+func (a *acmeSource) deploy(ctx context.Context, r fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return fastcert.DeployReceipt{}, err
+	}
+	if r.OperationID == "" || r.Generation == 0 || r.Generation != r.Bundle.Generation {
+		return fastcert.DeployReceipt{}, errors.New("https: ACME deployment does not identify its candidate generation")
+	}
 	slot := a.byID[r.CertID]
 	if slot == nil {
 		return fastcert.DeployReceipt{}, errors.New("https: unrelated certificate")
@@ -154,8 +160,17 @@ func (a *acmeSource) adopt(ctx context.Context, slot *acmeSlot) error {
 	if e != nil || rec.CurrentGeneration == 0 || !rec.Enabled || !slices.Equal(rec.Domains, []string{slot.host}) || len(rec.IPs) != 0 || !a.matchesIssuer(rec) {
 		return errors.New("https: ACME certificate has not been adopted")
 	}
-	if old := slot.current.Load(); old != nil && old.generation == rec.CurrentGeneration && strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) && old.valid(time.Now()) {
-		return nil
+	if old := slot.current.Load(); old != nil {
+		// FastCert issues and rolls back into monotonically increasing
+		// generations. A stale or conflicting read must not replace the
+		// last verified serving generation.
+		if rec.CurrentGeneration < old.generation ||
+			rec.CurrentGeneration == old.generation && !strings.EqualFold(old.fingerprint, rec.CurrentInfo.SHA256Fingerprint) {
+			return errors.New("https: ACME adopted generation regressed or changed identity")
+		}
+		if rec.CurrentGeneration == old.generation && old.valid(time.Now()) {
+			return nil
+		}
 	}
 	b, e := a.m.GetBundle(ctx, slot.id, true)
 	defer clear(b.KeyPEM)

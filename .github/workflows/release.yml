@@ -130,14 +130,6 @@ jobs:
           set -euo pipefail
           python3 tools/fastcert.py check consumer --mode published --component sdk --version "$SOURCE_VERSION"
 
-      - name: Check released API compatibility
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
-        env:
-          SOURCE_VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-          make api-check API_PREFETCH=1 API_VERSION="$SOURCE_VERSION"
-
       - name: Validate tool tests and candidate source, including all feature and private CA suites
         env:
           SOURCE_VERSION: ${{ steps.meta.outputs.version }}

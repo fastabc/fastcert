@@ -31,7 +31,7 @@ type RenewalDecision struct {
 func (m *Manager) Renewal(ctx context.Context, rec CertificateRecord, opts RenewalOptions) (RenewalDecision, error) {
 	var prev Operation
 	if rec.LastRunID != "" {
-		err := getJSON(ctx, m.ledger(), CollOperations, rec.LastRunID, &prev)
+		err := readStoredOperation(ctx, m.ledger(), rec.LastRunID, &prev)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return RenewalDecision{Reason: "latest operation unavailable; reconcile ledger"}, nil
@@ -206,7 +206,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 			return err
 		}
 		var observed Operation
-		if err := unmarshalJSON(row.Data, &observed); err != nil {
+		if err := decodeStoredOperation(row.Data, row.Key.Name, &observed); err != nil {
 			return err
 		}
 		if isActiveOperationState(observed.State) && m.now().Before(observed.Deadline) {
@@ -228,7 +228,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 			if err := tx.Fence(ctx, "cert:"+observed.CertID); err != nil {
 				return err
 			}
-			err := getJSON(ctx, tx, CollOperations, observed.OperationID, &current)
+			err := readStoredOperation(ctx, tx, observed.OperationID, &current)
 			if errors.Is(err, ErrNotFound) {
 				return nil
 			}

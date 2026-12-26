@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/fastabc/fastcert/publisher"
-	"github.com/fastabc/fastcert/tlsstore"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 func TestFlatMirrorStrictAndBounded(t *testing.T) {

@@ -25,7 +25,7 @@ import (
 	"context"
 	"crypto/tls"
 
-	"github.com/fastabc/fastcert/tlsstore"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 func openPEM(ctx context.Context) (*tlsstore.ServingFileSource, *tls.Config, error) {

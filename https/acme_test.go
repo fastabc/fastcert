@@ -141,6 +141,16 @@ func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 	if receipt.SHA256Fingerprint != info.SHA256Fingerprint || a.Ready() {
 		t.Fatal("candidate published before durable adoption")
 	}
+	for _, change := range []func(*fastcert.DeployRequest){
+		func(req *fastcert.DeployRequest) { req.Generation++ },
+		func(req *fastcert.DeployRequest) { req.OperationID = "" },
+	} {
+		mismatched := r
+		change(&mismatched)
+		if receipt, err := a.deploy(t.Context(), mismatched); err == nil || receipt != (fastcert.DeployReceipt{}) {
+			t.Fatal("incomplete or inconsistent candidate received a deployment receipt")
+		}
+	}
 	// Seed a synthetic adopted state through the encrypted objstore backing the manager.
 	put := func(src *acmeSource, coll string, v any) {
 		t.Helper()
@@ -384,9 +394,23 @@ func TestACMEMultipleDomainsIndependentAdoption(t *testing.T) {
 	if bytes.Equal(pair1.Certificate[0], pair2.Certificate[0]) || b1.Info.SHA256Fingerprint == b2.Info.SHA256Fingerprint {
 		t.Fatal("distinct domains share one adopted cert")
 	}
+	// Neither stale reads nor different data under the same generation can
+	// displace a verified generation. Genuine rollback uses a new generation.
+	for i, generation := range []uint64{3, 2, 3} {
+		putACMEFixture(t, src, c, ca, second, acmeCertID(second), generation, 110+int64(i), 48*time.Hour)
+		err := src.adopt(t.Context(), src.slots[second])
+		pair, getErr := src.GetCertificate(&tls.ClientHelloInfo{ServerName: second})
+		tlsOK(t, getErr)
+		if i == 0 {
+			tlsOK(t, err)
+			pair2 = pair
+		} else if err == nil || pair != pair2 {
+			t.Fatal("stale or conflicting generation displaced the active certificate")
+		}
+	}
 	// A failed candidate for one slot cannot mutate the other; simulated expiry
 	// is evaluated per slot and never reuses the other valid certificate.
-	r := fastcert.DeployRequest{CertID: acmeCertID(testDNS), Generation: 2, Bundle: b2}
+	r := fastcert.DeployRequest{CertID: acmeCertID(testDNS), OperationID: "local-op", Generation: b2.Generation, Bundle: b2}
 	if _, err := src.deploy(t.Context(), r); err == nil {
 		t.Fatal("accepted another domain's valid certificate")
 	}

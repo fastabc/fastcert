@@ -3,7 +3,7 @@ module github.com/fastabc/fastcert/dns/libdns
 go 1.25.5
 
 require (
-	github.com/fastabc/fastcert v0.2.0
+	github.com/fastabc/fastcert v0.3.0
 	github.com/libdns/acmedns v0.5.0
 	github.com/libdns/alidns v1.0.7
 	github.com/libdns/cloudflare v0.2.2
@@ -35,7 +35,7 @@ require (
 )
 
 require (
-	github.com/fastabc/fastkit v0.3.1 // indirect
+	github.com/fastabc/fastkit v0.3.2 // indirect
 	github.com/mittwald/go-powerdns v0.6.6 // indirect
 	golang.org/x/mod v0.38.0 // indirect
 	golang.org/x/net v0.58.0 // indirect

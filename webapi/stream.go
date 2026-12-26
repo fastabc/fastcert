@@ -2,6 +2,7 @@ package webapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -25,6 +26,12 @@ func (a *api) listRuns(w http.ResponseWriter, r *http.Request) {
 	// Never infer that identity from timestamps or list ordering.
 	certID := r.PathValue("id")
 	rec, certErr := a.cfg.Manager.Get(r.Context(), certID)
+	// History may outlive its deleted certificate. Only a confirmed absence
+	// means there is no current operation; a failed read is not that proof.
+	if certErr != nil && !errors.Is(certErr, fastcert.ErrNotFound) {
+		writeError(w, certErr)
+		return
+	}
 	type runView struct {
 		presentation.Run
 		IsCurrentOperation bool `json:"is_current_operation"`
@@ -72,9 +79,15 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(w, r, ActionCertificatesRuns, false) {
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", 500)
+	// net/http also matches HEAD to this GET route. Return the same scoped
+	// metadata without opening a subscription or waiting for the run to finish.
+	if r.Method == http.MethodHead {
+		if _, err := a.scopedRun(r); err != nil {
+			writeError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 	// Subscribe before the snapshot to close the race between accepting a run and opening SSE.
@@ -86,9 +99,15 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
+	rc := http.NewResponseController(w)
+	// Flush commits the 200 and supports the standard middleware Unwrap chain.
+	if err := rc.Flush(); err != nil {
+		if errors.Is(err, http.ErrNotSupported) {
+			w.Header().Del("Content-Type")
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		}
+		return
+	}
 	var lastState, lastStage string
 	write := func(ev fastcert.RunEvent, errorCode string) bool {
 		if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, ActionCertificatesRuns) != nil {
@@ -105,7 +124,9 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 		if err = sse.WriteJSON(w, "", ev.Event, data); err != nil {
 			return false
 		}
-		flusher.Flush()
+		if err := rc.Flush(); err != nil {
+			return false
+		}
 		lastState, lastStage = ev.State, ev.Stage
 		return true
 	}
@@ -162,7 +183,7 @@ live:
 	if err != nil {
 		return
 	}
-	if !snapshot(op) || terminal(op.State) {
+	if !snapshot(op) || terminal(op.State) || ch == nil {
 		return
 	}
 	// A broker may drop a frame for a slow subscriber or another node may own the run.

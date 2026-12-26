@@ -172,7 +172,7 @@ func requireInactive(ctx context.Context, tx *storeTx, rec CertificateRecord) (O
 		return Operation{}, nil
 	}
 	var op Operation
-	if err := getJSON(ctx, tx, CollOperations, rec.LastRunID, &op); err != nil {
+	if err := readStoredOperation(ctx, tx, rec.LastRunID, &op); err != nil {
 		// A missing last operation cannot prove the certificate has no active
 		// writer (adopted status can coexist with a renewal). Fail closed.
 		if errors.Is(err, ErrNotFound) {
@@ -257,7 +257,7 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 			}
 			for _, row := range rows {
 				var op Operation
-				if err := unmarshalJSON(row.Data, &op); err != nil {
+				if err := decodeStoredOperation(row.Data, row.Key.Name, &op); err != nil {
 					return err
 				}
 				if op.CertID != certID {
@@ -353,7 +353,7 @@ func (m *Manager) resetRun(ctx context.Context, certID, operationID string, cond
 			return ErrConflict
 		}
 		var op Operation
-		if err := getJSON(ctx, tx, CollOperations, rec.LastRunID, &op); err != nil {
+		if err := readStoredOperation(ctx, tx, rec.LastRunID, &op); err != nil {
 			return err
 		}
 		if op.CertID != rec.ID {

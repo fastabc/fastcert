@@ -3,8 +3,8 @@ module github.com/fastabc/fastcert/dns/prop
 go 1.25.5
 
 require (
-	github.com/fastabc/fastcert v0.2.0
-	github.com/fastabc/fastkit v0.3.1
+	github.com/fastabc/fastcert v0.3.0
+	github.com/fastabc/fastkit v0.3.2
 	github.com/miekg/dns v1.1.73
 )
 

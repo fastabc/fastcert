@@ -3,6 +3,7 @@
 package publisher
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -172,5 +173,23 @@ func TestRootInheritsServiceDirOwnerFlatAndVersioned(t *testing.T) {
 	}
 	if !sawCurrentLchown {
 		t.Fatalf("expected current symlink to be lchowned; calls=%+v", calls)
+	}
+	// The link rename can be durable before metadata inheritance succeeds.
+	// The caller must reconcile (not prune or roll back) in this case.
+	b.Generation++
+	staged, err := vp.Stage(t.Context(), verRoot, "svc-cert", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyOwner := rootLchown
+	rootLchown = func(*os.Root, string, int, int) error { return fs.ErrPermission }
+	pending, err := vp.Promote(t.Context(), staged, target)
+	if !errors.Is(err, ErrPublishPending) || !pending.Renamed || pending.Durable || pending.Target != staged.Target() || pending.prunable != nil {
+		t.Fatalf("incomplete metadata reported as durable: %+v %v", pending, err)
+	}
+	rootLchown = applyOwner
+	replayed, err := vp.Promote(t.Context(), staged, staged.Target())
+	if err != nil || replayed.Renamed || !replayed.Durable {
+		t.Fatalf("could not reconcile owner: %+v %v", replayed, err)
 	}
 }

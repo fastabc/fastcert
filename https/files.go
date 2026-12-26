@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/fsx"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 // readProtectedFile pins the operator-managed parent directory before opening

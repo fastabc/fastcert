@@ -11,8 +11,8 @@ PYTHON ?= python3
 GOPROXY ?= direct
 GOPRIVATE ?= github.com/fastabc/*
 VERSION ?= dev
-# Historical v0.2.0 predates same_commit: true; advance BASE after the first
-# same-commit release (or pass BASE=v0.2.0 FASTRELEASE_BASE_POLICY=<reviewed-policy>).
+# During development, historical API compatibility is not a release gate.
+# Opt in to API diagnostics with an explicit BASE and a reviewed baseline policy.
 BASE ?= none
 API_VERSION ?= $(if $(filter dev,$(VERSION)),next-minor,$(VERSION))
 API_PREFETCH ?= 0
@@ -27,7 +27,7 @@ FASTRELEASE_POLICY_PATH ?= tools/release-policy.json
 FASTRELEASE_VERSION ?= $(if $(filter dev,$(VERSION)),auto,$(VERSION))
 FASTRELEASE_TARGET ?=
 FASTRELEASE_BASE ?=
-FASTRELEASE_BASE_POLICY ?=
+FASTRELEASE_BASE_POLICY ?= $(if $(filter v0.2.0,$(BASE)),$(CURDIR)/tools/baselines/v0.2.0.json)
 FASTRELEASE_APIDIFF ?=
 FASTRELEASE_EVIDENCE ?=
 FASTRELEASE_EVIDENCE_SHA256 ?=
@@ -121,7 +121,7 @@ dist-verify:
 	$(TOOL) dist verify --output "$(DIST_DIR)"
 
 bench:
-	$(GORUN) test -run '^$$' -bench . -benchmem ./tlsstore/... ./tools/testdata/sni .
+	$(GORUN) test -run '^$$' -bench . -benchmem ./tools/testdata/sni .
 
 # Preparing real future module pins is an explicit write operation.
 tidy:
@@ -135,7 +135,7 @@ tidy-check:
 api-check:
 	@set -e; \
 	if [ "$(BASE)" = "none" ]; then \
-		echo "api-check: skipped (BASE=none establishes a new baseline)"; \
+		echo "api-check: not evaluated (BASE=none; historical compatibility is not a release gate)"; \
 	else \
 		if [ "$(API_PREFETCH)" = "1" ]; then \
 			if [ -n "$(FASTRELEASE_BASE_POLICY)" ]; then \

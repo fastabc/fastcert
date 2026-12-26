@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/fsx"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 const (
@@ -29,6 +29,7 @@ const (
 type FlatPublisher struct {
 	root      string
 	auditHook fastcert.AuditHook
+	syncDir   func(string) error
 }
 
 // NewFlatPublisher validates root (must be absolute and non-filesystem-root).
@@ -40,10 +41,12 @@ func NewFlatPublisher(root string, auditHook fastcert.AuditHook) (*FlatPublisher
 	if clean == filepath.VolumeName(clean)+string(filepath.Separator) {
 		return nil, errors.New("publisher: flat root must not be filesystem root")
 	}
-	return &FlatPublisher{root: clean, auditHook: auditHook}, nil
+	return &FlatPublisher{root: clean, auditHook: auditHook, syncDir: syncFlatDir}, nil
 }
 
-// ExportCertificate stages fullchain.pem, privkey.pem (0600), and revision atomically.
+// ExportCertificate stages and renames fullchain.pem, privkey.pem (0600),
+// and revision in that order. Only individual renames are atomic; use a
+// VersionedPublisher to switch a complete generation atomically.
 func (p *FlatPublisher) ExportCertificate(ctx context.Context, domain string, certPEM, keyPEM []byte) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -104,9 +107,6 @@ func (p *FlatPublisher) ExportCertificate(ctx context.Context, domain string, ce
 		if chownErr := chownPath(dir, rootOwner); chownErr != nil {
 			return "", chownErr
 		}
-		if syncErr := syncFlatDir(p.root); syncErr != nil {
-			return "", syncErr
-		}
 	} else if !errors.Is(err, os.ErrExist) {
 		return "", err
 	}
@@ -131,10 +131,18 @@ func (p *FlatPublisher) ExportCertificate(ctx context.Context, domain string, ce
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	// A previous export may have created the directory or renamed the files,
+	// then failed to sync. Visibility after a retry is not proof of durability.
+	if err := p.syncDir(p.root); err != nil {
+		return "", err
+	}
 	if flatMatches(dir, files, owner) {
+		if err := p.syncDir(dir); err != nil {
+			return "", err
+		}
 		return digest, nil
 	}
-	if err := commitFlatWithRollback(dir, files, owner, os.Rename); err != nil {
+	if err := commitFlatWithRollback(dir, files, owner, os.Rename, p.syncDir); err != nil {
 		return "", err
 	}
 	return digest, nil
@@ -146,7 +154,7 @@ type flatFile struct {
 	mode os.FileMode
 }
 
-func commitFlatWithRollback(dir string, files []flatFile, owner dirOwner, rename func(string, string) error) error {
+func commitFlatWithRollback(dir string, files []flatFile, owner dirOwner, rename func(string, string) error, syncDir func(string) error) error {
 	staged := make([]*fsx.StagedFile, len(files))
 	backups := make([]*fsx.StagedFile, len(files))
 	defer func() {
@@ -204,11 +212,14 @@ func commitFlatWithRollback(dir string, files []flatFile, owner dirOwner, rename
 					rbErr = errors.Join(rbErr, os.Remove(p))
 				}
 			}
+			if i > 0 {
+				rbErr = errors.Join(rbErr, syncDir(dir))
+			}
 			return errors.Join(err, rbErr)
 		}
 		staged[i] = nil
 	}
-	return syncFlatDir(dir)
+	return syncDir(dir)
 }
 
 func syncFlatDir(dir string) error {

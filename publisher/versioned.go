@@ -329,12 +329,17 @@ func (p *VersionedPublisher) promoteAt(root *os.Root, staged StagedVersion, expe
 		return out, err
 	}
 	if owner.inherit {
+		// The link may already be visible, but inherited ownership is also
+		// part of this publication. Do not acknowledge durability until the
+		// metadata change and its directory sync have both succeeded.
+		out.Durable = false
 		if lerr := lchownAt(root, "current", owner); lerr != nil {
 			return out, errors.Join(ErrPublishPending, lerr)
 		}
 		if serr := syncRootDir(root, "."); serr != nil {
 			return out, errors.Join(ErrPublishPending, serr)
 		}
+		out.Durable = true
 	}
 	out.Target = staged.target
 	if old != staged.target {

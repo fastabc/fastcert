@@ -16,6 +16,29 @@ type HistoryConfig struct {
 	MaxBundleVersions int `json:"max_bundle_versions,omitempty" yaml:"max_bundle_versions,omitempty"`
 }
 
+// Operations are addressed by an immutable run ID. Reject mismatched records
+// before returning history or using their contents to direct another write.
+func decodeStoredOperation(data []byte, id string, op *Operation) error {
+	if err := unmarshalJSON(data, op); err != nil {
+		return err
+	}
+	if !isSafeID(id) || op.OperationID != id || !isSafeID(op.CertID) {
+		return errors.New("fastcert: invalid persisted operation identity")
+	}
+	return nil
+}
+
+func readStoredOperation(ctx context.Context, store ledgerReader, id string, op *Operation) error {
+	row, err := store.Get(ctx, CollOperations, id)
+	if err != nil {
+		return err
+	}
+	if row.Key.Name != id || row.Key.Kind != CollOperations {
+		return errors.New("fastcert: invalid persisted operation key")
+	}
+	return decodeStoredOperation(row.Data, id, op)
+}
+
 // ListRuns returns persisted operations for certID sorted newest-first.
 func (m *Manager) ListRuns(ctx context.Context, certID string) ([]Operation, error) {
 	rows, err := m.ledgerFor(ctx).List(ctx, CollOperations)
@@ -25,7 +48,7 @@ func (m *Manager) ListRuns(ctx context.Context, certID string) ([]Operation, err
 	out := make([]Operation, 0)
 	for _, row := range rows {
 		var op Operation
-		if err := unmarshalJSON(row.Data, &op); err != nil {
+		if err := decodeStoredOperation(row.Data, row.Key.Name, &op); err != nil {
 			return nil, err
 		}
 		if certID == "" || op.CertID == certID {
@@ -44,7 +67,7 @@ func (m *Manager) ListRuns(ctx context.Context, certID string) ([]Operation, err
 // GetRun returns one persisted operation by its operation ID.
 func (m *Manager) GetRun(ctx context.Context, runID string) (Operation, error) {
 	var op Operation
-	if err := getJSON(ctx, m.ledger(), CollOperations, runID, &op); err != nil {
+	if err := readStoredOperation(ctx, m.ledger(), runID, &op); err != nil {
 		return Operation{}, err
 	}
 	return sanitizeOperationForRead(op), nil
@@ -84,7 +107,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 	byCert := make(map[string][]Operation)
 	for _, row := range rows {
 		var op Operation
-		if err := unmarshalJSON(row.Data, &op); err != nil {
+		if err := decodeStoredOperation(row.Data, row.Key.Name, &op); err != nil {
 			return err
 		}
 		// Never prune active or unconfirmed/candidate operations needed for recovery.
@@ -103,7 +126,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 						return err
 					}
 					var latest Operation
-					err := getJSON(ctx, tx, CollOperations, op.OperationID, &latest)
+					err := readStoredOperation(ctx, tx, op.OperationID, &latest)
 					if errors.Is(err, ErrNotFound) {
 						return nil
 					}

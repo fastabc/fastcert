@@ -3,9 +3,9 @@ package consumer
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/tlsstore"
 )
 
 // This consumer imports only the public root. It performs local, synthetic
@@ -38,7 +38,7 @@ func TestRootCertificateConsumer(t *testing.T) {
 	if !bundle.Info.MatchesHost("root.example.test") || bundle.Info.MatchesHost("other.example.test") {
 		t.Fatal("unexpected certificate identity")
 	}
-	if _, err := tlsstore.ParseCertificatePEM([]byte("not PEM")); err == nil {
+	if _, err := fastcert.InspectPEMBytes([]byte("not PEM"), time.Time{}); err == nil {
 		t.Fatal("invalid material accepted")
 	}
 }

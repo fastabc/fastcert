@@ -128,7 +128,7 @@ def assert_https_packages(paths, tags):
     dns = cf or tc
 
     def allowed(p):
-        if any(within_test(p, item) for item in (BASE + "/https", BASE + "/tlsstore", KIT)):
+        if any(within_test(p, item) for item in (BASE + "/https", KIT)):
             return True
         if not acme:
             return False
@@ -150,7 +150,7 @@ def assert_https_packages(paths, tags):
 
     reject(paths, lambda p: not allowed(p), f"HTTPS tags={tags or 'default'}")
     expected = {
-        BASE + "/tlsstore": True,
+        KIT + "/tlsstore": True,
         BASE + "/issuer/xacme": acme,
         "github.com/libdns/cloudflare": cf,
         "github.com/libdns/tencentcloud": tc,

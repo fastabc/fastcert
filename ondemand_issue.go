@@ -99,7 +99,6 @@ func (m *Manager) IssueOnDemand(ctx context.Context, serverName string, tmpl OnD
 		AutoRenew:          tmpl.AutoRenew,
 		RenewBeforeSeconds: tmpl.RenewBeforeSeconds,
 		Deploy:             tmpl.Deploy,
-		EAB:                tmpl.EAB,
 		Enabled:            true,
 	}
 	if isIP {
@@ -107,7 +106,7 @@ func (m *Manager) IssueOnDemand(ctx context.Context, serverName string, tmpl OnD
 	} else {
 		rec.Domains = []string{host}
 	}
-	if _, err := m.CreateCertificate(ctx, rec, nil); err != nil && !errors.Is(err, ErrConflict) {
+	if _, err := m.CreateCertificate(ctx, rec, &tmpl.EAB); err != nil && !errors.Is(err, ErrConflict) {
 		return nil, err
 	}
 	if _, err := m.Issue(ctx, id, IssueOptions{Trigger: "ondemand", Purpose: "ondemand"}); err != nil {

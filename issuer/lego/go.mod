@@ -3,8 +3,8 @@ module github.com/fastabc/fastcert/issuer/lego
 go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.2.0
-	github.com/fastabc/fastkit v0.3.1
+	github.com/fastabc/fastcert v0.3.0
+	github.com/fastabc/fastkit v0.3.2
 	github.com/go-acme/lego/v5 v5.10.3
 )
 

@@ -155,7 +155,7 @@ func (run *flight) accept(ctx context.Context, tx *storeTx, certID, runID string
 	now := run.manager.now()
 	var prev Operation
 	if rec.LastRunID != "" {
-		err := getJSON(ctx, tx, CollOperations, rec.LastRunID, &prev)
+		err := readStoredOperation(ctx, tx, rec.LastRunID, &prev)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return fmt.Errorf("%w: latest operation unavailable; reconcile ledger", ErrConflict)

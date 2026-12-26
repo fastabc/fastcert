@@ -25,7 +25,7 @@ func (run *flight) loadOwned(ctx context.Context, tx *storeTx) (CertificateRecor
 	if err := readStoredCertificate(ctx, tx, run.cert.ID, &rec); err != nil {
 		return rec, saved, err
 	}
-	if err := getJSON(ctx, tx, CollOperations, run.op.OperationID, &saved); err != nil {
+	if err := readStoredOperation(ctx, tx, run.op.OperationID, &saved); err != nil {
 		return rec, saved, err
 	}
 	normalized, _, _, normErr := normalizeCertificateSpec(rec, run.settings.DefaultCA)
@@ -151,7 +151,7 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 			return err
 		}
 		var saved Operation
-		if err := getJSON(persistCtx, tx, CollOperations, run.op.OperationID, &saved); err != nil {
+		if err := readStoredOperation(persistCtx, tx, run.op.OperationID, &saved); err != nil {
 			return err
 		}
 		if saved.CertID != proposed.CertID || saved.Dispatch != proposed.Dispatch ||

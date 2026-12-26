@@ -3,13 +3,13 @@ module github.com/fastabc/fastcert/dns/libdns/linode
 go 1.25.5
 
 require (
-	github.com/fastabc/fastcert v0.2.0
-	github.com/fastabc/fastcert/dns/libdns v0.2.0
+	github.com/fastabc/fastcert v0.3.0
+	github.com/fastabc/fastcert/dns/libdns v0.3.0
 	github.com/libdns/linode v0.5.0
 )
 
 require (
-	github.com/fastabc/fastkit v0.3.1 // indirect
+	github.com/fastabc/fastkit v0.3.2 // indirect
 	github.com/go-resty/resty/v2 v2.16.5 // indirect
 	github.com/google/go-querystring v1.1.0 // indirect
 	github.com/libdns/acmedns v0.5.0 // indirect

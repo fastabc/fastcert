@@ -10,12 +10,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fastabc/fastcert/tlsstore"
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/lifecycle"
 	"github.com/fastabc/fastkit/netx/ssrf"
 	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/memory"
+	"github.com/fastabc/fastkit/tlsstore"
 )
 
 const (
@@ -218,9 +218,12 @@ type Manager struct {
 	wg                 sync.WaitGroup
 	maintenanceMu      sync.Mutex
 
-	refreshMu   sync.Mutex
-	serving     map[string]servingRecord
-	dnsRegistry DNSRegistry
+	refreshMu        sync.Mutex // serializes serving state, not TLS handshakes
+	servingRevision  int64
+	removalEpoch     uint64
+	requireFreshView bool // local removal occurred without a known store revision
+	serving          map[string]servingRecord
+	dnsRegistry      DNSRegistry
 }
 
 var _ TLSProvider = (*Manager)(nil)

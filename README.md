@@ -41,6 +41,8 @@ Omit `-check` to start the example on loopback `127.0.0.1:8089`. It is a diagnos
 go get github.com/fastabc/fastcert@v0.2.0
 ```
 
+**Source checkout vs. published SDK:** this checkout prepares v0.3.0, including the move from `fastcert/tlsstore` to `fastkit/tlsstore`. The installation commands still target v0.2.0. See the [candidate SDK and CLI changes](CHANGELOG.md).
+
 The root SDK and each published nested module are available at `v0.2.0`. For example, `go get github.com/fastabc/fastcert/https@v0.2.0` installs the optional HTTPS runtime. See the [SDK release](https://github.com/fastabc/fastcert/releases/tag/v0.2.0), [CLI release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.2.0), and [release qualification](CHANGELOG.md#release-qualification).
 
 The following example issues a temporary **self-signed development certificate** entirely offline, using the in-memory ledger and no issuer or DNS driver. It does not establish public trust or start a network listener.
@@ -106,7 +108,7 @@ The default `lego` layout writes PEM files under `<path>/certificates/`; `flat` 
 ## Automatic renewal and hot reload
 
 - **Renewal:** `Manager.Start(ctx)` starts in-process recovery and renewal. No external worker, Redis, cron or FastWorkQ is required. The renewal scan defaults to **1 hour** (`WithRenewInterval`); only due, enabled, auto-renewable records are processed. An explicitly injected `WithPeriodicRegistrar` delegates scheduling to the host. ACME challenges must remain available. The `https` acme runtime owns this lifecycle; a one-shot CLI process does not.
-- **Reload:** files mode (or `tlsstore.OpenServingFileSource` directly) validates an initial trusted server certificate, then checks for changes every **10 minutes** by default. The host may override the interval or disable reload. A bad replacement retains the last verified chain only while valid; successful rotation affects new full TLS handshakes, not existing connections. An external PEM consumer still needs its own reload mechanism. Native HTTPS disables TLS session tickets; a direct TLS host must choose its own session-resumption policy.
+- **Reload:** files mode (or `fastkit/tlsstore.OpenServingFileSource` directly) validates an initial trusted server certificate, then checks for changes every **10 minutes** by default. The host may override the interval or disable reload. A bad replacement retains the last verified chain only while valid; successful rotation affects new full TLS handshakes, not existing connections. An external PEM consumer still needs its own reload mechanism. Native HTTPS disables TLS session tickets; a direct TLS host must choose its own session-resumption policy.
 
 The [host integration guide](docs/cookbook/host-integration.md) explains single-writer vs replicated deployments, challenge routing and the ACME lifecycle; [renewal and reload](docs/cookbook/renewal.md) explains the difference between issuance, publication and serving. See [Storage and certificate publishing](docs/cookbook/storage.md) for durable state, encryption, atomic versioned PEM publication and recovery.
 
@@ -114,18 +116,17 @@ The [host integration guide](docs/cookbook/host-integration.md) explains single-
 
 - Crash-safe issuance ledger: fenced transactions keep a single recovery-material owner; uncertain CA ordering/finalization cannot be blindly repeated; a validated candidate is reused for deployment retries; adoption requires a matching deploy receipt when a deploy hook is configured.
 - Multi-SAN DNS and RFC 8738 public IP certificates, ACME profiles and EAB; standard-library HTTP-01 and TLS-ALPN-01 challenge handling; optional DNS-01 adapters.
-- Lock-free SNI snapshots, strict certificate slots (`SlotOptions.TrustRoots`, `VerifyPolicy.AllowAnyServerName`), mTLS-safe `tlsstore.InstallACMEHandshake`, and verified PEM rotation; guarded on-demand TLS with fail-closed admission, SSRF-safe ask requests, singleflight, rate limits, and `Manager.IssueOnDemand`.
+- Lock-free SNI snapshots, strict certificate slots (`SlotOptions.TrustRoots`, `VerifyPolicy.AllowAnyServerName`), mTLS-safe `InstallACMEHandshake`, and verified PEM rotation via [`fastkit/tlsstore`](https://github.com/fastabc/fastkit); guarded on-demand TLS with fail-closed admission, SSRF-safe ask requests, singleflight, rate limits, and `Manager.IssueOnDemand`.
 - Atomic versioned/flat publishers without shell execution (preserving non-root directory ownership when run as `root`); unified [`fastkit/objstore`](https://github.com/fastabc/fastkit) storage (`memory`, durable Snapshot+WAL `file`, distributed `etcd`, transparent AES-256-GCM `encrypted` envelope, zero-decryption `ListMeta`, `file.OpenReadOnly` / `objstore.NewReadOnly` diagnostics, `WithWatchSync` real-time push sync via `objstore.Follow`, and `objstore.LeaseStore`), plus automatic archived certificate bundle versioning (default 20 generations per certificate with monotonic rollback).
 - Embeddable management API (`webapi.AllActions()`), bundle version listing and monotonic rollback endpoints, durable run outcomes, SSE progress, redacted diagnostics, and unified host authorization/step-up/audit hooks (`WithAuditHook` / `Manager.EmitAudit`).
 
 ## Module Layout
 
-The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.1.
+The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.2 (which also provides `fastkit/objstore` and `fastkit/tlsstore`).
 
 | Core package | Responsibility |
 | --- | --- |
 | `fastcert` | `Manager`, lifecycle, bundle version archiving/rollback, challenge handlers, issuer/DNS SPIs, and optimistic `objstore` transactions |
-| [`tlsstore`](tlsstore) | Verified serving source, immutable SNI routing, atomic slots, file watcher, TLS key/ticket helpers |
 | [`publisher`](publisher) | Versioned and flat atomic file publishing |
 | [`ondemand`](ondemand) | Guarded, on-demand TLS admission |
 | [`webapi`](webapi) | `net/http` management API and SSE |
@@ -178,7 +179,7 @@ make test-tools         # tooling regression tests
 make bench
 ```
 
-Install FastRelease v0.1.5 for the generic release gates and use the declared Go minimum for each module. The [tooling guide](tools/README.md) distinguishes local, candidate and published-source checks; see [release qualification](CHANGELOG.md#release-qualification) for the publication boundary. These validation commands do not create tags, publish releases or request certificates from a public CA or real DNS provider.
+Install FastRelease v0.1.5 for the generic release gates and use the declared Go minimum for each module. FastCert is in active development; historical API compatibility is not a release gate. Changes to the current API, consumer integrations, and FastUI are checked together. The [tooling guide](tools/README.md) distinguishes local, candidate and published-source checks; see [release qualification](CHANGELOG.md#release-qualification) for the publication boundary. These validation commands do not create tags, publish releases or request certificates from a public CA or real DNS provider.
 
 ## License
 
