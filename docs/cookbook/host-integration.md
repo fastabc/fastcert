@@ -15,7 +15,7 @@ All addresses and domain names below are examples. Replace them with operator-au
 | `https` / `acme` | Immediate asynchronous first scan | Scan every 5 min | Automatically adopt into verified in-memory slots per DNS name |
 | Root `fastcert.Manager` | Missing certificate is due; first default scan after 1h, or explicitly trigger it | Scan every 1h by default | Adopt into the Manager's SNI snapshot; optional publishing for external hosts |
 
-Choose `https` for an ordinary Go HTTPS service with a finite origin allowlist; directly embed `Manager` for wildcard/multi-SAN/IP orders, custom CA/DNS providers, management API, publication or shared SQL coordination. Choose `files` (or `proxy` if the gateway terminates TLS) for replicas consuming centrally managed certificates.
+Choose `https` for an ordinary Go HTTPS service with a finite origin allowlist; directly embed `Manager` for wildcard/multi-SAN/IP orders, custom CA/DNS providers, management API, publication or shared distributed `objstore` coordination. Choose `files` (or `proxy` if the gateway terminates TLS) for replicas consuming centrally managed certificates.
 
 The root module requires Go 1.25.5; the `https` and `issuer/xacme` modules require Go 1.26 or newer. Optional modules have their own release tags. To use a published version, select the actual reachable release of each required module; a root tag alone does not publish nested modules. See [release qualification](../../CHANGELOG.md#release-qualification).
 
@@ -165,11 +165,11 @@ Default CA: Let's Encrypt production. For a different trusted CA, configure `dir
 
 `Open` manages one independent certificate record **per concrete DNS hostname**, sharing one issuer configuration, account and local single-writer state; this is not one multi-SAN order. The initial scan is asynchronous (bounded to 10 min), maintenance scans every 5 min, and the verified adoption watcher checks every 5 s. Enable reachable challenge ingress and start serving promptly, especially for TLS-ALPN-01. Renewal completes through durable adoption and replaces the serving slot without restarting the application. Removed allowed names stop issuance and renewal while encrypted state is retained.
 
-Use direct Manager for wildcard, IP or multi-SAN ACME orders, custom DNS drivers, on-demand issuance, or SQL-coordinated replicas. Do not share an HTTPS-mode ACME state directory across hosts. See the [HTTPS runtime reference](../../https/README.md) for precise mode fields, validation and release gates.
+Use direct Manager for wildcard, IP or multi-SAN ACME orders, custom DNS drivers, on-demand issuance, or distributed `objstore`-coordinated replicas. Do not share an HTTPS-mode ACME state directory across hosts. See the [HTTPS runtime reference](../../https/README.md) for precise mode fields, validation and release gates.
 
 ## 3. Embed Manager: custom issuance and renewal
 
-A host that needs the underlying lifecycle can use `fastcert.Manager` directly. The default store is in-memory; it is not durable. Use protected persistent storage and a sealer for production. The host owns record admission, assembly and challenge routing.
+A host that needs the underlying lifecycle can use `fastcert.Manager` directly. The default store is in-memory (`fastkit/objstore/memory`); it is not durable. Use protected persistent `fastkit/objstore/file` (or `objstore/etcd`) wrapped with `fastkit/objstore/encrypted` for production. The host owns record admission, assembly and challenge routing.
 
 This assembly prepares one host-owned record with HTTP-01. It does **not** start the Manager or initiate a certificate request; `domain` and `email` must be host-authorized. Reuse a stable certificate ID for a given spec and do not overwrite API-managed records unconditionally at every restart.
 
@@ -185,24 +185,41 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/issuer/xacme"
+	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/objstore/encrypted"
+	"github.com/fastabc/fastkit/objstore/file"
 )
 
-func prepareManager(ctx context.Context, stateDir, domain, email string, key32 []byte) (_ *fastcert.Manager, _ *fastcert.SecretBoxSealer, err error) {
-	sealer, err := fastcert.NewSecretBoxSealer("app-v1", map[string][]byte{"app-v1": key32})
+func prepareManager(ctx context.Context, stateDir, domain, email string, key32 [32]byte) (_ *fastcert.Manager, closeStore func() error, err error) {
+	kr, err := cryptox.NewStaticKeyRing("app-v1", map[string][32]byte{"app-v1": key32})
 	if err != nil {
 		return nil, nil, err
+	}
+	raw, err := file.Open(stateDir, file.Options{})
+	if err != nil {
+		_ = kr.Close()
+		return nil, nil, err
+	}
+	enc, err := encrypted.Wrap(raw, encrypted.Policy{
+		Scope:      "example.com/certs",
+		ProtectAll: true,
+		Keys:       kr,
+	})
+	if err != nil {
+		_ = raw.Close()
+		_ = kr.Close()
+		return nil, nil, err
+	}
+	cleanup := func() error {
+		return errors.Join(enc.Close(), kr.Close(), raw.Close())
 	}
 	defer func() {
 		if err != nil {
-			sealer.Close()
+			_ = cleanup()
 		}
 	}()
-	store, err := fastcert.NewFileStore(stateDir, sealer)
-	if err != nil {
-		return nil, nil, err
-	}
 	mgr, err := fastcert.New(
-		fastcert.WithStore(store),
+		fastcert.WithStore(enc),
 		fastcert.WithIssuer(xacme.NewIssuer()),
 		fastcert.WithRenewInterval(15*time.Minute),
 	)
@@ -217,7 +234,7 @@ func prepareManager(ctx context.Context, stateDir, domain, email string, key32 [
 	if err != nil {
 		return nil, nil, err
 	}
-	return mgr, sealer, nil
+	return mgr, cleanup, nil
 }
 
 // A DNS-only, single-host TLS configuration. Enforce the same authority on
@@ -238,11 +255,11 @@ func tlsForName(mgr *fastcert.Manager, authorizedDNSName string) *tls.Config {
 
 Lifecycle on a single issuing host:
 
-1. Prepare secure storage and the issuer. Use the same secret key on restart; without a sealer, storage is not encrypted. Mount `mgr.HTTP01Handler()` only at `fastcert.HTTP01Prefix` on the dedicated HTTP-01 route, and have public port 80 reach it before issuance. Bind native TLS using the host's authorized SNI/Host policy.
+1. Prepare secure storage and the issuer. Use the same secret key ring on restart; without `objstore/encrypted.Wrap`, storage is not encrypted. Mount `mgr.HTTP01Handler()` only at `fastcert.HTTP01Prefix` on the dedicated HTTP-01 route, and have public port 80 reach it before issuance. Bind native TLS using the host's authorized SNI/Host policy.
 2. Call `mgr.Start(ctx)` and check its error. It refreshes persisted certificates, recovers expired operations and starts native sync/renew loops. The default renewal interval is 1 h; the example sets 15 min. `Start` does **not** immediately call `RenewDue`. `Start`'s context bounds initialization; explicit `Shutdown` owns the running lifecycle.
 3. To bootstrap now, call `mgr.RenewDue(firstCtx)` once (with a host-managed, bounded context) after the challenge route is reachable. This scans enabled, auto-renewing, due records and returns a count and error. For a nonblocking startup, run this call in a tracked goroutine, observe its result and cancel/join it during shutdown. Otherwise the first normal scan handles certificates that have never been issued. A manual `mgr.Issue(ctx, id, fastcert.IssueOptions{})` is a separate synchronous operation.
 4. `Manager` publishes adopted certificates automatically. For strict SNI use `LookupCertificate` inside the host's name policy, not `GetCertificate` with default/fallback behavior. Check name-specific readiness using a real matching lookup; enforce hostname, appropriate issued-chain trust and request authorization in the host (the HTTPS runtime supplies stricter serving-path trust checks). `WithTrustedRoots` configures network trust for ACME directory connections, not the application's TLS trust policy.
-5. Drain HTTP/TLS; cancel host-owned first-scan work; call `mgr.Shutdown(drainCtx)` and wait for completion, then close the sealer/store's underlying host resources. A closed Manager is terminal; create a new one to restart. Do not close/erase secrets while an issuance cleanup is running.
+5. Drain HTTP/TLS; cancel host-owned first-scan work; call `mgr.Shutdown(drainCtx)` and wait for completion, then close the encrypted wrapper, key ring, and underlying store. A closed Manager is terminal; create a new one to restart. Do not close/erase secrets while an issuance cleanup is running.
 
 For other challenge types:
 

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"sync"
 	"testing"
+
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 func TestAccountIdentityConcurrentCreateAndMerge(t *testing.T) {
-	store := NewMemoryStore()
+	store := memory.New()
 	a, _ := New(WithStore(store))
 	b, _ := New(WithStore(store))
 	const count = 32

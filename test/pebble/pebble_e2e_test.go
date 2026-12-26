@@ -26,7 +26,10 @@ import (
 	"github.com/fastabc/fastcert/ondemand"
 	"github.com/fastabc/fastcert/publisher"
 	"github.com/fastabc/fastcert/tlsstore"
+	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/netx/ssrf"
+	"github.com/fastabc/fastkit/objstore/encrypted"
+	"github.com/fastabc/fastkit/objstore/file"
 	pebbleca "github.com/letsencrypt/pebble/v2/ca"
 	pebbledb "github.com/letsencrypt/pebble/v2/db"
 	pebbleva "github.com/letsencrypt/pebble/v2/va"
@@ -229,17 +232,22 @@ func TestPebbleHTTP01AndPersistenceRenewal(t *testing.T) {
 		}
 	})
 
-	key := make([]byte, 32)
-	_, _ = rand.Read(key)
-	sealer, err := fastcert.NewSecretBoxSealer("k1", map[string][]byte{"k1": key})
+	var key [32]byte
+	_, _ = rand.Read(key[:])
+	kr, err := cryptox.NewStaticKeyRing("k1", map[string][32]byte{"k1": key})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sealer.Close()
+	defer kr.Close()
 
-	stateDir := t.TempDir()
-	store, err := fastcert.NewFileStore(stateDir, sealer)
+	stateDir := filepath.Join(t.TempDir(), "state")
+	rawStore, err := file.Open(stateDir, file.Options{})
 	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := encrypted.Wrap(rawStore, encrypted.Policy{Scope: "fastcert/pebble", ProtectAll: true, Keys: kr})
+	if err != nil {
+		_ = rawStore.Close()
 		t.Fatal(err)
 	}
 	mgr, err := fastcert.New(
@@ -250,10 +258,17 @@ func TestPebbleHTTP01AndPersistenceRenewal(t *testing.T) {
 		fastcert.WithPollInterval(50*time.Millisecond),
 	)
 	if err != nil {
+		_ = store.Close()
+		_ = rawStore.Close()
 		t.Fatal(err)
 	}
 
-	httpSrv := &http.Server{Handler: mgr.HTTP01Handler()}
+	var activeHandler atomic.Pointer[http.Handler]
+	h1 := mgr.HTTP01Handler()
+	activeHandler.Store(&h1)
+	httpSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*activeHandler.Load()).ServeHTTP(w, r)
+	})}
 	go func() { _ = httpSrv.Serve(httpLn) }()
 	t.Cleanup(func() { _ = httpSrv.Close() })
 
@@ -305,12 +320,27 @@ func TestPebbleHTTP01AndPersistenceRenewal(t *testing.T) {
 		t.Fatalf("FlatPublisher v1: %v", err)
 	}
 
-	// Recreate fresh Manager over the same encrypted FileStore and verify zero new CA orders.
+	// Recreate fresh Manager over the same encrypted objstore/file and verify zero new CA orders.
 	ordersBeforeRestart := newOrderCount.Load()
-	store2, err := fastcert.NewFileStore(stateDir, sealer)
+	if err := mgr.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rawStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rawStore2, err := file.Open(stateDir, file.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rawStore2.Close()
+	store2, err := encrypted.Wrap(rawStore2, encrypted.Policy{Scope: "fastcert/pebble", ProtectAll: true, Keys: kr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
 	mgr2, err := fastcert.New(
 		fastcert.WithStore(store2),
 		fastcert.WithIssuer(xacme.NewIssuer()),
@@ -321,6 +351,9 @@ func TestPebbleHTTP01AndPersistenceRenewal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer mgr2.Shutdown(context.Background())
+	h2 := mgr2.HTTP01Handler()
+	activeHandler.Store(&h2)
 	if err := mgr2.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}

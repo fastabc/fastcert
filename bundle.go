@@ -15,7 +15,7 @@ import (
 // When includeKey is false, KeyPEM is cleared.
 func (m *Manager) GetBundle(ctx context.Context, certID string, includeKey bool) (CertificateBundle, error) {
 	var b CertificateBundle
-	if err := getJSON(ctx, m.store, CollBundles, certID, &b); err != nil {
+	if err := getJSON(ctx, m.ledger(), CollBundles, certID, &b); err != nil {
 		return CertificateBundle{}, err
 	}
 	if !includeKey {
@@ -53,7 +53,7 @@ func (m *Manager) WithPublishedBundle(ctx context.Context, id string, expectedGe
 			return err
 		}
 	}
-	return m.store.WithTx(ctx, func(tx Tx) error {
+	return m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "cert:"+id); err != nil {
 			return err
 		}
@@ -76,7 +76,10 @@ func (m *Manager) WithPublishedBundle(ctx context.Context, id string, expectedGe
 		if !includeKey {
 			bundle.KeyPEM = nil
 		}
-		return fn(ctx, bundle)
+		if err := fn(ctx, bundle); err != nil {
+			return err
+		}
+		return tx.checkReadSet(ctx)
 	})
 }
 

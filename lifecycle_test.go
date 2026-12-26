@@ -8,6 +8,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 func configureTestCert(t *testing.T, m *Manager, id string, autoRenew bool) {
@@ -92,7 +95,7 @@ func TestEmbeddedColdStartAfterCertificateExpiry(t *testing.T) {
 		const day = 24 * time.Hour
 		ctx := t.Context()
 		now := func() time.Time { return time.Now().AddDate(26, 0, 0) }
-		store := NewMemoryStore()
+		store := memory.New()
 		writer, err := New(WithStore(store), WithClock(now))
 		if err != nil {
 			t.Fatal(err)
@@ -127,7 +130,7 @@ func TestEmbeddedColdStartAfterCertificateExpiry(t *testing.T) {
 		}
 		bad := row
 		bad.Info.SHA256Fingerprint = "invalid-fixture-identity"
-		if err := putJSON(ctx, store, CollBundles, "expired", bad); err != nil {
+		if err := putJSON(ctx, writer.ledger(), CollBundles, "expired", bad); err != nil {
 			t.Fatal(err)
 		}
 		broken := newManager()
@@ -137,7 +140,7 @@ func TestEmbeddedColdStartAfterCertificateExpiry(t *testing.T) {
 		if err := broken.Shutdown(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := putJSON(ctx, store, CollBundles, "expired", row); err != nil {
+		if err := putJSON(ctx, writer.ledger(), CollBundles, "expired", row); err != nil {
 			t.Fatal(err)
 		}
 		m := newManager()
@@ -174,7 +177,7 @@ func TestIssueExcludesConcurrentRuns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered, release := make(chan struct{}, 1), make(chan struct{})
-	store := NewMemoryStore()
+	store := memory.New()
 	m, _ := New(WithStore(store), WithDeployHook(func(ctx context.Context, r DeployRequest) (DeployReceipt, error) {
 		entered <- struct{}{}
 		select {
@@ -296,16 +299,16 @@ func TestShutdownCancelsAsyncDeployment(t *testing.T) {
 	}
 }
 
-type slowStore struct{ Store }
+type slowStore struct{ objstore.Store }
 
-func (s slowStore) WithTx(ctx context.Context, fn func(Tx) error) error {
+func (s slowStore) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
 	time.Sleep(200 * time.Millisecond)
-	return s.Store.WithTx(ctx, fn)
+	return s.Store.Apply(ctx, changes)
 }
 
 func TestIssueAsyncWaitsForSlowAcceptance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m, _ := New(WithStore(slowStore{NewMemoryStore()}), WithClock(func() time.Time {
+		m, _ := New(WithStore(slowStore{memory.New()}), WithClock(func() time.Time {
 			return time.Now().AddDate(26, 0, 0)
 		}))
 		configureTestCert(t, m, "slow", true)
@@ -335,23 +338,28 @@ func TestACMEChallengeWithoutHandshakeContext(t *testing.T) {
 }
 
 type maintenanceLease struct {
-	noopLease
 	renewals, releases int
 }
 
-func (l *maintenanceLease) Acquire(context.Context, string, time.Duration) (Lease, bool, error) {
-	return l, true, nil
+func (l *maintenanceLease) GetLease(context.Context, string) (objstore.Lease, error) {
+	return objstore.Lease{}, objstore.ErrNotFound
 }
 
-func (l *maintenanceLease) Renew(context.Context, time.Duration) error {
+func (l *maintenanceLease) AcquireLease(_ context.Context, req objstore.LeaseRequest) (objstore.Lease, bool, error) {
+	now := req.EffectiveTime()
+	return objstore.Lease{Name: req.Name, Holder: req.Holder, Token: 1, ExpiresAt: now.Add(req.TTL), UpdatedAt: now}, true, nil
+}
+
+func (l *maintenanceLease) RenewLease(_ context.Context, req objstore.LeaseRequest) (objstore.Lease, bool, error) {
 	l.renewals++
 	if l.renewals == 2 {
-		return ErrConflict
+		return objstore.Lease{}, false, nil
 	}
-	return nil
+	now := req.EffectiveTime()
+	return objstore.Lease{Name: req.Name, Holder: req.Holder, Token: req.Token, ExpiresAt: now.Add(req.TTL), UpdatedAt: now}, true, nil
 }
 
-func (l *maintenanceLease) Release(ctx context.Context) error {
+func (l *maintenanceLease) ReleaseLease(ctx context.Context, _ objstore.LeaseRequest) error {
 	if ctx.Err() == nil {
 		l.releases++
 	}
@@ -362,7 +370,7 @@ func TestMaintenanceLeaseLossStopsRenewal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		lease := &maintenanceLease{}
 		var attempts int
-		m, _ := New(WithLeaser(lease), WithClock(func() time.Time { return time.Now().AddDate(26, 0, 0) }),
+		m, _ := New(WithLeaseStore(lease), WithClock(func() time.Time { return time.Now().AddDate(26, 0, 0) }),
 			WithDeployHook(func(ctx context.Context, _ DeployRequest) (DeployReceipt, error) {
 				attempts++
 				<-ctx.Done()

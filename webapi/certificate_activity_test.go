@@ -11,13 +11,15 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 // Two managers share durable state but not event brokers. The first generation
 // stays adopted/usable while the independent second operation changes state.
 func TestRenewalListSeparatesServingAndScopedOperation(t *testing.T) {
 	ctx := t.Context()
-	s := fastcert.NewMemoryStore()
+	s := memory.New()
 	entered := make(chan struct{}, 1)
 	finish := make(chan struct{})
 	unblock := func() {
@@ -122,17 +124,17 @@ func TestRenewalListSeparatesServingAndScopedOperation(t *testing.T) {
 }
 
 type countingLedger struct {
-	fastcert.Store
+	objstore.Store
 	gets, lists int
 }
 
-func (s *countingLedger) Get(ctx context.Context, c, id string) (fastcert.Record, error) {
+func (s *countingLedger) Get(ctx context.Context, key objstore.Key) (objstore.Object, error) {
 	s.gets++
-	return s.Store.Get(ctx, c, id)
+	return s.Store.Get(ctx, key)
 }
-func (s *countingLedger) List(ctx context.Context, c string) ([]fastcert.Record, error) {
+func (s *countingLedger) List(ctx context.Context, r objstore.Range) ([]objstore.Object, error) {
 	s.lists++
-	return s.Store.List(ctx, c)
+	return s.Store.List(ctx, r)
 }
 
 type batchingLedger struct {
@@ -140,16 +142,24 @@ type batchingLedger struct {
 	batches int
 }
 
-func (s *batchingLedger) GetMany(ctx context.Context, c string, ids []string) ([]fastcert.Record, error) {
+func (s *batchingLedger) GetMany(ctx context.Context, keys []objstore.Key) ([]objstore.Object, error) {
 	s.batches++
-	if len(ids) > 100 {
+	if len(keys) > 100 {
 		return nil, fmt.Errorf("unbounded batch")
 	}
-	return s.Store.(*fastcert.MemoryStore).GetMany(ctx, c, ids)
+	out := make([]objstore.Object, 0, len(keys))
+	for _, k := range keys {
+		obj, err := s.Store.Get(ctx, k)
+		if err != nil {
+			continue
+		}
+		out = append(out, obj)
+	}
+	return out, nil
 }
 func TestBoundedLatestOperationLookupAndEquivalentFallback(t *testing.T) {
 	ctx := t.Context()
-	store := fastcert.NewMemoryStore()
+	store := memory.New()
 	const count = 202
 	for i := 0; i < count; i++ {
 		id := fmt.Sprintf("c%03d", i)
@@ -158,7 +168,7 @@ func TestBoundedLatestOperationLookupAndEquivalentFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = store.Put(ctx, fastcert.CollCerts, id, rec); err != nil {
+		if _, err = store.Put(ctx, objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollCerts, Name: id}, Data: rec}); err != nil {
 			t.Fatal(err)
 		}
 		if i == count-1 {
@@ -172,14 +182,14 @@ func TestBoundedLatestOperationLookupAndEquivalentFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = store.Put(ctx, fastcert.CollOperations, run, op); err != nil {
+		if _, err = store.Put(ctx, objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: run}, Data: op}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	single := &countingLedger{Store: store}
 	batched := &batchingLedger{countingLedger: &countingLedger{Store: store}}
 	var previous string
-	for _, s := range []fastcert.Store{single, batched} {
+	for _, s := range []objstore.Store{single, batched} {
 		m, err := fastcert.New(fastcert.WithStore(s))
 		if err != nil {
 			t.Fatal(err)

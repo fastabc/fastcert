@@ -43,7 +43,7 @@ func decodeStoredCertificate(data []byte, id string, rec *CertificateRecord) err
 	return nil
 }
 
-func readStoredCertificate(ctx context.Context, store Store, id string, rec *CertificateRecord) error {
+func readStoredCertificate(ctx context.Context, store ledgerReader, id string, rec *CertificateRecord) error {
 	row, err := store.Get(ctx, CollCerts, id)
 	if err != nil {
 		return err
@@ -85,7 +85,7 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 	now := m.now()
 	var saved CertificateRecord
 	var refresh bool
-	err = m.store.WithTx(ctx, func(tx Tx) error {
+	err = m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "cert:"+in.ID); err != nil {
 			return err
 		}
@@ -167,7 +167,7 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 	return saved, nil
 }
 
-func requireInactive(ctx context.Context, tx Tx, rec CertificateRecord) (Operation, error) {
+func requireInactive(ctx context.Context, tx *storeTx, rec CertificateRecord) (Operation, error) {
 	if rec.LastRunID == "" {
 		return Operation{}, nil
 	}
@@ -189,7 +189,7 @@ func requireInactive(ctx context.Context, tx Tx, rec CertificateRecord) (Operati
 // Get returns the metadata record for certID.
 func (m *Manager) Get(ctx context.Context, certID string) (CertificateRecord, error) {
 	var rec CertificateRecord
-	if err := readStoredCertificate(ctx, m.store, certID, &rec); err != nil {
+	if err := readStoredCertificate(ctx, m.ledger(), certID, &rec); err != nil {
 		return CertificateRecord{}, err
 	}
 	return rec, nil
@@ -197,10 +197,10 @@ func (m *Manager) Get(ctx context.Context, certID string) (CertificateRecord, er
 
 // List returns all managed certificate records sorted by ID.
 func (m *Manager) List(ctx context.Context) ([]CertificateRecord, error) {
-	return listCertificateRecords(ctx, m.store)
+	return listCertificateRecords(ctx, m.ledger())
 }
 
-func listCertificateRecords(ctx context.Context, store Store) ([]CertificateRecord, error) {
+func listCertificateRecords(ctx context.Context, store ledgerReader) ([]CertificateRecord, error) {
 	rows, err := store.List(ctx, CollCerts)
 	if err != nil {
 		return nil, err
@@ -208,7 +208,7 @@ func listCertificateRecords(ctx context.Context, store Store) ([]CertificateReco
 	out := make([]CertificateRecord, 0, len(rows))
 	for _, r := range rows {
 		var rec CertificateRecord
-		if err := decodeStoredCertificate(r.Data, r.ID, &rec); err != nil {
+		if err := decodeStoredCertificate(r.Data, r.Key.Name, &rec); err != nil {
 			return nil, err
 		}
 		out = append(out, rec)
@@ -230,7 +230,7 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 	if !isSafeID(certID) {
 		return fmt.Errorf("%w: invalid certificate id", ErrValidation)
 	}
-	err := m.store.WithTx(ctx, func(tx Tx) error {
+	err := m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "cert:"+certID); err != nil {
 			return err
 		}
@@ -272,7 +272,19 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 		if err := tx.Delete(ctx, CollCerts, certID); err != nil {
 			return err
 		}
-		return tx.Delete(ctx, CollBundles, certID)
+		if err := tx.Delete(ctx, CollBundles, certID); err != nil {
+			return err
+		}
+		versions, err := tx.ListPrefix(ctx, CollBundleVersions, bundleVersionPrefix(certID))
+		if err != nil {
+			return err
+		}
+		for _, v := range versions {
+			if err := tx.Delete(ctx, CollBundleVersions, v.Key.Name); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -294,7 +306,7 @@ func (m *Manager) ResetRun(ctx context.Context, certID, operationID string) erro
 }
 func (m *Manager) resetRun(ctx context.Context, certID, operationID string, conditional bool) error {
 	var abandoned string
-	err := m.store.WithTx(ctx, func(tx Tx) error {
+	err := m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "cert:"+certID); err != nil {
 			return err
 		}

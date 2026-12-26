@@ -4,7 +4,7 @@ go 1.25.5
 
 require (
 	github.com/fastabc/fastcert v0.2.0
-	github.com/fastabc/fastkit v0.2.0
+	github.com/fastabc/fastkit v0.3.0
 	github.com/miekg/dns v1.1.73
 )
 

@@ -19,7 +19,7 @@ func (m *Manager) loadOrCreateAccount(ctx context.Context, dirURL, email, eabKID
 	id := accountStorageID(dirURL, email, eabKID)
 	var rec acmeAccountRecord
 	var signer crypto.Signer
-	err := m.store.WithTx(ctx, func(tx Tx) error {
+	err := m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "account:"+id); err != nil {
 			return err
 		}
@@ -51,7 +51,7 @@ func (m *Manager) loadOrCreateAccount(ctx context.Context, dirURL, email, eabKID
 // rememberAccountID merges CA registration into the same account identity.
 // Registration occurs outside the transaction; never replace newer key or ID.
 func (m *Manager) rememberAccountID(ctx context.Context, previous acmeAccountRecord, accountID string) error {
-	return m.store.WithTx(ctx, func(tx Tx) error {
+	return m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "account:"+previous.Key); err != nil {
 			return err
 		}

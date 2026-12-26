@@ -31,7 +31,7 @@ type RenewalDecision struct {
 func (m *Manager) Renewal(ctx context.Context, rec CertificateRecord, opts RenewalOptions) (RenewalDecision, error) {
 	var prev Operation
 	if rec.LastRunID != "" {
-		err := getJSON(ctx, m.store, CollOperations, rec.LastRunID, &prev)
+		err := getJSON(ctx, m.ledger(), CollOperations, rec.LastRunID, &prev)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return RenewalDecision{Reason: "latest operation unavailable; reconcile ledger"}, nil
@@ -197,7 +197,7 @@ func interruptOperation(op Operation, now time.Time) Operation {
 // then retries independently claimed terminal DNS cleanup. Unexpired runs
 // are never touched, and locally registered expired runs lose ownership too.
 func (m *Manager) Recover(ctx context.Context) error {
-	rows, err := m.store.List(ctx, CollOperations)
+	rows, err := m.ledger().List(ctx, CollOperations)
 	if err != nil {
 		return err
 	}
@@ -224,7 +224,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 		}
 		var current Operation
 		var interrupted bool
-		err := m.store.WithTx(ctx, func(tx Tx) error {
+		err := m.withTx(ctx, func(tx *storeTx) error {
 			if err := tx.Fence(ctx, "cert:"+observed.CertID); err != nil {
 				return err
 			}

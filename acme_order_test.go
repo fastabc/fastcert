@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 type preparableSession struct {
@@ -209,7 +211,7 @@ func TestFinalizeUnconfirmedRequiresReset(t *testing.T) {
 				} else if tc.expire {
 					s.cancel = func() { clockShift += time.Hour }
 				}
-				store := fastcert.NewMemoryStore()
+				store := memory.New()
 				m, err := fastcert.New(fastcert.WithStore(store), fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return s }}), fastcert.WithPollInterval(time.Second), fastcert.WithClock(func() time.Time { return time.Now().AddDate(30, 0, 0).Add(clockShift) }))
 				if err != nil {
 					t.Fatal(err)
@@ -234,7 +236,7 @@ func TestFinalizeUnconfirmedRequiresReset(t *testing.T) {
 				if op.Order.KeyPEM != nil || op.Order.CSRDER != nil {
 					t.Fatal("private draft exposed to caller")
 				}
-				row, err := store.Get(t.Context(), fastcert.CollOperations, op.OperationID)
+				row, err := store.Get(t.Context(), objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: op.OperationID})
 				if err != nil || !bytes.Contains(row.Data, []byte(`"key_pem"`)) || !bytes.Contains(row.Data, []byte(`"csr_der"`)) {
 					t.Fatal("private reconciliation draft lost", err)
 				}
@@ -252,7 +254,7 @@ func TestFinalizeUnconfirmedRequiresReset(t *testing.T) {
 				if err := m.ResetRun(t.Context(), rec.ID, op.OperationID); err != nil {
 					t.Fatal(err)
 				}
-				row, err = store.Get(t.Context(), fastcert.CollOperations, op.OperationID)
+				row, err = store.Get(t.Context(), objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: op.OperationID})
 				if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) || bytes.Contains(row.Data, []byte(`"csr_der"`)) {
 					t.Fatal("explicit reset did not relinquish private draft", err)
 				}
@@ -275,7 +277,7 @@ func TestFinalizeConfirmedInvalidMayRetry(t *testing.T) {
 					s.final = fastcert.Order{Status: "processing"}
 					s.polls = []fastcert.Order{{Status: "invalid"}, {Status: "invalid"}}
 				}
-				store := fastcert.NewMemoryStore()
+				store := memory.New()
 				m, err := fastcert.New(fastcert.WithStore(store), fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return s }}), fastcert.WithPollInterval(time.Second), fastcert.WithClock(func() time.Time { return time.Now().AddDate(30, 0, 0) }))
 				if err != nil {
 					t.Fatal(err)
@@ -290,7 +292,7 @@ func TestFinalizeConfirmedInvalidMayRetry(t *testing.T) {
 					if !errors.Is(err, fastcert.ErrInvalidOrder) || errors.Is(err, fastcert.ErrOrderUnconfirmed) || op.State != fastcert.StateIssueFailed || op.Order.Finalizing || op.Order.Location != "https://ca/order/1" || s.newOrders.Load() != n {
 						t.Fatalf("confirmed invalid order was not handled safely: state=%s calls=%d cause=%v", op.State, s.newOrders.Load(), err)
 					}
-					row, err := store.Get(ctx, fastcert.CollOperations, op.OperationID)
+					row, err := store.Get(ctx, objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: op.OperationID})
 					if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) || bytes.Contains(row.Data, []byte(`"csr_der"`)) {
 						t.Fatal("confirmed invalid order retained private draft", err)
 					}

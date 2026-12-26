@@ -18,7 +18,10 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/tlsstore"
-	"github.com/fastabc/fastkit/fsx"
+	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/encrypted"
+	"github.com/fastabc/fastkit/objstore/file"
 )
 
 type verifiedBundle struct {
@@ -56,8 +59,10 @@ type acmeSource struct {
 	httpServer *http.Server
 	wg         sync.WaitGroup
 	closeOnce  sync.Once
-	lock       *fsx.Lock
-	sealer     *fastcert.SecretBoxSealer
+	rawStore   *file.Store
+	encStore   *encrypted.Store
+	keyRing    *cryptox.StaticKeyRing
+	store      objstore.Store
 }
 
 func (a *acmeSource) slot(host string) *acmeSlot { return a.slots[strings.ToLower(host)] }

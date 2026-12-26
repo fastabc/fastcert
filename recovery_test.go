@@ -36,10 +36,10 @@ func TestRecoverProtectsLiveRunsAndCleansInterruptedDNS(t *testing.T) {
 		DNSRecords: []PendingDNSRecord{pending},
 	}
 	rec := CertificateRecord{ID: op.CertID, ConfigVersion: "config", IssuanceVersion: "issuance", LastRunID: op.OperationID, Status: StatePending}
-	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
-	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollOperations, op.OperationID, op); err != nil {
 		t.Fatal(err)
 	}
 	recoverRun := func() Operation {
@@ -48,7 +48,7 @@ func TestRecoverProtectsLiveRunsAndCleansInterruptedDNS(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got Operation
-		if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &got); err != nil {
+		if err := getJSON(ctx, m.ledger(), CollOperations, op.OperationID, &got); err != nil {
 			t.Fatal(err)
 		}
 		return got
@@ -90,7 +90,7 @@ func TestRecoverUnconfirmedOrderDoesNotOverwriteNewRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := Operation{OperationID: "old", CertID: "newer", State: StateIssuing, Order: OrderCheckpoint{Ordering: true}}
-	if err := putJSON(ctx, m.store, CollOperations, old.OperationID, old); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollOperations, old.OperationID, old); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Recover(ctx); err != nil {
@@ -126,10 +126,10 @@ func TestRecoverInterruptedDeploymentReusesCandidate(t *testing.T) {
 	f := flight{manager: m, cert: rec, settings: settings}
 	op := Operation{OperationID: "deploy", CertID: rec.ID, State: StateDeploying, Candidate: &bundle, Generation: 1, CandidateSpec: f.specID()}
 	rec.LastRunID = op.OperationID
-	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
-	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollOperations, op.OperationID, op); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Recover(ctx); err != nil {
@@ -161,10 +161,10 @@ func TestIssueAsyncRejectsUnconfirmedOrder(t *testing.T) {
 	m, _ := New()
 	rec := CertificateRecord{ID: "unknown", ConfigVersion: "config", IssuanceVersion: "issuance", CA: CASelfSigned, Enabled: true, Domains: []string{"unknown.example.test"}, LastRunID: "old"}
 	op := Operation{OperationID: "old", CertID: rec.ID, State: StateIssuing, Order: OrderCheckpoint{Ordering: true}}
-	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
-	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollOperations, op.OperationID, op); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Recover(ctx); err != nil {
@@ -202,17 +202,17 @@ func TestRecoverKnownFinalizationRetainsOrder(t *testing.T) {
 		Order: OrderCheckpoint{Finalizing: true, Location: "https://ca.example.test/order/1", FinalizeURL: "https://ca.example.test/finalize/1", KeyPEM: []byte("synthetic-draft"), CSRDER: []byte("synthetic-csr")},
 	}
 	rec.LastRunID = op.OperationID
-	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
-	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollOperations, op.OperationID, op); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var got Operation
-	if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &got); err != nil || got.State != StateIssuing {
+	if err := getJSON(ctx, m.ledger(), CollOperations, op.OperationID, &got); err != nil || got.State != StateIssuing {
 		t.Fatal("recovery touched live order", err)
 	}
 	now = op.Deadline
@@ -222,7 +222,7 @@ func TestRecoverKnownFinalizationRetainsOrder(t *testing.T) {
 	if err := m.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &got); err != nil || got.State != StateUnknown || got.ErrorCode != "order_unconfirmed" ||
+	if err := getJSON(ctx, m.ledger(), CollOperations, op.OperationID, &got); err != nil || got.State != StateUnknown || got.ErrorCode != "order_unconfirmed" ||
 		!got.Order.Finalizing || got.Order.Location != op.Order.Location || len(got.Order.KeyPEM) == 0 || len(got.Order.CSRDER) == 0 {
 		t.Fatal("recovery lost finalized order evidence", err)
 	}
@@ -234,7 +234,7 @@ func TestRecoverKnownFinalizationRetainsOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = Operation{}
-	if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &got); err != nil || got.State != StateSuperseded || !got.Order.Finalizing ||
+	if err := getJSON(ctx, m.ledger(), CollOperations, op.OperationID, &got); err != nil || got.State != StateSuperseded || !got.Order.Finalizing ||
 		got.Order.Location != op.Order.Location || len(got.Order.KeyPEM) != 0 || len(got.Order.CSRDER) != 0 {
 		t.Fatal("operator reset did not preserve evidence while releasing draft", err)
 	}

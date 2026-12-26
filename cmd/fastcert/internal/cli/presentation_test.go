@@ -11,17 +11,21 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/cmd/fastcert/internal/cli"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/file"
 )
 
 func TestOrdinaryCLIProjectionAndReadOnlyState(t *testing.T) {
 	initAllTestProviders(t)
 	dir := t.TempDir()
-	store, err := fastcert.NewFileStore(filepath.Join(dir, "state"), nil)
+	stateDir := filepath.Join(dir, "state")
+	store, err := file.Open(stateDir, file.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m, err := fastcert.New(fastcert.WithStore(store))
 	if err != nil {
+		_ = store.Close()
 		t.Fatal(err)
 	}
 	// Seed a synthetic record directly. New writes reject directory URLs with
@@ -31,7 +35,7 @@ func TestOrdinaryCLIProjectionAndReadOnlyState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.Put(t.Context(), fastcert.CollCerts, rec.ID, body); err != nil {
+	if _, err = store.Put(t.Context(), objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollCerts, Name: rec.ID}, Data: body}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = m.UpdateSettings(t.Context(), fastcert.Settings{NetworkStack: fastcert.NetworkStackIPv6Only, DefaultEAB: fastcert.EABConfig{KID: "fixture", HMACKey: "marker-default"}}); err != nil {
@@ -42,11 +46,16 @@ func TestOrdinaryCLIProjectionAndReadOnlyState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.Put(t.Context(), fastcert.CollOperations, op.OperationID, raw); err != nil {
+	if _, err = store.Put(t.Context(), objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: op.OperationID}, Data: raw}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := store.Get(t.Context(), fastcert.CollSettings, "default")
+	settingsKey := objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollSettings, Name: "default"}
+	before, err := store.Get(t.Context(), settingsKey)
 	if err != nil {
+		t.Fatal(err)
+	}
+	_ = m.Shutdown(t.Context())
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"list", "--json"}, {"inspect", "safe", "--json"}, {"inspect", "safe"}, {"dns", "cred", "list", "--json"}} {
@@ -65,19 +74,36 @@ func TestOrdinaryCLIProjectionAndReadOnlyState(t *testing.T) {
 			t.Fatal("lost safe history")
 		}
 	}
-	after, err := store.Get(t.Context(), fastcert.CollSettings, "default")
+	store, err = file.Open(stateDir, file.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	m, err = fastcert.New(fastcert.WithStore(store))
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	after, err := store.Get(t.Context(), settingsKey)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
 	if after.Revision != before.Revision || string(after.Data) != string(before.Data) {
+		_ = store.Close()
 		t.Fatal("read-only command changed settings")
 	}
 	rec, err = m.Get(t.Context(), "safe")
 	if err != nil || rec.EAB.HMACKey != "marker-eab" {
+		_ = store.Close()
 		t.Fatal("read projection mutated stored credentials", err)
 	}
 	// A failed history read must fail the command, not suppress it.
-	if err = store.Put(t.Context(), fastcert.CollOperations, "fixture-run", []byte(`{"operation_id":`)); err != nil {
+	if _, err = store.Put(t.Context(), objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: "fixture-run"}, Data: []byte(`{"operation_id":`)}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	_ = m.Shutdown(t.Context())
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	code, out, _ := runCLI(t, []string{"inspect", "safe", "--json", "--path", dir, "--no-dotenv"}, cli.Runtime{})
@@ -89,14 +115,18 @@ func TestOrdinaryCLIProjectionAndReadOnlyState(t *testing.T) {
 func TestRenewSkipsBeforeBindingChallengeListener(t *testing.T) {
 	initAllTestProviders(t)
 	dir := t.TempDir()
-	store, err := fastcert.NewFileStore(filepath.Join(dir, "state"), nil)
+	store, err := file.Open(filepath.Join(dir, "state"), file.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Populate a synthetic, still-valid adopted record without invoking external CA.
 	rec := fastcert.CertificateRecord{ID: "notdue", ConfigVersion: "config", IssuanceVersion: "issuance", Domains: []string{"notdue.example"}, CA: fastcert.CALetsEncrypt, ChallengeType: fastcert.ChallengeHTTP01, Enabled: true, AutoRenew: true, CurrentGeneration: 1, CurrentInfo: fastcert.CertInfo{DNSNames: []string{"notdue.example"}, Present: true, Valid: true, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour)}, Status: fastcert.StateAdopted}
 	data, _ := json.Marshal(rec)
-	if err = store.Put(t.Context(), fastcert.CollCerts, rec.ID, data); err != nil {
+	if _, err = store.Put(t.Context(), objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollCerts, Name: rec.ID}, Data: data}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -144,11 +174,12 @@ func TestDNSAliasesRespectSourcePrecedence(t *testing.T) {
 	}
 	read := func(want string) {
 		t.Helper()
-		store, err := fastcert.NewReadOnlyFileStore(filepath.Join(dir, "state"), nil)
+		store, err := file.Open(filepath.Join(dir, "state"), file.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		row, err := store.Get(t.Context(), fastcert.CollDNSCreds, "fixture")
+		defer store.Close()
+		row, err := store.Get(t.Context(), objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollDNSCreds, Name: "fixture"})
 		if err != nil {
 			t.Fatal(err)
 		}

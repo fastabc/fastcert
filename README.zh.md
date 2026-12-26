@@ -58,7 +58,7 @@ import (
 
 func main() {
 	ctx := context.Background()
-	mgr, err := fastcert.New(fastcert.WithStore(fastcert.NewMemoryStore()))
+	mgr, err := fastcert.New()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -115,20 +115,19 @@ work="$(mktemp -d)"
 - 崩溃安全的签发账本：通过事务围栏保证恢复材料单一归属，CA 下单/提交 CSR 结果不明确时阻止盲目重复；部署失败复用已验证的候选证书，配置部署钩子时必须收到匹配的部署回执才能采纳。
 - 多 DNS SAN、RFC 8738 公网 IP 证书、ACME Profile 与 EAB；标准库实现 HTTP-01 和 TLS-ALPN-01 验证处理，可选 DNS-01 适配器。
 - 无锁 SNI 快照、严格证书 Slot 与 PEM 热加载；On-Demand TLS 默认拒绝准入，支持 SSRF 安全 Ask 请求、并发去重和限流。
-- 无 shell 的原子版本化/扁平发布器；加密文件或零驱动 SQL 存储、元数据变更检测及可选 SQL 租约。
+- 无 shell 的原子版本化/扁平发布器；统一接入 [`fastkit/objstore`](https://github.com/fastabc/fastkit) 存储（`memory`、单机 Snapshot+WAL `file`、分布式 `etcd`、透明 AES-256-GCM `encrypted` 加密、零解密 `ListMeta` 与 `objstore.LeaseStore`），并内置证书历史版本归档（每证书默认保留最近 20 代，支持单调代次回滚）。
 - 可嵌入管理 API、持久化运行结果、SSE 进度、脱敏诊断与宿主授权/审计钩子。
 
 ## 模块布局
 
-根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.2.0 外不引入第三方依赖。
+根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.0 外不引入第三方依赖。
 
 | 核心包 | 职责 |
 | --- | --- |
-| `fastcert` | `Manager`、生命周期、挑战处理器，Issuer/Store/Sealer/Leaser/DNS 接口及 MemoryStore/FileStore |
+| `fastcert` | `Manager`、生命周期、证书历史版本归档/回滚、挑战处理器、Issuer/DNS 接口及 `objstore` 乐观事务引擎 |
 | [`tlsstore`](tlsstore) | 校验证书来源、不可变 SNI 路由、原子 Slot、文件轮询及 TLS 密钥/Ticket 工具 |
 | [`publisher`](publisher) | 版本化与扁平原子文件发布 |
 | [`ondemand`](ondemand) | 安全准入的 On-Demand TLS |
-| [`store/sql`](store/sql) | 零驱动 `database/sql` 存储和租约 |
 | [`webapi`](webapi) | `net/http` 管理 API 和 SSE |
 
 可选子模块按需引入：
@@ -164,7 +163,7 @@ work="$(mktemp -d)"
 | [自动续签与热加载](docs/cookbook/renewal.zh.md) | 后台续签、部署与故障恢复 |
 | [管理 API 与 FastUI](docs/cookbook/management.zh.md) | API 契约、权限、DNS 表单和发布目标 |
 | [HTTPS 运行时](https/README.zh.md) | 类型、JSON 配置、多域名行为与示例 |
-| [存储与证书发布](docs/cookbook/storage.zh.md) | 内部状态、加密、文件与 SQL 存储、PEM 输出和恢复 |
+| [存储与证书发布](docs/cookbook/storage.zh.md) | 内部 `objstore` 状态、加密、历史版本归档、PEM 输出和恢复 |
 | [DNS 提供商](dns/README.zh.md) | 驱动选型、构建标签、体积实测及自定义注册 |
 | [CLI](cmd/fastcert/README.zh.md) | 安装、配置、命令及输出布局 |
 | [CHANGELOG](CHANGELOG.md) | 版本变化、独立源码标签及发布验收 |

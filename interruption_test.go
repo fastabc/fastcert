@@ -6,46 +6,41 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 // Only interrupt a single selected operation write, inside its transaction.
 // All other operations, including a failure recorded after cancellation, use
-// the real MemoryStore with its normal context enforcement.
+// the real memory store with its normal context enforcement.
 type interruptionStore struct {
-	Store
+	objstore.Store
 	target  string
 	entered chan Operation
 	tripped atomic.Bool
 }
 
-type interruptionTx struct {
-	Tx
-	store *interruptionStore
-}
-
-func (s *interruptionStore) WithTx(ctx context.Context, fn func(Tx) error) error {
-	return s.Store.WithTx(ctx, func(tx Tx) error {
-		return fn(&interruptionTx{Tx: tx, store: s})
-	})
-}
-
-func (tx *interruptionTx) Put(ctx context.Context, collection, id string, data []byte) error {
-	if collection == CollOperations {
-		var op Operation
-		if err := unmarshalJSON(data, &op); err != nil {
-			return err
+func (s *interruptionStore) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
+	for _, ch := range changes {
+		if ch.Delete || ch.CheckOnly || ch.Object.Key.Kind != CollOperations {
+			continue
 		}
-		if op.State == tx.store.target && tx.store.tripped.CompareAndSwap(false, true) {
+		var op Operation
+		if err := unmarshalJSON(ch.Object.Data, &op); err != nil {
+			return 0, err
+		}
+		if op.State == s.target && s.tripped.CompareAndSwap(false, true) {
 			select {
-			case tx.store.entered <- op:
+			case s.entered <- op:
 			case <-ctx.Done():
-				return ctx.Err()
+				return 0, ctx.Err()
 			}
 			<-ctx.Done()
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
 	}
-	return tx.Tx.Put(ctx, collection, id, data)
+	return s.Store.Apply(ctx, changes)
 }
 
 func waitLocalFlight(t *testing.T, m *Manager, id string) {
@@ -66,7 +61,7 @@ func TestCancelledCheckpointsBecomeDurableFailures(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
-			s := &interruptionStore{Store: NewMemoryStore(), target: target, entered: make(chan Operation, 1)}
+			s := &interruptionStore{Store: memory.New(), target: target, entered: make(chan Operation, 1)}
 			m, err := New(WithStore(s))
 			if err != nil {
 				t.Fatal(err)
@@ -92,7 +87,7 @@ func TestCancelledCheckpointsBecomeDurableFailures(t *testing.T) {
 			}
 			waitLocalFlight(t, m, id)
 			var durable Operation
-			if err := getJSON(ctx, s, CollOperations, id, &durable); err != nil {
+			if err := getJSON(ctx, m.ledger(), CollOperations, id, &durable); err != nil {
 				t.Fatal(err)
 			}
 			want := StateIssueFailed
@@ -142,7 +137,7 @@ func TestSynchronousCancelAfterReceiptPreservesCandidate(t *testing.T) {
 		t.Fatalf("cancelled operation not finalized: state=%q err=%v", op.State, err)
 	}
 	var durable Operation
-	if err := getJSON(t.Context(), m.store, CollOperations, op.OperationID, &durable); err != nil || durable.Candidate == nil {
+	if err := getJSON(t.Context(), m.ledger(), CollOperations, op.OperationID, &durable); err != nil || durable.Candidate == nil {
 		t.Fatal("candidate not preserved", err)
 	}
 	op, err = m.Issue(t.Context(), "interrupt", IssueOptions{})
@@ -155,42 +150,34 @@ func TestSynchronousCancelAfterReceiptPreservesCandidate(t *testing.T) {
 	}
 }
 
-var errUncertainCommit = errors.New("fixture lost commit response")
-
 type uncertainCommitStore struct {
-	Store
+	objstore.Store
 	lost atomic.Bool
 }
-type commitObserverTx struct {
-	Tx
-	adopted bool
+
+func (s *uncertainCommitStore) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
+	adopted := false
+	for _, ch := range changes {
+		if ch.Delete || ch.CheckOnly || ch.Object.Key.Kind != CollOperations {
+			continue
+		}
+		var op Operation
+		if err := unmarshalJSON(ch.Object.Data, &op); err != nil {
+			return 0, err
+		}
+		if op.State == StateAdopted {
+			adopted = true
+		}
+	}
+	rev, err := s.Store.Apply(ctx, changes)
+	if err == nil && adopted && s.lost.CompareAndSwap(false, true) {
+		return 0, objstore.ErrCommitUncertain
+	}
+	return rev, err
 }
 
-func (tx *commitObserverTx) Put(ctx context.Context, col, id string, data []byte) error {
-	if col == CollOperations {
-		var op Operation
-		if err := unmarshalJSON(data, &op); err != nil {
-			return err
-		}
-		tx.adopted = op.State == StateAdopted
-	}
-	return tx.Tx.Put(ctx, col, id, data)
-}
-func (s *uncertainCommitStore) WithTx(ctx context.Context, fn func(Tx) error) error {
-	var adopted bool
-	err := s.Store.WithTx(ctx, func(tx Tx) error {
-		observer := &commitObserverTx{Tx: tx}
-		err := fn(observer)
-		adopted = observer.adopted
-		return err
-	})
-	if err == nil && adopted && s.lost.CompareAndSwap(false, true) {
-		return errUncertainCommit
-	}
-	return err
-}
 func TestConfirmedAdoptionAfterLostCommitResponse(t *testing.T) {
-	store := &uncertainCommitStore{Store: NewMemoryStore()}
+	store := &uncertainCommitStore{Store: memory.New()}
 	m, _ := New(WithStore(store))
 	configureTestCert(t, m, "interrupt", true)
 	run, err := m.Issue(t.Context(), "interrupt", IssueOptions{})
@@ -206,6 +193,7 @@ func TestConfirmedAdoptionAfterLostCommitResponse(t *testing.T) {
 		t.Fatal("duplicated operation", err)
 	}
 }
+
 func TestTerminalFailureCannotOverwriteAnotherRun(t *testing.T) {
 	m, _ := New()
 	configureTestCert(t, m, "interrupt", true)
@@ -222,7 +210,7 @@ func TestTerminalFailureCannotOverwriteAnotherRun(t *testing.T) {
 	rec.LastRunID = "newer"
 	rec.CurrentGeneration = 2
 	rec.Status = StateAdopted
-	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
 	err = run.finishFailure(ctx, StateIssueFailed, "interrupted", context.Canceled)

@@ -154,8 +154,8 @@ func Open(ctx context.Context, c Config, origins Origins) (CertificateSource, er
 	return src, nil
 }
 
-// Doctor checks local inputs and, for ACME, persisted adopted state, without
-// contacting the CA or DNS provider or acquiring the service's issuance lock.
+// Doctor checks local inputs and, for ACME, persisted adopted state read-only
+// without mutating records or contacting the CA or DNS provider.
 func Doctor(c Config, origins Origins) error {
 	if err := validateConfig(c, origins); err != nil {
 		return err

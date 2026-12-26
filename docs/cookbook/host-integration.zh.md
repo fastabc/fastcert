@@ -15,7 +15,7 @@ FastCert 是嵌入式证书生命周期库，可以不依赖独立 Worker 或外
 | `https` / `acme` | 启动立即异步扫描 | 每 5 min 扫描 | 每个域名自动采纳至验证后的内存证书槽位 |
 | 根模块 `fastcert.Manager` | 缺失证书判定为到期；默认等待首次 1h 扫描，或主动触发 | 默认每 1h 扫描 | 自动采纳至 Manager 的 SNI 快照，可选发布供外部进程使用 |
 
-普通 Go HTTPS 服务、域名白名单固定时，推荐 `https`；需要通配符、多 SAN、公网 IP 证书、自定义 CA/DNS 驱动、管理 API、发布或 SQL 多节点协调时，推荐直接嵌入 `Manager`；集中签发的多副本服务推荐 `files`（网关终止 TLS 则采用 `proxy`）。
+普通 Go HTTPS 服务、域名白名单固定时，推荐 `https`；需要通配符、多 SAN、公网 IP 证书、自定义 CA/DNS 驱动、管理 API、发布或分布式 `objstore` 多节点协调时，推荐直接嵌入 `Manager`；集中签发的多副本服务推荐 `files`（网关终止 TLS 则采用 `proxy`）。
 
 根模块最低 Go 1.25.5；`https` 和 `issuer/xacme` 子模块最低 Go 1.26。可选模块有各自的发布标签。使用发布版时选取真实可解析的模块版本，不能仅靠根标签代替子模块发布。参见[发布验收](../../CHANGELOG.md#release-qualification)。
 
@@ -165,11 +165,11 @@ DNS-01 凭据文件为仅所有者可访问的绝对路径 JSON 字符串键值�
 
 `Open` 为**每个具体 DNS 域名**管理独立签发记录，共享签发器配置、账户及本地单写者状态，而不是签发一张多 SAN 证书。首次扫描异步执行（限时 10 min），后续每 5 min 扫描，采纳监测每 5 s 检查。确保 CA 验证入口可达并尽快启动服务，特别是 TLS-ALPN-01。续签经持久化采纳后自动替换内存证书槽位，不需重启业务。移除白名单域名时停止其签发与续签，但仍保留加密状态。
 
-通配符、IP 或多 SAN ACME 订单、自定义 DNS 驱动、动态按需签发及 SQL 协调多副本使用直接 Manager。不要跨机器共享 HTTPS ACME 状态目录。详细字段、模式校验、运行行为及发布门禁参见 [HTTPS Runtime 参考](../../https/README.zh.md)。
+通配符、IP 或多 SAN ACME 订单、自定义 DNS 驱动、动态按需签发及分布式 `objstore` 协调多副本使用直接 Manager。不要跨机器共享 HTTPS ACME 状态目录。详细字段、模式校验、运行行为及发布门禁参见 [HTTPS Runtime 参考](../../https/README.zh.md)。
 
 ## 3. 直接嵌入 Manager：自定义签发与续期
 
-需要底层生命周期时可直接使用 `fastcert.Manager`。默认 MemoryStore 并不持久化，生产应使用受保护的持久存储与 Sealer。宿主拥有证书记录准入、运行装配与挑战路由。
+需要底层生命周期时可直接使用 `fastcert.Manager`。默认 `fastkit/objstore/memory` 并不持久化，生产应使用受保护的 `fastkit/objstore/file`（或分布式 `objstore/etcd`）配合 `fastkit/objstore/encrypted` 静态加密。宿主拥有证书记录准入、运行装配与挑战路由。
 
 下方仅准备一条由宿主管理、使用 HTTP-01 的证书记录，**不启动 Manager，也不发起签发**；`domain` 和 `email` 必须经宿主授权。同一规格使用稳定证书 ID，切勿在重启时无条件覆盖由管理 API 维护的记录。
 
@@ -185,24 +185,41 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/issuer/xacme"
+	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/objstore/encrypted"
+	"github.com/fastabc/fastkit/objstore/file"
 )
 
-func prepareManager(ctx context.Context, stateDir, domain, email string, key32 []byte) (_ *fastcert.Manager, _ *fastcert.SecretBoxSealer, err error) {
-	sealer, err := fastcert.NewSecretBoxSealer("app-v1", map[string][]byte{"app-v1": key32})
+func prepareManager(ctx context.Context, stateDir, domain, email string, key32 [32]byte) (_ *fastcert.Manager, closeStore func() error, err error) {
+	kr, err := cryptox.NewStaticKeyRing("app-v1", map[string][32]byte{"app-v1": key32})
 	if err != nil {
 		return nil, nil, err
+	}
+	raw, err := file.Open(stateDir, file.Options{})
+	if err != nil {
+		_ = kr.Close()
+		return nil, nil, err
+	}
+	enc, err := encrypted.Wrap(raw, encrypted.Policy{
+		Scope:      "example.com/certs",
+		ProtectAll: true,
+		Keys:       kr,
+	})
+	if err != nil {
+		_ = raw.Close()
+		_ = kr.Close()
+		return nil, nil, err
+	}
+	cleanup := func() error {
+		return errors.Join(enc.Close(), kr.Close(), raw.Close())
 	}
 	defer func() {
 		if err != nil {
-			sealer.Close()
+			_ = cleanup()
 		}
 	}()
-	store, err := fastcert.NewFileStore(stateDir, sealer)
-	if err != nil {
-		return nil, nil, err
-	}
 	mgr, err := fastcert.New(
-		fastcert.WithStore(store),
+		fastcert.WithStore(enc),
 		fastcert.WithIssuer(xacme.NewIssuer()),
 		fastcert.WithRenewInterval(15*time.Minute),
 	)
@@ -217,7 +234,7 @@ func prepareManager(ctx context.Context, stateDir, domain, email string, key32 [
 	if err != nil {
 		return nil, nil, err
 	}
-	return mgr, sealer, nil
+	return mgr, cleanup, nil
 }
 
 // A DNS-only, single-host TLS configuration. Enforce the same authority on
@@ -238,11 +255,11 @@ func tlsForName(mgr *fastcert.Manager, authorizedDNSName string) *tls.Config {
 
 单签发节点的生命周期：
 
-1. 准备安全存储及签发器。重启复用相同密钥；未配置 Sealer 时存储并未加密。将 `mgr.HTTP01Handler()` 仅挂载到独立验证路径 `fastcert.HTTP01Prefix`，确保公网 80 端口在签发前已转发到此。原生 TLS 使用宿主授权的 SNI/Host 策略绑定。
+1. 准备安全存储及签发器。重启复用相同密钥环；未包装 `objstore/encrypted.Wrap` 时存储并未加密。将 `mgr.HTTP01Handler()` 仅挂载到独立验证路径 `fastcert.HTTP01Prefix`，确保公网 80 端口在签发前已转发到此。原生 TLS 使用宿主授权的 SNI/Host 策略绑定。
 2. 调用 `mgr.Start(ctx)`，检查错误。加载已持久化证书、恢复已过期的运行并启动原生同步/续签循环。默认续签扫描周期为 1 h，示例配置 15 min。`Start` **不会立即执行 `RenewDue`**。`Start` 的 ctx 限制初始化过程，运行生命周期由显式 `Shutdown` 管理。
 3. 若要立即冷启动签发，待挑战路由就绪后，在宿主管理的有限时 context 内主动调用一次 `mgr.RenewDue(firstCtx)` 并检查返回计数与错误。它只扫描启用自动续期且到期的记录。不阻塞业务启动时，可使用受跟踪的 goroutine 执行，监控结果，退出时取消并等待。否则首次正常扫描会处理从未签发的记录。手动 `mgr.Issue(ctx, id, fastcert.IssueOptions{})` 是独立的同步操作。
 4. `Manager` 自动发布已采纳证书至 SNI 快照。严格 SNI 使用 `LookupCertificate` 加宿主域名策略，而非带默认/回退行为的 `GetCertificate`。就绪探针实际检查匹配证书；由宿主检查域名、相应的签发证书链信任和业务请求授权（HTTPS Runtime 提供更严格的服务链信任检查）。`WithTrustedRoots` 是 ACME 目录网络连接的信任根，不是宿主 TLS 的信任策略。
-5. 先排空 HTTP/TLS，取消宿主主动的首次扫描，调用 `mgr.Shutdown(drainCtx)` 并等待完成，再关闭 Sealer 与宿主持有的底层存储资源。关闭的 Manager 不能重启，须新建实例；签发清理过程中不能提前关闭/擦除密钥。
+5. 先排空 HTTP/TLS，取消宿主主动的首次扫描，调用 `mgr.Shutdown(drainCtx)` 并等待完成，再依次关闭加密包装层、密钥环与底层存储资源。关闭的 Manager 不能重启，须新建实例；签发清理过程中不能提前关闭/擦除密钥。
 
 其他验证方式：
 

@@ -10,7 +10,11 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert/tlsstore"
+	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/lifecycle"
 	"github.com/fastabc/fastkit/netx/ssrf"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 const (
@@ -25,8 +29,22 @@ const (
 // Option configures a Manager.
 type Option func(*Manager)
 
-// WithStore sets the persistence Store (defaults to MemoryStore).
-func WithStore(s Store) Option { return func(m *Manager) { m.store = s } }
+// WithStore sets the persistence objstore.Store (defaults to objstore/memory.New()).
+func WithStore(s objstore.Store) Option { return func(m *Manager) { m.store = s } }
+
+// WithStoreScope namespaces all fastcert records under an objstore.Key.Scope
+// (defaults to objstore.DefaultScope).
+func WithStoreScope(scope string) Option { return func(m *Manager) { m.storeScope = scope } }
+
+// WithMaxBundleVersions sets how many adopted certificate bundle versions are
+// archived per certificate in CollBundleVersions (default DefaultMaxBundleVersions = 20).
+// Pass 0 to disable bundle version archiving. Negative values fail validation in New.
+func WithMaxBundleVersions(n int) Option {
+	return func(m *Manager) {
+		m.maxBundleVersions = n
+		m.maxBundleVersionsSet = true
+	}
+}
 
 // WithIssuer sets the ACME protocol Issuer.
 func WithIssuer(i Issuer) Option { return func(m *Manager) { m.issuer = i } }
@@ -34,8 +52,15 @@ func WithIssuer(i Issuer) Option { return func(m *Manager) { m.issuer = i } }
 // WithDNSPropagator sets the DNS-01 TXT propagation waiter.
 func WithDNSPropagator(p DNSPropagator) Option { return func(m *Manager) { m.dnsProp = p } }
 
-// WithLeaser sets the optional distributed leadership coordinator.
-func WithLeaser(l Leaser) Option { return func(m *Manager) { m.leaser = l } }
+// WithLeaseStore sets the optional distributed leadership coordinator.
+// When omitted, Manager automatically discovers an underlying objstore.LeaseStore
+// via objstore.LeaseStoreOf(store). Pass nil to disable distributed leasing.
+func WithLeaseStore(ls objstore.LeaseStore) Option {
+	return func(m *Manager) {
+		m.leaseStore = ls
+		m.leaseStoreSet = true
+	}
+}
 
 // WithDomainProof enables host-level identifier ownership verification.
 func WithDomainProof(dp DomainProof) Option { return func(m *Manager) { m.domainProof = dp } }
@@ -140,28 +165,33 @@ func WithSNIFallback(fn func(*tls.ClientHelloInfo) (*tls.Certificate, error)) Op
 // Manager orchestrates certificate lifecycle state, ACME orders, challenges,
 // background renewals, and lock-free runtime SNI serving.
 type Manager struct {
-	store             Store
-	issuer            Issuer
-	dnsProp           DNSPropagator
-	leaser            Leaser
-	domainProof       DomainProof
-	deployHook        DeployHookFunc
-	auditHook         AuditHook
-	challengeHook     ChallengeHook
-	periodicRegistrar PeriodicRegistrar
-	ssrfPolicy        ssrf.Policy
-	trustedRoots      *x509.CertPool
-	allowLoopback     bool
-	allowPlainHTTP    bool
-	hostStack         NetworkStack
-	nowFn             func() time.Time
-	syncInterval      time.Duration
-	renewInterval     time.Duration
-	pollInterval      time.Duration
-	tlsALPNEnabled    bool
-	bootstrapSelf     bool
-	logger            *slog.Logger
-	sniFallback       func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+	store                objstore.Store
+	storeScope           string
+	maxBundleVersions    int
+	maxBundleVersionsSet bool
+	issuer               Issuer
+	dnsProp              DNSPropagator
+	leaseStore           objstore.LeaseStore
+	leaseStoreSet        bool
+	nodeID               string
+	domainProof          DomainProof
+	deployHook           DeployHookFunc
+	auditHook            AuditHook
+	challengeHook        ChallengeHook
+	periodicRegistrar    PeriodicRegistrar
+	ssrfPolicy           ssrf.Policy
+	trustedRoots         *x509.CertPool
+	allowLoopback        bool
+	allowPlainHTTP       bool
+	hostStack            NetworkStack
+	nowFn                func() time.Time
+	syncInterval         time.Duration
+	renewInterval        time.Duration
+	pollInterval         time.Duration
+	tlsALPNEnabled       bool
+	bootstrapSelf        bool
+	logger               *slog.Logger
+	sniFallback          func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 
 	sniStore   *tlsstore.Store
 	broker     *RunBroker
@@ -173,7 +203,7 @@ type Manager struct {
 	nextValidityChange time.Time
 	state              managerState
 	startDone          chan struct{}
-	shutdownDone       chan struct{}
+	shutdown           lifecycle.Shutdown
 	cancel             context.CancelFunc
 	wg                 sync.WaitGroup
 	maintenanceMu      sync.Mutex
@@ -187,18 +217,24 @@ var _ TLSProvider = (*Manager)(nil)
 
 // New constructs a Manager with sensible defaults.
 func New(opts ...Option) (*Manager, error) {
+	nodeID, err := cryptox.RandomID("node_")
+	if err != nil {
+		return nil, err
+	}
 	m := &Manager{
-		store:         NewMemoryStore(),
-		leaser:        NoopLeaser{},
-		nowFn:         func() time.Time { return time.Now().UTC() },
-		syncInterval:  defaultSyncInterval,
-		renewInterval: defaultRenewInterval,
-		pollInterval:  defaultPollInterval,
-		logger:        slog.Default(),
-		sniStore:      tlsstore.NewStore(),
-		broker:        NewRunBroker(),
-		tlsLookups:    make(chan struct{}, maxTLSLookups),
-		serving:       make(map[string]servingRecord),
+		store:             memory.New(),
+		storeScope:        objstore.DefaultScope,
+		maxBundleVersions: DefaultMaxBundleVersions,
+		nodeID:            nodeID,
+		nowFn:             func() time.Time { return time.Now().UTC() },
+		syncInterval:      defaultSyncInterval,
+		renewInterval:     defaultRenewInterval,
+		pollInterval:      defaultPollInterval,
+		logger:            slog.Default(),
+		sniStore:          tlsstore.NewStore(),
+		broker:            NewRunBroker(),
+		tlsLookups:        make(chan struct{}, maxTLSLookups),
+		serving:           make(map[string]servingRecord),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -208,8 +244,19 @@ func New(opts ...Option) (*Manager, error) {
 	if m.store == nil {
 		return nil, fmt.Errorf("%w: store cannot be nil", ErrValidation)
 	}
-	if m.leaser == nil {
-		m.leaser = NoopLeaser{}
+	if m.storeScope == "" {
+		m.storeScope = objstore.DefaultScope
+	}
+	if err := (objstore.Key{Scope: m.storeScope, Kind: CollCerts, Name: "check"}).Validate(); err != nil {
+		return nil, fmt.Errorf("%w: invalid store scope", ErrValidation)
+	}
+	if m.maxBundleVersions < 0 {
+		return nil, fmt.Errorf("%w: max bundle versions must be non-negative", ErrValidation)
+	}
+	if !m.leaseStoreSet {
+		if ls, ok := objstore.LeaseStoreOf(m.store); ok {
+			m.leaseStore = ls
+		}
 	}
 	if m.sniFallback != nil {
 		m.sniStore.SetFallback(m.sniFallback)
@@ -371,30 +418,22 @@ func (m *Manager) bindMaintenance(runCtx context.Context, fn func(context.Contex
 // awaits the same cleanup on repeated calls. Create a new Manager to restart.
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
-	if m.shutdownDone == nil {
+	if m.state != managerClosed {
 		m.state = managerClosed
 		if m.cancel != nil {
 			m.cancel()
 			m.cancel = nil
 		}
 		m.broker.Close()
-		m.shutdownDone = make(chan struct{})
-		done := m.shutdownDone
-		go func() { m.wg.Wait(); m.broker.runs.Wait(); close(done) }()
 	}
-	done := m.shutdownDone
 	m.mu.Unlock()
-	select {
-	case <-done:
+	return m.shutdown.Wait(ctx, func(progress func(string)) error {
+		progress("waiting for background loops")
+		m.wg.Wait()
+		progress("waiting for active runs")
+		m.broker.runs.Wait()
 		return nil
-	default:
-	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	})
 }
 
 func (m *Manager) emitAudit(ctx context.Context, ev AuditEvent) error {

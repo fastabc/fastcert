@@ -2,88 +2,50 @@
 
 English · [中文](storage.zh.md) · [Cookbook](README.md)
 
-FastCert separates **internal state persistence (`Store`)** from **external PEM file publishing (`Publisher` / CLI export)**:
+FastCert separates **internal state persistence (`fastkit/objstore.Store`)** from **external PEM file publishing (`Publisher` / CLI export)**:
 
-- **Internal state ledger (`Store`)**: persists certificate records, adopted certificate chains and private keys (`CertificateBundle`), ACME accounts, crash-safe order checkpoints (`OrderCheckpoint`), and DNS credentials. This is the single source of truth.
+- **Internal state ledger (`objstore.Store`)**: persists certificate records, adopted certificate chains and private keys (`CertificateBundle`), archived bundle versions (default 20 per certificate), ACME accounts, crash-safe order checkpoints (`OrderCheckpoint`), and DNS credentials. This is the single source of truth.
 - **External file publishing (`Publisher` / CLI `certExporter`)**: writes verified PEM materials to host directories for reverse proxies, external processes, or `tlsstore.ServingFileSource`. A deployment hook may publish a verified **candidate** before adoption; a later managed export uses the adopted bundle. File publication alone is not proof that a process loaded the certificate or that the Manager adopted it.
 
 ---
 
-## 1. Internal State Storage (`Store`)
+## 1. Internal State Storage (`fastkit/objstore`)
 
-### Logical Collections
+### Logical Collections (`objstore.Key.Kind`)
 
-`FileStore`, `store/sql`, and `MemoryStore` share 9 logical collections (defined in [`types.go`](../../types.go)):
+All `objstore.Store` backends share 10 logical kinds under `WithStoreScope` (default `objstore.DefaultScope`, defined in [`types.go`](../../types.go)):
 
-| Collection | Constant | Key (`id`) | Purpose |
+| Kind | Constant | Key (`Name`) | Purpose |
 | --- | --- | --- | --- |
 | `certs` | `CollCerts` | `certID` | Certificate spec, issuance metadata, `CurrentGeneration`, and parsed `CertInfo` (`CertificateRecord`) |
-| `bundles` | `CollBundles` | `certID` | Adopted certificate payload: `generation`, `cert_url`, `leaf_pem`, `chain_pem`, `fullchain_pem`, `key_pem`, `info` (`CertificateBundle`) |
+| `bundles` | `CollBundles` | `certID` | Active adopted certificate payload: `generation`, `cert_url`, `leaf_pem`, `chain_pem`, `fullchain_pem`, `key_pem`, `info` (`CertificateBundle`) |
+| `bundle_versions` | `CollBundleVersions` | `<certID>/<20-digit-gen>` | Archived adopted certificate bundle generations (default **20** per certificate via `DefaultMaxBundleVersions`, configurable via `WithMaxBundleVersions` or `Settings.History.MaxBundleVersions`; query with `ListBundleVersions` / `GetBundleVersion` and restore monotonically with `RollbackBundleVersion`) |
 | `accounts` | `CollAccounts` | account key | ACME account registration metadata and private key |
 | `operations` | `CollOperations` | `operationID` | Issuance/renewal runs, candidate bundles, and crash-recovery checkpoints (`Order.Ordering`, `Order.Finalizing`) |
 | `http01` | `CollHTTP01` | token | HTTP-01 challenge responses |
 | `tlsalpn01` | `CollTLSALPN01` | host / IP key | TLS-ALPN-01 challenge certificates |
-| `fences` | `CollFences` | 256 SHA-256 buckets | Concurrent write-transaction serialization fences |
-| `settings` | `CollSettings` | settings key | Global runtime, network stack, and DNS propagation settings |
+| `fences` | `CollFences` | 128-bit SHA-256 hex | Optimistic CAS transaction serialization fences |
+| `settings` | `CollSettings` | settings key | Global runtime, network stack, history retention, and DNS propagation settings |
 | `dns_credentials` | `CollDNSCreds` | credential ID | Persisted DNS-01 provider credentials |
 
-### 1.1 Local Filesystem Store: `FileStore`
+### 1.1 Backends & At-Rest Encryption (`fastkit/objstore`)
 
-Implemented in [`store_file.go`](../../store_file.go) and [`store_file_journal.go`](../../store_file_journal.go).
+FastCert delegates persistence, WAL durability, encryption, and distributed leasing directly to [`github.com/fastabc/fastkit/objstore`](https://github.com/fastabc/fastkit) and [`store_tx.go`](../../store_tx.go):
 
-#### Directory and File Layout
+- **`objstore/memory`** (`memory.New()`): default in-memory store for tests and ephemeral workloads.
+- **`objstore/file`** (`file.Open(absDir, file.Options{})`): durable single-node storage combining an atomic checkpoint (`snapshot.json`) with an append-only CRC32C binary WAL (`wal/`), enforcing a private `0700` non-symlink directory and an exclusive directory lock. Unconfirmed post-write durability errors (`objstore.ErrCommitUncertain`) are translated to `fastcert.ErrCommitPending`; callers must reconcile through the store before retrying.
+- **`objstore/etcd`**: optional distributed HA store and `objstore.LeaseStore` for multi-replica deployments. `Manager` automatically discovers `objstore.LeaseStore` via `objstore.LeaseStoreOf(store)` (or accepts `WithLeaseStore`).
+- **Transparent AES-256-GCM Encryption (`objstore/encrypted.Wrap`)**: wrap any `objstore.Store` with `encrypted.Policy{Scope: ..., ProtectAll: true, Keys: keyRing}` backed by `cryptox.StaticKeyRing`, `cryptox.OpenFileKeyRing`, or `cryptox.CachedKeyRing`. Ciphertext AAD binds `(policy.Scope, Key.Scope, Key.Kind, Key.Name, KeyID)`, preventing cross-collection/cross-deployment replay while preserving zero-decryption `ListMeta` and online `encrypted.Rekey`.
+- **Read-Only Diagnostics (`fastcert.NewReadOnlyStore`)**: wraps any `objstore.Store` so every mutating and lease operation fails closed with `ErrForbidden` while read operations remain available.
 
-The root directory uses mode `0700` (and must satisfy `fsx.OperatorManaged`). Both collection directory names and record filenames are **lowercase hex-encoded**, and record files use mode `0600` (16 MiB max per envelope):
+### 1.2 Archived Bundle Versions (Default 20)
 
-```text
-<state_dir>/
-├── .fastcert.lock                      # Exclusive lock file (OwnerOnly)
-├── .fastcert-journal/                  # Multi-record redo journal (0700)
-│   └── committed/manifest.json         # Committed transaction manifest (0600, 64 MiB max)
-├── 6365727473/                         # hex("certs")
-│   └── <hex(certID)>.json              # CertificateRecord envelope (0600)
-├── 62756e646c6573/                     # hex("bundles")
-│   └── <hex(certID)>.json              # CertificateBundle envelope (0600, includes private key)
-└── ...                                 # Other collection directories
-```
+Implemented in [`bundle_versions.go`](../../bundle_versions.go).
 
-#### Record Envelope and At-Rest Encryption
-
-Each `.json` file stores a `fileEnvelope`:
-
-```json
-{
-  "collection": "bundles",
-  "id": "example.com",
-  "updated_at_ms": 1700000000000,
-  "revision": 3,
-  "encrypted": true,
-  "ciphertext": "..."
-}
-```
-
-- **With a `Sealer`** (for example [`SecretBoxSealer`](../../sealer_default.go), versioned AES-256-GCM): payloads are sealed into `ciphertext` with AEAD AAD bound to `fastcert_file/<len(collection)>:<collection>/<id>` to prevent cross-collection or cross-ID record swapping.
-- **Without a `Sealer`**: raw payload bytes are stored in `plaintext` (Base64-encoded by JSON) with `encrypted: false`. Opening encrypted records without a `Sealer` fails explicitly rather than silently overwriting or resetting revisions.
-
-#### Atomic Commits, Crash Recovery, and Read-Only Diagnostics
-
-- Multi-record transactions seal and self-verify every mutated record, atomically commit `.fastcert-journal/committed/manifest.json` via `fsx.StageDir`, apply each record via `.record-<nonce>` (`0600`) + `fsync` + atomic rename, and then atomically retire and remove the journal entry.
-- Every normal locked operation runs `recoverJournal` first to replay any pending committed manifest before reading or writing records.
-- If a commit decision's durability or replay cannot be completed, `FileStore` returns `ErrCommitPending`. Callers must re-read through the store to reconcile state rather than treating it as rolled back or repeating external side effects.
-- Older binaries that do not understand `.fastcert-journal` **must not** co-open or downgrade a store with pending recovery.
-- Use `NewReadOnlyFileStore(dir, sealer)` for inspection/diagnosis: it never creates files, never replays journals, forbids mutations, and reports pending recovery as `ErrCommitPending`.
-
-### 1.2 SQL Database Store: `store/sql`
-
-Implemented in [`store/sql/schema.go`](../../store/sql/schema.go), [`store/sql/store.go`](../../store/sql/store.go), and [`store/sql/lease.go`](../../store/sql/lease.go).
-
-- Built purely on standard-library `database/sql`, supporting `DialectSQLite` (default), `DialectPostgres`, and `DialectMySQL`. New MySQL ledger and lease tables use byte-exact `VARBINARY` keys rather than a case-insensitive text collation. `Migrate` creates missing tables, not a conversion of existing column types; verify any existing schema separately before using it.
-- **Ledger table** (default `fastcert_ledger`, configurable via `WithTableName`):
-  - Columns: `collection`, `id`, `ciphertext`, `updated_at_ms`, `revision`; primary key `(collection, id)`.
-  - With a `Sealer`, values are AEAD-sealed with default AAD `<table>/<len(collection)>:<collection>/<id>` (overridable via `WithAADFunc`). Without a `Sealer`, values fall back to standard Base64 encoding (non-sensitive tests only).
-  - Transactions serialize concurrent writers in-database by fencing into 256 SHA-256 buckets in `CollFences`.
-- **Optional distributed lease table** (default `fastcert_ledger_leases`, created via `MigrateLeases` and used by `NewLeaser`):
-  - Columns: `name` (primary key), `owner`, `expires_at_ms`, for multi-replica maintenance leadership. The physical `owner` column stores the per-acquisition lease token; the configured replica identity is reported by the lease object.
+- Every adopted certificate generation is archived atomically alongside the active bundle in `CollBundleVersions` under `<certID>/<20-digit-generation>`.
+- By default (`DefaultMaxBundleVersions = 20`), the 20 most recent generations per certificate are retained and older generations are pruned automatically. Tune per manager via `WithMaxBundleVersions(n)` (pass `0` to disable) or globally via `Settings.History.MaxBundleVersions`.
+- `ListBundleVersions(ctx, certID)` returns summaries newest-first without private keys; `GetBundleVersion(ctx, certID, gen, includeKey)` retrieves a specific generation; `RollbackBundleVersion(ctx, certID, gen)` validates and promotes a historical bundle as `CurrentGeneration + 1` (keeping generation numbers strictly monotonic), updates SNI serving, and emits a `certificate.rollback` audit event.
+- Deleting a certificate removes all of its archived bundle versions in the same fenced transaction.
 
 ---
 
@@ -131,7 +93,7 @@ Implemented in [`publisher/flat.go`](../../publisher/flat.go).
 
 Implemented in [`cmd/fastcert/internal/cli/config.go`](../../cmd/fastcert/internal/cli/config.go), [`manager.go`](../../cmd/fastcert/internal/cli/manager.go), and [`output.go`](../../cmd/fastcert/internal/cli/output.go).
 
-- Default `--path` is `.fastcert`; the internal `FileStore` lives at `<path>/state/` (optionally encrypted via `--sealer-key-file` or `--sealer-key-env`).
+- Default `--path` is `.fastcert`; the internal `objstore/file` state lives at `<path>/state/` (optionally wrapped with `objstore/encrypted` via `--sealer-key-file` or `--sealer-key-env`).
 - Export directory `--out` defaults to `--path` and supports `--layout lego|flat|versioned`:
   - **`lego` (CLI default)**: writes to `<out>/certificates/` (`0700`, wildcard `*` sanitized to `_`):
     - `<base>.crt` (`0644`, fullchain PEM)
@@ -147,7 +109,7 @@ Implemented in [`cmd/fastcert/internal/cli/config.go`](../../cmd/fastcert/intern
 
 - **Embedded `https` ACME mode** ([`https/acme.go`](../../https/acme.go), [`https/acme_settings.go`](../../https/acme_settings.go)):
   - Requires absolute `StateDir` and `SealKeyFile` paths and holds an exclusive directory lock on `StateDir`.
-  - Persists certificates only in the encrypted `FileStore` and updates in-memory TLS slots through `DeployHook` without exporting plaintext PEM files to disk.
+  - Persists certificates only in the encrypted `objstore/file` state and updates in-memory TLS slots through `DeployHook` without exporting plaintext PEM files to disk.
 - **Disk PEM consumer (`tlsstore.OpenServingFileSource`)** ([`tlsstore/serving_file.go`](../../tlsstore/serving_file.go)):
   - Consumes regular files in one directory (`CertPath` / `KeyPath`) or atomic `current -> versions/<id>` rotations under a stable `RootDir` managed by `VersionedPublisher`.
   - Polls and validates every 10 minutes by default; invalid replacements keep the last verified chain active until a chain member expires.
@@ -157,11 +119,11 @@ Implemented in [`cmd/fastcert/internal/cli/config.go`](../../cmd/fastcert/intern
 ## 4. Operations, Backup, and Recovery
 
 1. **Primary backup targets**:
-   - Back up the `Store` (`FileStore` directory or SQL ledger table) together with the **`Sealer` master key** (stored separately from the data backup).
+   - Back up the `objstore` backend (`objstore/file` directory containing `snapshot.json` + `wal/`, or `etcd` snapshot) together with the **`cryptox.KeyRing` master key(s)** (stored separately from the data backup).
    - Exported PEM directories (`lego`/`flat`/`versioned`) are derived artifacts and can be regenerated from adopted ledger bundles (`fastcert export` or publisher re-run).
-2. **`FileStore` backup consistency**:
-   - Quiesce writers or use filesystem-level snapshots so `.fastcert-journal/` and collection directories come from a consistent point in time.
-3. **`Sealer` key custody**:
-   - Enable `SecretBoxSealer` in production with a 32-byte key stored in a KMS or restricted key file. Losing the sealer key makes existing encrypted bundles, ACME accounts, and DNS credentials unrecoverable.
+2. **`objstore/file` backup consistency**:
+   - Quiesce writers (or call `Compact()` / close the store) or use filesystem-level snapshots so `snapshot.json` and `wal/` come from a consistent point in time.
+3. **Encryption key custody**:
+   - Wrap production stores with `objstore/encrypted.Wrap` (`ProtectAll: true`) using a 32-byte key stored in a KMS or restricted key file (`cryptox.OpenFileKeyRing` / `cryptox.StaticKeyRing`). Losing the active/historical key makes existing encrypted bundles, archived versions, ACME accounts, and DNS credentials unrecoverable.
 4. **Permission baseline**:
-   - Keep `FileStore` roots, `versions/`, and publication directories operator-owned (`0700`); keep state records, journal manifests, and exported private keys `0600` (`0640` is accepted only where a consumer such as `tlsstore.ServingFileSource` explicitly uses a trusted service group).
+   - Keep `objstore/file` roots, `versions/`, and publication directories operator-owned (`0700`); keep snapshots, WAL segments, and exported private keys `0600` (`0640` is accepted only where a consumer such as `tlsstore.ServingFileSource` explicitly uses a trusted service group).

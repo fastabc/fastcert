@@ -9,15 +9,16 @@ import (
 	"time"
 )
 
-// HistoryConfig bounds retained operation history per certificate.
+// HistoryConfig bounds retained operation history and bundle versions per certificate.
 type HistoryConfig struct {
-	RetainDays int `json:"retain_days,omitempty" yaml:"retain_days,omitempty"`
-	MaxRuns    int `json:"max_runs_per_cert,omitempty" yaml:"max_runs_per_cert,omitempty"`
+	RetainDays        int `json:"retain_days,omitempty" yaml:"retain_days,omitempty"`
+	MaxRuns           int `json:"max_runs_per_cert,omitempty" yaml:"max_runs_per_cert,omitempty"`
+	MaxBundleVersions int `json:"max_bundle_versions,omitempty" yaml:"max_bundle_versions,omitempty"`
 }
 
 // ListRuns returns persisted operations for certID sorted newest-first.
 func (m *Manager) ListRuns(ctx context.Context, certID string) ([]Operation, error) {
-	rows, err := m.store.List(ctx, CollOperations)
+	rows, err := m.ledger().List(ctx, CollOperations)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +44,7 @@ func (m *Manager) ListRuns(ctx context.Context, certID string) ([]Operation, err
 // GetRun returns one persisted operation by its operation ID.
 func (m *Manager) GetRun(ctx context.Context, runID string) (Operation, error) {
 	var op Operation
-	if err := getJSON(ctx, m.store, CollOperations, runID, &op); err != nil {
+	if err := getJSON(ctx, m.ledger(), CollOperations, runID, &op); err != nil {
 		return Operation{}, err
 	}
 	return sanitizeOperationForRead(op), nil
@@ -76,7 +77,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 	}
 	retain := time.Duration(settings.History.RetainDays) * 24 * time.Hour
 	maxRuns := settings.History.MaxRuns
-	rows, err := m.store.List(ctx, CollOperations)
+	rows, err := m.ledger().List(ctx, CollOperations)
 	if err != nil {
 		return err
 	}
@@ -97,7 +98,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 		sort.Slice(ops, func(i, j int) bool { return ops[i].StartedAt.After(ops[j].StartedAt) })
 		for i, op := range ops {
 			if (maxRuns > 0 && i >= maxRuns) || (retain > 0 && !op.FinishedAt.IsZero() && op.FinishedAt.Before(cutoff)) {
-				if err := m.store.WithTx(ctx, func(tx Tx) error {
+				if err := m.withTx(ctx, func(tx *storeTx) error {
 					if err := tx.Fence(ctx, "cert:"+op.CertID); err != nil {
 						return err
 					}

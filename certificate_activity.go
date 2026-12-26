@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/fastabc/fastkit/objstore"
 )
 
 // CertificateActivity is a read-only observation, not authority to start,
@@ -82,18 +84,18 @@ func (m *Manager) LatestActivities(ctx context.Context, certs []CertificateRecor
 		}
 		found := make(map[string]observedRun, len(ids))
 		if len(ids) != 0 {
-			rows, err := getBatch(ctx, m.store, CollOperations, ids)
+			rows, err := getBatch(ctx, m.store, m.storeScope, CollOperations, ids)
 			if err != nil {
 				return nil, err
 			}
 			for _, row := range rows {
-				if row.Collection != CollOperations || !want[row.ID] {
+				if row.Key.Normalized().Scope != m.storeScope || row.Key.Kind != CollOperations || !want[row.Key.Name] {
 					return nil, ErrConflict
 				}
-				delete(want, row.ID) // rejects duplicate and out-of-request rows
+				delete(want, row.Key.Name) // rejects duplicate and out-of-request rows
 				var op observedRun
-				if unmarshalJSON(row.Data, &op) == nil && op.OperationID == row.ID {
-					found[row.ID] = op
+				if unmarshalJSON(row.Data, &op) == nil && op.OperationID == row.Key.Name {
+					found[row.Key.Name] = op
 				}
 			}
 		}
@@ -104,17 +106,24 @@ func (m *Manager) LatestActivities(ctx context.Context, certs []CertificateRecor
 	return out, nil
 }
 
-func getBatch(ctx context.Context, s Store, collection string, ids []string) ([]Record, error) {
-	if b, ok := s.(interface {
-		GetMany(context.Context, string, []string) ([]Record, error)
-	}); ok {
-		return b.GetMany(ctx, collection, ids)
+func getBatch(ctx context.Context, s objstore.Store, scope, collection string, ids []string) ([]objstore.Object, error) {
+	if b, ok := s.(BatchGetter); ok {
+		keys := make([]objstore.Key, len(ids))
+		for i, id := range ids {
+			keys[i] = objstore.Key{Scope: scope, Kind: collection, Name: id}
+		}
+		rows, err := b.GetMany(ctx, keys)
+		if err != nil {
+			return nil, translateStoreErr(err)
+		}
+		return rows, nil
 	}
-	return collectBatch(ctx, ids, func(id string) (Record, error) { return s.Get(ctx, collection, id) })
+	adapter := storeAdapter{store: s, scope: scope}
+	return collectBatch(ctx, ids, func(id string) (objstore.Object, error) { return adapter.Get(ctx, collection, id) })
 }
 
-func collectBatch(ctx context.Context, ids []string, get func(string) (Record, error)) ([]Record, error) {
-	out := make([]Record, 0, len(ids))
+func collectBatch(ctx context.Context, ids []string, get func(string) (objstore.Object, error)) ([]objstore.Object, error) {
+	out := make([]objstore.Object, 0, len(ids))
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err

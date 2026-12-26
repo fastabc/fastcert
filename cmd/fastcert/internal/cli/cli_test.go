@@ -22,6 +22,8 @@ import (
 	"github.com/fastabc/fastcert/dns/libdns/netlify"
 	"github.com/fastabc/fastcert/dns/libdns/oraclecloud"
 	"github.com/fastabc/fastcert/dns/libdns/route53"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/file"
 )
 
 func initAllTestProviders(t *testing.T) {
@@ -309,11 +311,15 @@ func TestRegistrarFailureClosesSealer(t *testing.T) {
 	t.Setenv("TEST_FASTCERT_SEALER_KEY", strings.Repeat("ab", 32))
 	var captured *fastcert.Manager
 	stateRoot := t.TempDir()
-	store, err := fastcert.NewFileStore(filepath.Join(stateRoot, "state"), nil)
+	store, err := file.Open(filepath.Join(stateRoot, "state"), file.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.List(t.Context(), fastcert.CollCerts); err != nil {
+	if _, err := store.List(t.Context(), objstore.Range{Scope: objstore.DefaultScope, Kind: fastcert.CollCerts}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	code, _, stderr := runCLI(t, []string{
@@ -326,7 +332,7 @@ func TestRegistrarFailureClosesSealer(t *testing.T) {
 		t.Fatal("expected registrar failure")
 	}
 	if _, err := captured.UpdateSettings(t.Context(), fastcert.DefaultSettings()); err == nil || !errors.Is(err, fastcert.ErrForbidden) && !strings.Contains(err.Error(), "closed") {
-		t.Fatalf("expected closed sealer, got %v", err)
+		t.Fatalf("expected closed/read-only store, got %v", err)
 	}
 }
 

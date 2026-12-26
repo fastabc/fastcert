@@ -12,7 +12,7 @@
 
 ## 2. 集中签发与只读 PEM 消费
 
-不使用共享 SQL 的集群可指定一个单签发进程。使用根模块 Manager，或由宿主 timer 定期运行 CLI 续签。通过 `publisher.VersionedPublisher` 导出到固定的、经运维授权的目标，使用 `baseDir/<id>/current/{fullchain.pem,privkey.pem}` 布局。仅向确实需要私钥的 TLS 服务进程分发；内部账本和 seal key 保留于签发节点。采纳后发布新版本、安装到远端是不同操作；采用经过认证的传输，在远端完整发布新版本后才切换 `current`。Publisher 自身不负责跨机分发。
+不使用共享分布式 `objstore` 的集群可指定一个单签发进程。使用根模块 Manager，或由宿主 timer 定期运行 CLI 续签。通过 `publisher.VersionedPublisher` 导出到固定的、经运维授权的目标，使用 `baseDir/<id>/current/{fullchain.pem,privkey.pem}` 布局。仅向确实需要私钥的 TLS 服务进程分发；内部账本和 seal key 保留于签发节点。采纳后发布新版本、安装到远端是不同操作；采用经过认证的传输，在远端完整发布新版本后才切换 `current`。Publisher 自身不负责跨机分发。
 
 若 Manager 需要部署验收，使用 `WithDeployHook` 和已授权目标，确认实际安装了对应候选版本且持久发布成功，才返回 operation ID、generation、SHA-256 fingerprint 严格匹配的 `DeployReceipt`；不能在任务刚入队时确认。部署失败保留候选证书供恢复重试，而不是浪费另一次 CA 订单。`Stage`/`Promote`/`Prune`、单调版本发布、权限及提交不确定的处理详见[存储与发布](storage.zh.md)。 未确认的部署在变更发布目标前需显式对账或重置，历史责任证据仍被保留。
 
@@ -49,11 +49,11 @@ HTTP/TLS 排空前保留证书源，使用 `Ready()` / `ReadyFor(host)` 检查�
 
 证书与私钥必须是同目录下不同的绝对路径常规文件，位于可信且稳定的 root 内。Unix 私钥权限为 0400/0600，或可信服务组 0440/0640；禁止不可信用户写目录，同时保证合法读者能访问所需路径。完整 SAN、服务端证书用途及证书链使用系统根或显式信任根验证。新版本验证失败保留最后可用版本，直到其服务证书路径过期；新完整握手使用已采纳的新版本，不中断已有连接。对于只在启动时读取 PEM 的第三方进程，仍需要该应用自己的重载机制。
 
-## 3. 共享 SQL：协调多个 Manager
+## 3. 共享分布式 `objstore`：协调多个 Manager
 
-需要跨副本原生证书管理时，使用共享的 PostgreSQL 或 MySQL 数据库（SQLite 适用于本地存储），宿主提供 `database/sql` 驱动。以 PostgreSQL 为例，调用 `sqlstore.New(db, sealer, sqlstore.WithDialect(sqlstore.DialectPostgres))` 和 `sqlstore.NewLeaser(db, sqlstore.WithLeaseDialect(sqlstore.DialectPostgres))`，检查两者返回错误。启动副本前在授权的 schema 初始化流程中执行两个对象各自的 `Migrate(ctx)`。各副本使用相同账本/租约表名、方言、Sealer 密钥环与签发器配置，并注入 `WithStore(store)` / `WithLeaser(leaser)`。同步时钟并使用相互兼容的软件版本。
+需要跨副本原生证书管理时，可使用共享分布式 `fastkit/objstore` 后端（例如 `github.com/fastabc/fastkit/objstore/etcd`），并在外层通过 `github.com/fastabc/fastkit/objstore/encrypted.Wrap` 与共享 `cryptox.KeyRing` 启用静态加密。各副本使用相同的 `WithStore(store)`、`WithStoreScope(...)`、加密域/密钥环及签发器配置；`Manager` 会自动通过 `objstore.LeaseStoreOf(store)` 发现底层 `objstore.LeaseStore`（也可通过 `WithLeaseStore(ls)` 显式指定）。同步时钟并使用相互兼容的软件版本。
 
-定期续签维护回调会获取并续期带围栏的维护租约，失租时取消维护；逐证书事务围栏保护运行。各副本同步存储变更（默认 15 s），刷新已采纳的内存快照，元数据没有变化时无需解密证书 Bundle。共享数据库和租约**不等于**自动完成 ACME 挑战路由，也不代表所有节点证书瞬间更新。适合时优先用 DNS-01 与统一授权的 DNS 驱动配置；HTTP-01/TLS-ALPN-01 需要正确安排路由，让可处理对应挑战并共享状态的服务接收请求。手动直接调用 `Issue`/`RenewDue` 并不执行维护选主。首次主动扫描只能由指定协调者触发，或直接等待注册的带围栏维护回调；不要在每个副本分别直接启动一次扫描。 数据库等待耗尽租约有效期时视为失租，而非续期成功。
+定期续签维护回调会获取并续期分布式维护租约，失租时取消维护；逐证书的乐观 CAS 与围栏键事务保护跨节点并发写入。各副本同步存储变更（默认 15 s），刷新已采纳的内存快照，元数据没有变化时无需解密证书 Bundle。共享存储和租约**不等于**自动完成 ACME 挑战路由，也不代表所有节点证书瞬间更新。适合时优先用 DNS-01 与统一授权的 DNS 驱动配置；HTTP-01/TLS-ALPN-01 需要正确安排路由，让可处理对应挑战并共享状态的服务接收请求。手动直接调用 `Issue`/`RenewDue` 并不执行维护选主。首次主动扫描只能由指定协调者触发，或直接等待注册的带围栏维护回调；不要在每个副本分别直接启动一次扫描。
 
 ## 4. 运维检查及故障处理
 

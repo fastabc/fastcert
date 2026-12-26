@@ -11,10 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/file"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 func exactReceipt(req DeployRequest) DeployReceipt {
@@ -24,22 +29,18 @@ func exactReceipt(req DeployRequest) DeployReceipt {
 func TestExpiredExecutorCannotAdoptOrOverwriteSuccessor(t *testing.T) {
 	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
-			var s1, s2 Store
+			var store objstore.Store
 			if kind == "file" {
-				dir := t.TempDir()
-				var err error
-				s1, err = NewFileStore(dir, nil)
+				fs, err := file.Open(filepath.Join(t.TempDir(), "state"), file.Options{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				s2, err = NewFileStore(dir, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
+				defer fs.Close()
+				store = fs
 			} else {
-				s1 = NewMemoryStore()
-				s2 = s1
+				store = memory.New()
 			}
+			s1, s2 := store, store
 			var now atomic.Int64
 			now.Store(time.Now().UTC().UnixNano())
 			clock := func() time.Time { return time.Unix(0, now.Load()).UTC() }
@@ -216,7 +217,7 @@ func TestCandidateExpirySpecMismatchAndMaterialTransfer(t *testing.T) {
 			if i == 10 && (err != nil || op.State != StateAdopted) {
 				t.Fatal("last retry failed", err)
 			}
-			rows, err := m.store.List(t.Context(), CollOperations)
+			rows, err := m.ledger().List(t.Context(), CollOperations)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -255,10 +256,10 @@ func TestLegacyCandidateRequiresReviewAndReset(t *testing.T) {
 	b.Generation = 1
 	op := Operation{CertID: rec.ID, OperationID: "old", Generation: 1, State: StateDeployFailed, Candidate: &b}
 	rec.LastRunID = op.OperationID
-	if err := putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
-	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollOperations, op.OperationID, op); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Issue(ctx, rec.ID, IssueOptions{}); !errors.Is(err, ErrCandidateNeedsReview) {
@@ -283,13 +284,14 @@ func TestDeploymentTargetChangeRequiresReconciliationReview(t *testing.T) {
 	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			var store Store = NewMemoryStore()
+			var store objstore.Store = memory.New()
 			if kind == "file" {
-				var err error
-				store, err = NewFileStore(t.TempDir(), nil)
+				fs, err := file.Open(filepath.Join(t.TempDir(), "state"), file.Options{})
 				if err != nil {
 					t.Fatal(err)
 				}
+				defer fs.Close()
+				store = fs
 			}
 			oldTarget := DeployConfig{FullchainFile: "old/fullchain.pem", KeyFile: "old/privkey.pem"}
 			newTarget := DeployConfig{FullchainFile: "new/fullchain.pem", KeyFile: "new/privkey.pem"}
@@ -362,7 +364,7 @@ func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
 	}
 	bad := b
 	bad.Info.SHA256Fingerprint = "synthetic wrong fingerprint"
-	if err := putJSON(ctx, m.store, CollBundles, "b", bad); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollBundles, "b", bad); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Refresh(ctx); err == nil {
@@ -385,7 +387,7 @@ func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
 	if _, err := m.LookupCertificate(&tls.ClientHelloInfo{ServerName: "b.example.test"}); err != nil {
 		t.Fatal("unrelated last-good lost", err)
 	}
-	if err := putJSON(ctx, m.store, CollBundles, "b", b); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollBundles, "b", b); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.SyncIfChanged(ctx); err != nil {
@@ -396,7 +398,7 @@ func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec.CurrentGeneration++
-	if err := putJSON(ctx, m.store, CollCerts, "b", rec); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollCerts, "b", rec); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Refresh(ctx); err == nil {
@@ -575,10 +577,10 @@ func TestEmbeddedRenewalUsesPresentedChainWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = putJSON(ctx, m.store, CollCerts, rec.ID, rec); err != nil {
+	if err = putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
-	if err = putJSON(ctx, m.store, CollBundles, rec.ID, CertificateBundle{Generation: 1, FullchainPEM: chain, KeyPEM: keyPEM, Info: rec.CurrentInfo}); err != nil {
+	if err = putJSON(ctx, m.ledger(), CollBundles, rec.ID, CertificateBundle{Generation: 1, FullchainPEM: chain, KeyPEM: keyPEM, Info: rec.CurrentInfo}); err != nil {
 		t.Fatal(err)
 	}
 	has := func() bool {
@@ -598,7 +600,7 @@ func TestEmbeddedRenewalUsesPresentedChainWindow(t *testing.T) {
 	}
 	// A transiently unreadable bundle keeps the same verified serving slot and
 	// must retain its chain validity window for renewal, not Fall back to leaf dates.
-	if err = m.store.Delete(ctx, CollBundles, rec.ID); err != nil {
+	if err = m.ledger().Delete(ctx, CollBundles, rec.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err = m.Refresh(ctx); err == nil || !has() {
@@ -651,10 +653,10 @@ func TestStoredCertificateRequiresCurrentIdentityAndVersions(t *testing.T) {
 			case "issuance version":
 				rec.IssuanceVersion = ""
 			}
-			if e = putJSON(ctx, m.store, CollCerts, "guard", rec); e != nil {
+			if e = putJSON(ctx, m.ledger(), CollCerts, "guard", rec); e != nil {
 				t.Fatal(e)
 			}
-			row, e := m.store.Get(ctx, CollCerts, "guard")
+			row, e := m.ledger().Get(ctx, CollCerts, "guard")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -669,7 +671,7 @@ func TestStoredCertificateRequiresCurrentIdentityAndVersions(t *testing.T) {
 				if e := check(); e == nil || errors.Is(e, ErrNotFound) {
 					t.Fatalf("%s silently accepted or ignored invalid persisted record: %v", name, e)
 				}
-				after, e := m.store.Get(ctx, CollCerts, "guard")
+				after, e := m.ledger().Get(ctx, CollCerts, "guard")
 				if e != nil || after.Revision != row.Revision || string(after.Data) != string(row.Data) {
 					t.Fatalf("%s rewrote malformed record", name)
 				}

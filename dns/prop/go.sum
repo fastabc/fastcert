@@ -2,6 +2,8 @@ github.com/fastabc/fastcert v0.2.0 h1:L1YW69MN7SHE61MsUbJrJZEAbN6bG0e92BBGVbbohI
 github.com/fastabc/fastcert v0.2.0/go.mod h1:fOwgK5tevqKn7SqoyWHhmNEA2c/vdOHzljSIjAQDjIY=
 github.com/fastabc/fastkit v0.2.0 h1:i3pkNS7gCsezY1vpruF4NpZHf4Y66HI92GSJ3WwMdsk=
 github.com/fastabc/fastkit v0.2.0/go.mod h1:F1nXxo0kLKY2A9J5jXUOxckqTHCZkh8J1WG9mSzOkr4=
+github.com/fastabc/fastkit v0.3.0 h1:PRa0itTSyfLYgzr/BQqTyer9VrLQVjXMUssax1J3Sfo=
+github.com/fastabc/fastkit v0.3.0/go.mod h1:F1nXxo0kLKY2A9J5jXUOxckqTHCZkh8J1WG9mSzOkr4=
 github.com/miekg/dns v1.1.73 h1:uhT8nJxmTrPJYClxVxTCX+CVn6qnzSiybRk72Z6DgrE=
 github.com/miekg/dns v1.1.73/go.mod h1:RW2Obtfd5NZHvOFe3zYG0W8koWOQtAzyHaLo8vASBuQ=
 golang.org/x/net v0.57.0 h1:K5+3DljvIuDG9/Jv9rvyMywYNFCQ9RSUY6OOTTkT+tE=

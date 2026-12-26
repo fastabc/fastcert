@@ -40,7 +40,7 @@ func (m *Manager) HTTP01Handler() http.Handler {
 			return
 		}
 		var ch httpChallengeEntry
-		if err := getJSON(r.Context(), m.store, CollHTTP01, token, &ch); err != nil {
+		if err := getJSON(r.Context(), m.ledger(), CollHTTP01, token, &ch); err != nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -61,7 +61,7 @@ func (m *Manager) setHTTP01Token(ctx context.Context, owner, host, token, keyAut
 		return ErrConflict
 	}
 	normHost := normalizeChallengeHost(host)
-	return m.store.WithTx(ctx, func(tx Tx) error {
+	return m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "http01:"+token); err != nil {
 			return err
 		}
@@ -83,7 +83,7 @@ func (m *Manager) setHTTP01Token(ctx context.Context, owner, host, token, keyAut
 }
 
 func (m *Manager) clearHTTP01Token(ctx context.Context, owner, token string) error {
-	return m.store.WithTx(ctx, func(tx Tx) error {
+	return m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "http01:"+token); err != nil {
 			return err
 		}
@@ -103,14 +103,14 @@ func (m *Manager) clearHTTP01Token(ctx context.Context, owner, token string) err
 }
 
 func (m *Manager) pruneHTTP01Tokens(ctx context.Context) error {
-	rows, err := m.store.List(ctx, CollHTTP01)
+	rows, err := m.ledger().List(ctx, CollHTTP01)
 	if err != nil {
 		return err
 	}
 	now := m.now()
 	for _, row := range rows {
 		if now.Sub(row.UpdatedAt) > 5*time.Minute {
-			if err := m.clearHTTP01Token(ctx, "", row.ID); err != nil {
+			if err := m.clearHTTP01Token(ctx, "", row.Key.Name); err != nil {
 				return err
 			}
 		}

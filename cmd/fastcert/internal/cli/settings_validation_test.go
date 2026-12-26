@@ -13,6 +13,7 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/cmd/fastcert/internal/cli"
+	"github.com/fastabc/fastkit/objstore/file"
 )
 
 // Exercise CLI flag parsing and fastconf assembly, not just conversion helpers.
@@ -51,15 +52,18 @@ func TestCLIExplicitZeroResetsStoredDNSTimings(t *testing.T) {
 		if code, _, diag := runCLI(t, args, cli.Runtime{}); code != 0 {
 			t.Fatal("self-signed fixture run:", diag)
 		}
-		store, err := fastcert.NewReadOnlyFileStore(filepath.Join(dir, "state"), nil)
+		store, err := file.Open(filepath.Join(dir, "state"), file.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, err := fastcert.New(fastcert.WithStore(store))
+		m, err := fastcert.New(fastcert.WithStore(fastcert.NewReadOnlyStore(store)))
 		if err != nil {
+			_ = store.Close()
 			t.Fatal(err)
 		}
 		s, err := m.GetSettings(t.Context())
+		_ = m.Shutdown(t.Context())
+		_ = store.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,12 +82,13 @@ func TestCLIPreservesOmittedSettingsAndResetsExplicitFields(t *testing.T) {
 	if err := os.WriteFile(config, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := fastcert.NewFileStore(filepath.Join(dir, "state"), nil)
+	store, err := file.Open(filepath.Join(dir, "state"), file.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	mgr, err := fastcert.New(fastcert.WithStore(store))
 	if err != nil {
+		_ = store.Close()
 		t.Fatal(err)
 	}
 	before, err := mgr.UpdateSettings(t.Context(), fastcert.Settings{
@@ -92,15 +97,25 @@ func TestCLIPreservesOmittedSettingsAndResetsExplicitFields(t *testing.T) {
 		PropagationTimeoutSeconds: 91, PollingIntervalSeconds: 7, PropagationDelaySeconds: 23,
 		RecursiveNameservers: []string{"192.0.2.53"},
 	})
+	_ = mgr.Shutdown(t.Context())
+	if cerr := store.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	get := func() fastcert.Settings {
 		t.Helper()
-		m, err := fastcert.New(fastcert.WithStore(store))
+		st, err := file.Open(filepath.Join(dir, "state"), file.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer st.Close()
+		m, err := fastcert.New(fastcert.WithStore(fastcert.NewReadOnlyStore(st)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Shutdown(t.Context())
 		s, err := m.GetSettings(t.Context())
 		if err != nil {
 			t.Fatal(err)

@@ -107,7 +107,7 @@ func (run *flight) beginIssue(ctx context.Context, certID string, opts IssueOpti
 		m.broker.unregisterRun(certID, runID)
 	}
 
-	err = m.store.WithTx(runCtx, func(tx Tx) error {
+	err = m.withTx(runCtx, func(tx *storeTx) error {
 		var err error
 		run.settings, err = readSettings(runCtx, tx)
 		if err != nil {
@@ -130,7 +130,7 @@ func (run *flight) beginIssue(ctx context.Context, certID string, opts IssueOpti
 	return runCtx, done, nil
 }
 
-func (run *flight) accept(ctx context.Context, tx Tx, certID, runID string, opts IssueOptions) error {
+func (run *flight) accept(ctx context.Context, tx *storeTx, certID, runID string, opts IssueOptions) error {
 	// Read the previous run under the same fence that installs its successor.
 	if err := tx.Fence(ctx, "cert:"+certID); err != nil {
 		return err
@@ -400,7 +400,7 @@ func (run *flight) execute(ctx context.Context) (err error) {
 	adopted.ReconcileRequired = false
 	adopted.Order.releaseMaterial()
 
-	if err := m.store.WithTx(ctx, func(tx Tx) error {
+	if err := m.withTx(ctx, func(tx *storeTx) error {
 		latest, saved, err := run.loadOwned(ctx, tx)
 		if err != nil {
 			return err
@@ -423,7 +423,10 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		if err := putJSON(ctx, tx, CollCerts, run.cert.ID, latest); err != nil {
 			return err
 		}
-		return putJSON(ctx, tx, CollOperations, adopted.OperationID, adopted)
+		if err := putJSON(ctx, tx, CollOperations, adopted.OperationID, adopted); err != nil {
+			return err
+		}
+		return m.archiveBundleVersionTx(ctx, tx, run.cert.ID, latest.AdoptedSpec, bundle, now, m.effectiveMaxBundleVersions(run.settings))
 	}); err != nil {
 		return err
 	}

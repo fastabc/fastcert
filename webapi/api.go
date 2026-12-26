@@ -4,15 +4,13 @@ package webapi
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 
-	"github.com/fastabc/fastcert/internal/presentation"
-	"github.com/fastabc/fastkit/jsonx"
-
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastkit/httpx"
+	"github.com/fastabc/fastkit/jsonx"
 )
 
 const maxRequestBytes int64 = 128 << 10
@@ -159,23 +157,28 @@ func writeError(w http.ResponseWriter, err error) {
 	_ = httpx.WriteJSON(w, status, response)
 }
 
+var strictRequestJSONOpts = httpx.WithJSONOptions(jsonx.Options{
+	RequireObject:         true,
+	RejectNull:            true,
+	DuplicateKeys:         jsonx.StructFold,
+	DisallowUnknownFields: true,
+	MaxDepth:              32,
+})
+
 // Strict JSON: exactly one object, bounded even for chunked requests, reject
 // duplicate struct field aliases and unknown storage/runtime fields. Empty
 // issue requests are the only optional body; explicit null remains invalid.
 func decodeBody(w http.ResponseWriter, r *http.Request, dst any, optional bool) bool {
-	if r.ContentLength > maxRequestBytes {
-		_ = httpx.WriteJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
-		return false
+	var err error
+	if optional {
+		err = httpx.DecodeOptionalJSON(w, r, maxRequestBytes, dst, strictRequestJSONOpts)
+	} else {
+		err = httpx.DecodeJSON(w, r, maxRequestBytes, dst, strictRequestJSONOpts)
 	}
-	var reader io.Reader = r.Body
-	if reader == nil {
-		reader = strings.NewReader("")
-	}
-	err := jsonx.DecodeOne(reader, maxRequestBytes, dst, jsonx.Options{RequireObject: true, RejectNull: true, DuplicateKeys: jsonx.StructFold, DisallowUnknownFields: true, MaxDepth: 32})
-	if err == nil || (optional && errors.Is(err, jsonx.ErrEmpty)) {
+	if err == nil {
 		return true
 	}
-	if errors.Is(err, jsonx.ErrTooLarge) {
+	if errors.Is(err, httpx.ErrBodyTooLarge) {
 		_ = httpx.WriteJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
 		return false
 	}

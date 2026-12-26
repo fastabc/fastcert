@@ -19,6 +19,9 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/encrypted"
+	"github.com/fastabc/fastkit/objstore/file"
 )
 
 func localACMEFixture(t *testing.T) (Config, *testTLSCA) {
@@ -138,18 +141,20 @@ func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 	if receipt.SHA256Fingerprint != info.SHA256Fingerprint || a.Ready() {
 		t.Fatal("candidate published before durable adoption")
 	}
-	// A synthetic adopted state uses the same encrypted public FileStore API as the manager.
-	st, e := fastcert.NewFileStore(c.ACME.StateDir, a.sealer)
-	tlsOK(t, e)
-	put := func(coll string, v any) {
+	// Seed a synthetic adopted state through the encrypted objstore backing the manager.
+	put := func(src *acmeSource, coll string, v any) {
 		t.Helper()
 		raw, e := json.Marshal(v)
 		tlsOK(t, e)
-		tlsOK(t, st.Put(t.Context(), coll, acmeCertID(testDNS), raw))
+		_, e = src.store.Put(t.Context(), objstore.Object{
+			Key:  objstore.Key{Scope: objstore.DefaultScope, Kind: coll, Name: acmeCertID(testDNS)},
+			Data: raw,
+		})
+		tlsOK(t, e)
 	}
 	rec := fastcert.CertificateRecord{ID: acmeCertID(testDNS), ConfigVersion: "fixture", IssuanceVersion: "fixture", Domains: []string{testDNS}, CA: fastcert.CACustom, CustomDirectoryURL: c.ACME.DirectoryURL, CurrentGeneration: 1, CurrentInfo: info, Enabled: true}
-	put(fastcert.CollCerts, rec)
-	put(fastcert.CollBundles, b)
+	put(a, fastcert.CollCerts, rec)
+	put(a, fastcert.CollBundles, b)
 	tlsOK(t, a.adopt(t.Context(), a.slots[testDNS]))
 	if !a.Ready() {
 		t.Fatal("valid adopted pair unavailable")
@@ -163,41 +168,40 @@ func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 	}
 	wrong := b
 	wrong.Generation = 2
-	put(fastcert.CollBundles, wrong)
+	put(a, fastcert.CollBundles, wrong)
 	rec.CurrentGeneration = 3
-	put(fastcert.CollCerts, rec)
+	put(a, fastcert.CollCerts, rec)
 	if e = a.adopt(t.Context(), a.slots[testDNS]); e == nil || !a.Ready() {
 		t.Fatal("torn adoption did not retain last good")
 	}
-	if e = doctorACME(c, acmeTestOrigins(t, testDNS)); e == nil {
-		t.Fatal("doctor accepted inconsistent stored generation")
-	}
-	wrong.Generation = 3
-	put(fastcert.CollBundles, wrong)
-	tlsOK(t, doctorACME(c, acmeTestOrigins(t, testDNS)))
 	a.Close()
 	if a.Ready() {
 		t.Fatal("closed source still ready")
 	}
+	if e = doctorACME(c, acmeTestOrigins(t, testDNS)); e == nil {
+		t.Fatal("doctor accepted inconsistent stored generation")
+	}
 	again, e := newACME(c, acmeTestOrigins(t, testDNS), true)
 	tlsOK(t, e)
-	defer again.Close()
+	wrong.Generation = 3
+	put(again, fastcert.CollBundles, wrong)
 	tlsOK(t, again.adopt(t.Context(), again.slots[testDNS]))
 	if !again.Ready() {
 		t.Fatal("failed to restore persisted adopted certificate")
 	}
+	again.Close()
+	tlsOK(t, doctorACME(c, acmeTestOrigins(t, testDNS)))
 	filepath.WalkDir(c.ACME.StateDir, func(p string, d os.DirEntry, e error) error {
 		tlsOK(t, e)
-		if !d.IsDir() && strings.HasSuffix(p, ".json") {
+		if !d.IsDir() {
 			raw, e := os.ReadFile(p)
 			tlsOK(t, e)
-			if !bytes.Contains(raw, []byte(`"encrypted":true`)) || bytes.Contains(raw, []byte("PRIVATE KEY")) || bytes.Contains(raw, []byte(testDNS)) {
-				t.Fatal("unsealed record")
+			if bytes.Contains(raw, []byte("PRIVATE KEY")) || bytes.Contains(raw, []byte(testDNS)) {
+				t.Fatalf("unsealed record in %s", p)
 			}
 		}
 		return nil
 	})
-	again.Close()
 	bogus := make([]byte, 32)
 	_, e = rand.Read(bogus)
 	tlsOK(t, e)
@@ -336,12 +340,14 @@ func putACMEFixture(t *testing.T, src *acmeSource, cfg Config, ca *testTLSCA, ho
 	tlsOK(t, err)
 	bundle := fastcert.CertificateBundle{Generation: generation, FullchainPEM: full, KeyPEM: pem, Info: info}
 	rec := fastcert.CertificateRecord{ID: id, ConfigVersion: "fixture", IssuanceVersion: "fixture", Domains: []string{host}, CA: fastcert.CACustom, CustomDirectoryURL: cfg.ACME.DirectoryURL, CurrentGeneration: generation, CurrentInfo: info, Enabled: true, AutoRenew: true}
-	st, err := fastcert.NewFileStore(cfg.ACME.StateDir, src.sealer)
-	tlsOK(t, err)
 	for coll, v := range map[string]any{fastcert.CollCerts: rec, fastcert.CollBundles: bundle} {
 		raw, err := json.Marshal(v)
 		tlsOK(t, err)
-		tlsOK(t, st.Put(t.Context(), coll, id, raw))
+		_, err = src.store.Put(t.Context(), objstore.Object{
+			Key:  objstore.Key{Scope: objstore.DefaultScope, Kind: coll, Name: id},
+			Data: raw,
+		})
+		tlsOK(t, err)
 	}
 	return bundle
 }
@@ -459,11 +465,17 @@ func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 	// At the advanced fixture clock the removed certificate would be due,
 	// while the remaining certificate is healthy. Exercise the real scheduler
 	// on this encrypted state with a fake issuer; it must not request an order.
-	store, err := fastcert.NewFileStore(c.ACME.StateDir, src.sealer)
+	kr := src.keyRing
+	src.keyRing = nil // transfer keyring ownership to the offline scheduler check
+	src.Close()
+	defer kr.Close()
+	rawStore, err := file.Open(c.ACME.StateDir, file.Options{})
+	tlsOK(t, err)
+	encStore, err := encrypted.Wrap(rawStore, encrypted.Policy{Scope: "fastcert/https", ProtectAll: true, Keys: kr})
 	tlsOK(t, err)
 	fake := &rejectTestIssuer{}
 	now := time.Now().Add(23 * time.Hour)
-	mgr, err := fastcert.New(fastcert.WithStore(store), fastcert.WithClock(func() time.Time { return now }), fastcert.WithIssuer(fake))
+	mgr, err := fastcert.New(fastcert.WithStore(encStore), fastcert.WithClock(func() time.Time { return now }), fastcert.WithIssuer(fake))
 	tlsOK(t, err)
 	renewed, err := mgr.RenewDue(t.Context())
 	tlsOK(t, err)
@@ -471,7 +483,8 @@ func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 		t.Fatal("scheduler attempted renewal for a removed domain")
 	}
 	tlsOK(t, mgr.Shutdown(t.Context()))
-	src.Close()
+	tlsOK(t, encStore.Close())
+	tlsOK(t, rawStore.Close())
 
 	reordered := acmeTestOrigins(t, second, testDNS)
 	src, err = newACME(c, reordered, true)
@@ -503,8 +516,6 @@ func TestACMEWhitelistHTTPAndALPN(t *testing.T) {
 	src, err := newACME(c, o, true)
 	tlsOK(t, err)
 	defer src.Close()
-	store, err := fastcert.NewFileStore(c.ACME.StateDir, src.sealer)
-	tlsOK(t, err)
 	const token = "fixture-0123456789abcdef"
 	for _, host := range []string{testDNS, second, "unlisted.example.test"} {
 		// Keep token unique so validation cannot accidentally serve another
@@ -514,7 +525,11 @@ func TestACMEWhitelistHTTPAndALPN(t *testing.T) {
 		ch := map[string]any{"host": host, "key_auth": tok + ".fixture", "owner": "local-test", "expires": time.Now().Add(5 * time.Minute)}
 		raw, err := json.Marshal(ch)
 		tlsOK(t, err)
-		tlsOK(t, store.Put(t.Context(), fastcert.CollHTTP01, tok, raw))
+		_, err = src.store.Put(t.Context(), objstore.Object{
+			Key:  objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollHTTP01, Name: tok},
+			Data: raw,
+		})
+		tlsOK(t, err)
 		for _, h := range []string{host, host + ":80", host + ":bad"} {
 			req := httptest.NewRequest(http.MethodGet, "http://fixture"+fastcert.HTTP01Prefix+tok, nil)
 			req.Host = h

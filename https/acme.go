@@ -15,10 +15,24 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/issuer/xacme"
-	"github.com/fastabc/fastkit/fsx"
+	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/lifecycle"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/encrypted"
+	"github.com/fastabc/fastkit/objstore/file"
 )
 
 const acmeALPN = fastcert.ACMEProtocol
+
+func hasACMEState(dir string) bool {
+	if st, err := os.Lstat(filepath.Join(dir, "snapshot.json")); err == nil && st.Mode().IsRegular() {
+		return true
+	}
+	if st, err := os.Lstat(filepath.Join(dir, "wal")); err == nil && st.IsDir() {
+		return true
+	}
+	return false
+}
 
 func newACME(c Config, origins Origins, serving bool) (*acmeSource, error) {
 	inputs, e := readACMEInputs(c, origins)
@@ -41,27 +55,36 @@ func newACME(c Config, origins Origins, serving bool) (*acmeSource, error) {
 			src.Close()
 		}
 	}()
-	if serving {
-		src.lock, e = fsx.AcquireDirLock(cfg.StateDir)
-		if e != nil {
-			return nil, errors.New("https: ACME state already in use or cannot be locked")
-		}
-	} else if st, e := os.Lstat(filepath.Join(cfg.StateDir, ".fastcert.lock")); e != nil || !st.Mode().IsRegular() {
+	if !serving && !hasACMEState(cfg.StateDir) {
 		return nil, errors.New("https: ACME state has not been initialized")
 	}
-	src.sealer, e = fastcert.NewSecretBoxSealer("https-v1", map[string][]byte{"https-v1": inputs.key})
+	src.rawStore, e = file.Open(cfg.StateDir, file.Options{})
+	if e != nil {
+		if serving {
+			return nil, errors.New("https: ACME state already in use or cannot be locked")
+		}
+		return nil, errors.New("https: cannot open ACME state")
+	}
+	var key32 [32]byte
+	copy(key32[:], inputs.key)
+	defer clear(key32[:])
+	src.keyRing, e = cryptox.NewStaticKeyRing("https-v1", map[string][32]byte{"https-v1": key32})
 	if e != nil {
 		return nil, errors.New("https: cannot initialize sealed storage")
 	}
-	var stg *fastcert.FileStore
-	if serving {
-		stg, e = fastcert.NewFileStore(cfg.StateDir, src.sealer)
-	} else {
-		stg, e = fastcert.NewReadOnlyFileStore(cfg.StateDir, src.sealer)
-	}
+	src.encStore, e = encrypted.Wrap(src.rawStore, encrypted.Policy{
+		Scope:      "fastcert/https",
+		ProtectAll: true,
+		Keys:       src.keyRing,
+	})
 	if e != nil {
-		return nil, errors.New("https: cannot open ACME state")
+		return nil, errors.New("https: cannot initialize sealed storage")
 	}
+	var stg objstore.Store = src.encStore
+	if !serving {
+		stg = fastcert.NewReadOnlyStore(src.encStore)
+	}
+	src.store = stg
 	opts := []fastcert.Option{fastcert.WithStore(stg), fastcert.WithIssuer(xacme.NewIssuer()), fastcert.WithDeployHook(src.deploy), fastcert.WithTrustedRoots(inputs.directoryRoots), fastcert.WithAllowLoopbackCA(cfg.localCA()), fastcert.WithTLSALPNEnabled(cfg.challenge() == fastcert.ChallengeTLSALPN01), fastcert.WithRenewInterval(5 * time.Minute)}
 	if cfg.challenge() == fastcert.ChallengeDNS01 {
 		opts = append(opts, fastcert.WithDNSPropagator(dnsPropagator()))
@@ -169,16 +192,10 @@ func (a *acmeSource) watchAdoption(ctx context.Context) {
 		}
 	}
 	syncAdoption()
-	t := time.NewTicker(5 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			syncAdoption()
-		}
-	}
+	lifecycle.RunPeriodic(ctx, lifecycle.PeriodicOptions{Every: 5 * time.Second}, func(context.Context) error {
+		syncAdoption()
+		return nil
+	})
 }
 
 func doctorACME(c Config, origins Origins) error {
@@ -214,9 +231,14 @@ func (a *acmeSource) Close() {
 		for _, slot := range a.slots {
 			slot.current.Store(nil)
 		}
-		if a.sealer != nil {
-			a.sealer.Close()
+		if a.encStore != nil {
+			_ = a.encStore.Close()
 		}
-		_ = a.lock.Release()
+		if a.keyRing != nil {
+			_ = a.keyRing.Close()
+		}
+		if a.rawStore != nil {
+			_ = a.rawStore.Close()
+		}
 	})
 }

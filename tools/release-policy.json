@@ -15,7 +15,6 @@
     "https": "sdk",
     "issuer/lego": "sdk",
     "issuer/xacme": "sdk",
-    "store/sql/integration": "test",
     "test/pebble": "test"
   },
   "root_requires": [

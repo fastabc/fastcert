@@ -12,6 +12,7 @@ import (
 
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/domainmatch"
+	"github.com/fastabc/fastkit/objstore"
 )
 
 // DNSCredentialRecord stores one encrypted DNS-01 provider credential profile.
@@ -106,7 +107,7 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 	var revision uint64
 	var version string
 	if credentialID != "" {
-		row, err := m.store.Get(ctx, CollDNSCreds, credentialID)
+		row, err := m.ledger().Get(ctx, CollDNSCreds, credentialID)
 		if errors.Is(err, ErrNotFound) {
 			return resolvedDNSProvider{}, ErrDNSUnavailable
 		}
@@ -128,7 +129,7 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 		if err != nil {
 			return resolvedDNSProvider{}, err
 		}
-		revision = row.Revision
+		revision = uint64(row.Revision)
 		version = rec.Version
 	}
 	if key == "" || factory == nil {
@@ -181,7 +182,7 @@ func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecor
 	if err != nil {
 		return RedactedDNSCredential{}, err
 	}
-	err = m.store.WithTx(ctx, func(tx Tx) error {
+	err = m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "dns_credential:"+rec.ID); err != nil {
 			return err
 		}
@@ -243,7 +244,7 @@ func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecor
 
 // decodeDNSCredential never fabricates an optimistic concurrency token from
 // a row's storage revision. Every persisted profile owns an explicit version.
-func decodeDNSCredential(row Record) (DNSCredentialRecord, error) {
+func decodeDNSCredential(row objstore.Object) (DNSCredentialRecord, error) {
 	var rec DNSCredentialRecord
 	if err := unmarshalJSON(row.Data, &rec); err != nil {
 		return DNSCredentialRecord{}, err
@@ -251,7 +252,7 @@ func decodeDNSCredential(row Record) (DNSCredentialRecord, error) {
 	if strings.TrimSpace(rec.Version) == "" {
 		return DNSCredentialRecord{}, fmt.Errorf("%w: DNS credential record is missing its version", ErrValidation)
 	}
-	if !isSafeID(rec.ID) || rec.ID != row.ID {
+	if !isSafeID(rec.ID) || rec.ID != row.Key.Name {
 		return DNSCredentialRecord{}, fmt.Errorf("%w: DNS credential record has invalid identity", ErrValidation)
 	}
 	return rec, nil
@@ -259,7 +260,7 @@ func decodeDNSCredential(row Record) (DNSCredentialRecord, error) {
 
 // ListDNSCredentials returns all DNS credentials with secret values stripped.
 func (m *Manager) ListDNSCredentials(ctx context.Context) ([]RedactedDNSCredential, error) {
-	rows, err := m.store.List(ctx, CollDNSCreds)
+	rows, err := m.ledger().List(ctx, CollDNSCreds)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +292,7 @@ func (m *Manager) deleteDNSCredential(ctx context.Context, id, expected string, 
 	if !isSafeID(id) {
 		return fmt.Errorf("%w: invalid credential id", ErrValidation)
 	}
-	return m.store.WithTx(ctx, func(tx Tx) error {
+	return m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "dns_credential:"+id); err != nil {
 			return err
 		}

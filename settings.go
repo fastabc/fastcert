@@ -42,18 +42,19 @@ func DefaultSettings() Settings {
 		PollingIntervalSeconds:    2,
 		PropagationDelaySeconds:   15,
 		History: HistoryConfig{
-			RetainDays: 30,
-			MaxRuns:    50,
+			RetainDays:        30,
+			MaxRuns:           50,
+			MaxBundleVersions: DefaultMaxBundleVersions,
 		},
 	}
 }
 
 // GetSettings loads stored settings merged with defaults.
 func (m *Manager) GetSettings(ctx context.Context) (Settings, error) {
-	return readSettings(ctx, m.store)
+	return readSettings(ctx, m.ledger())
 }
 
-func readSettings(ctx context.Context, store Store) (Settings, error) {
+func readSettings(ctx context.Context, store ledgerReader) (Settings, error) {
 	def := DefaultSettings()
 	def.ConfigVersion = initialSettingsVersion
 	var saved Settings
@@ -100,6 +101,9 @@ func mergeSettings(saved, def Settings) Settings {
 	}
 	if saved.History.MaxRuns == 0 {
 		saved.History.MaxRuns = def.History.MaxRuns
+	}
+	if saved.History.MaxBundleVersions == 0 {
+		saved.History.MaxBundleVersions = def.History.MaxBundleVersions
 	}
 	return saved
 }
@@ -159,6 +163,9 @@ func normalizeSettingsSpec(s Settings) (Settings, error) {
 	if s.History.MaxRuns < 0 {
 		return Settings{}, &DiagnosticError{Detail: "invalid history.max_runs_per_cert", Err: ErrValidation}
 	}
+	if s.History.MaxBundleVersions < 0 {
+		return Settings{}, &DiagnosticError{Detail: "invalid history.max_bundle_versions", Err: ErrValidation}
+	}
 	return s, nil
 }
 
@@ -171,7 +178,7 @@ func (m *Manager) updateSettings(ctx context.Context, s Settings, eab *EABConfig
 	if err != nil {
 		return Settings{}, err
 	}
-	if err := m.store.WithTx(ctx, func(tx Tx) error {
+	if err := m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "settings:"+settingsRecordID); err != nil {
 			return err
 		}

@@ -10,12 +10,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/encrypted"
+	"github.com/fastabc/fastkit/objstore/file"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 func TestCertInfoAndRenewal(t *testing.T) {
@@ -105,38 +111,50 @@ func TestSanitizeDiagnosticDetail(t *testing.T) {
 }
 
 func TestFileStoreEncryptionAndMetaDigest(t *testing.T) {
-	key := make([]byte, 32)
-	_, _ = rand.Read(key)
-	sealer, err := fastcert.NewSecretBoxSealer("k1", map[string][]byte{"k1": key})
+	var key [32]byte
+	_, _ = rand.Read(key[:])
+	kr, err := cryptox.NewStaticKeyRing("k1", map[string][32]byte{"k1": key})
 	if err != nil {
-		t.Fatalf("NewSecretBoxSealer: %v", err)
+		t.Fatalf("NewStaticKeyRing: %v", err)
 	}
-	defer sealer.Close()
+	defer kr.Close()
 
-	dir := t.TempDir()
-	st, err := fastcert.NewFileStore(dir, sealer)
+	dir := filepath.Join(t.TempDir(), "state")
+	raw, err := file.Open(dir, file.Options{})
 	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
+		t.Fatalf("file.Open: %v", err)
 	}
+	defer raw.Close()
+	st, err := encrypted.Wrap(raw, encrypted.Policy{Scope: "fastcert/test", ProtectAll: true, Keys: kr})
+	if err != nil {
+		t.Fatalf("encrypted.Wrap: %v", err)
+	}
+	defer st.Close()
+
 	ctx := context.Background()
-	if err := st.Put(ctx, fastcert.CollCerts, "c1", []byte(`{"id":"c1"}`)); err != nil {
+	k1 := objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollCerts, Name: "c1"}
+	if _, err := st.Put(ctx, objstore.Object{Key: k1, Data: []byte(`{"id":"c1"}`)}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	rec, err := st.Get(ctx, fastcert.CollCerts, "c1")
+	rec, err := st.Get(ctx, k1)
 	if err != nil || string(rec.Data) != `{"id":"c1"}` {
 		t.Fatalf("Get: rec=%+v err=%v", rec, err)
 	}
-	metas, err := st.ListMeta(ctx, fastcert.CollCerts)
-	if err != nil || len(metas) != 1 || metas[0].ID != "c1" {
+	metas, err := st.ListMeta(ctx, objstore.Range{Scope: objstore.DefaultScope, Kind: fastcert.CollCerts})
+	if err != nil || len(metas) != 1 || metas[0].Key.Name != "c1" {
 		t.Fatalf("ListMeta: %+v err=%v", metas, err)
 	}
 
-	// Verify rollback on failed transaction.
-	_ = st.WithTx(ctx, func(tx fastcert.Tx) error {
-		_ = tx.Put(ctx, fastcert.CollCerts, "c2", []byte(`{"id":"c2"}`))
-		return errors.New("abort")
+	// Verify atomic Apply rollback on stale revision.
+	k2 := objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollCerts, Name: "c2"}
+	_, err = st.Apply(ctx, []objstore.Change{
+		{Object: objstore.Object{Key: k1, Revision: rec.Revision + 99}, CheckOnly: true},
+		{Object: objstore.Object{Key: k2, Data: []byte(`{"id":"c2"}`)}},
 	})
-	if _, err := st.Get(ctx, fastcert.CollCerts, "c2"); !errors.Is(err, fastcert.ErrNotFound) {
+	if !errors.Is(err, objstore.ErrConflict) {
+		t.Fatalf("expected conflict on stale Apply, got %v", err)
+	}
+	if _, err := st.Get(ctx, k2); !errors.Is(err, objstore.ErrNotFound) {
 		t.Fatalf("expected rolled back record to be absent, got err=%v", err)
 	}
 }
@@ -287,7 +305,7 @@ func TestManagerStateMachineSafety(t *testing.T) {
 func TestFailedOrderCheckpoints(t *testing.T) {
 	for _, valid := range []bool{true, false} {
 		sess := &mockSession{alreadyValid: valid}
-		store := fastcert.NewMemoryStore()
+		store := memory.New()
 		m, err := fastcert.New(fastcert.WithStore(store), fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return sess }}))
 		if err != nil {
 			t.Fatal(err)
@@ -310,7 +328,7 @@ func TestFailedOrderCheckpoints(t *testing.T) {
 			!op.Order.Finalizing || op.Order.CertificateURL != "https://ca/cert/1" || op.Order.KeyPEM != nil || op.Order.CSRDER != nil {
 			t.Fatalf("uncertain download did not retain order evidence: %q", op.ErrorCode)
 		}
-		row, err := store.Get(t.Context(), fastcert.CollOperations, op.OperationID)
+		row, err := store.Get(t.Context(), objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: op.OperationID})
 		if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) == valid {
 			t.Errorf("failed operation retained or lost incorrect reconciliation material: %v", err)
 		}

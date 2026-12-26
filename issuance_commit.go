@@ -16,7 +16,7 @@ func (run *flight) step(ctx context.Context, stage, san string) error {
 // loadOwned holds the certificate fence and re-reads authoritative state.
 // Every external effect and state write passes this predicate; a stale executor
 // cannot overwrite a terminal operation, another generation or an edited spec.
-func (run *flight) loadOwned(ctx context.Context, tx Tx) (CertificateRecord, Operation, error) {
+func (run *flight) loadOwned(ctx context.Context, tx *storeTx) (CertificateRecord, Operation, error) {
 	var rec CertificateRecord
 	var saved Operation
 	if err := tx.Fence(ctx, "cert:"+run.cert.ID); err != nil {
@@ -47,7 +47,7 @@ func (run *flight) assertOwnership(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return run.manager.store.WithTx(ctx, func(tx Tx) error {
+	return run.manager.withTx(ctx, func(tx *storeTx) error {
 		_, _, err := run.loadOwned(ctx, tx)
 		return err
 	})
@@ -74,7 +74,7 @@ func (run *flight) checkpoint(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return run.manager.store.WithTx(ctx, func(tx Tx) error {
+	return run.manager.withTx(ctx, func(tx *storeTx) error {
 		_, saved, err := run.loadOwned(ctx, tx)
 		if err != nil {
 			return err
@@ -146,7 +146,7 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 	defer cancel()
 	var result Operation
 	var alreadyTerminal bool
-	err := run.manager.store.WithTx(persistCtx, func(tx Tx) error {
+	err := run.manager.withTx(persistCtx, func(tx *storeTx) error {
 		if err := tx.Fence(persistCtx, "cert:"+run.cert.ID); err != nil {
 			return err
 		}

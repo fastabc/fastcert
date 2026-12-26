@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert/tlsstore"
+	"github.com/fastabc/fastkit/objstore"
 )
 
 type servingRecord struct {
@@ -38,7 +39,7 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	now := m.now()
 	var digest string
 	var invalid error
-	err := m.store.WithTx(ctx, func(tx Tx) error {
+	err := m.withTx(ctx, func(tx *storeTx) error {
 		before, err := computeMetaDigestFrom(ctx, tx)
 		if err != nil {
 			return err
@@ -168,11 +169,11 @@ func (m *Manager) SyncIfChanged(ctx context.Context) error {
 }
 
 func (m *Manager) computeMetaDigest(ctx context.Context) (string, error) {
-	return computeMetaDigestFrom(ctx, m.store)
+	return computeMetaDigestFrom(ctx, m.ledger())
 }
 
-func computeMetaDigestFrom(ctx context.Context, store Store) (string, error) {
-	var all []RecordMeta
+func computeMetaDigestFrom(ctx context.Context, store ledgerReader) (string, error) {
+	var all []objstore.ObjectMeta
 	for _, col := range []string{CollCerts, CollBundles} {
 		metas, err := store.ListMeta(ctx, col)
 		if err != nil {
@@ -181,20 +182,20 @@ func computeMetaDigestFrom(ctx context.Context, store Store) (string, error) {
 		all = append(all, metas...)
 	}
 	sort.Slice(all, func(i, j int) bool {
-		if all[i].Collection != all[j].Collection {
-			return all[i].Collection < all[j].Collection
+		if all[i].Key.Kind != all[j].Key.Kind {
+			return all[i].Key.Kind < all[j].Key.Kind
 		}
-		return all[i].ID < all[j].ID
+		return all[i].Key.Name < all[j].Key.Name
 	})
 	h := sha256.New()
 	var buf [16]byte
 	for _, meta := range all {
-		_, _ = h.Write([]byte(meta.Collection))
+		_, _ = h.Write([]byte(meta.Key.Kind))
 		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(meta.ID))
+		_, _ = h.Write([]byte(meta.Key.Name))
 		_, _ = h.Write([]byte{0})
 		binary.BigEndian.PutUint64(buf[:8], uint64(meta.UpdatedAt.UnixMilli()))
-		binary.BigEndian.PutUint64(buf[8:], meta.Revision)
+		binary.BigEndian.PutUint64(buf[8:], uint64(meta.Revision))
 		_, _ = h.Write(buf[:])
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

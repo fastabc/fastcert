@@ -4,14 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/fastabc/fastcert/cmd/fastcert/internal/cli"
 	libdnsall "github.com/fastabc/fastcert/dns/libdns/all"
+	"github.com/fastabc/fastkit/buildinfo"
+	"github.com/fastabc/fastkit/lifecycle"
 )
 
-var version = "dev"
+var version = ""
 
 func registerProviders() error {
 	if err := libdnsall.Register(); err != nil {
@@ -26,11 +26,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := lifecycle.SignalContext(context.Background())
 	defer stop()
 
+	ver := buildinfo.Resolve("github.com/fastabc/fastcert/cmd/fastcert", version, "", "").Version
 	code := cli.Execute(ctx, os.Args[1:], cli.Runtime{
-		Version: version,
+		Version: ver,
 		Stdin:   os.Stdin,
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,

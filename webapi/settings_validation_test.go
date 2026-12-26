@@ -12,6 +12,8 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 // Exercise the same boundary values through the manager and the management API.
@@ -171,7 +173,7 @@ func TestSettingsRejectMalformedStoredRecordWithoutRepair(t *testing.T) {
 		"incomplete_credential": `{"config_version":"cfg_current","default_eab":{"kid":"secret-marker"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			store := fastcert.NewMemoryStore()
+			store := memory.New()
 			m, err := fastcert.New(fastcert.WithStore(store))
 			if err != nil {
 				t.Fatal(err)
@@ -181,10 +183,11 @@ func TestSettingsRejectMalformedStoredRecordWithoutRepair(t *testing.T) {
 			if err != nil || initial.ConfigVersion != "settings-initial" {
 				t.Fatal("missing settings should get the initial version")
 			}
-			if err := store.Put(ctx, fastcert.CollSettings, "default", []byte(raw)); err != nil {
+			settingsKey := objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollSettings, Name: "default"}
+			if _, err := store.Put(ctx, objstore.Object{Key: settingsKey, Data: []byte(raw)}); err != nil {
 				t.Fatal(err)
 			}
-			prev, err := store.Get(ctx, fastcert.CollSettings, "default")
+			prev, err := store.Get(ctx, settingsKey)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,7 +202,7 @@ func TestSettingsRejectMalformedStoredRecordWithoutRepair(t *testing.T) {
 			if r.Code != http.StatusInternalServerError || strings.Contains(r.Body.String(), "secret-marker") {
 				t.Fatal("malformed settings require operator intervention, without disclosure")
 			}
-			got, err := store.Get(ctx, fastcert.CollSettings, "default")
+			got, err := store.Get(ctx, settingsKey)
 			if err != nil || got.Revision != prev.Revision || string(got.Data) != raw {
 				t.Fatal("existing record was modified")
 			}

@@ -13,6 +13,8 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 func TestWriteOnlyEAB(t *testing.T) {
@@ -300,7 +302,7 @@ func TestCancellationAfterDeployReceiptEndsSSEWithDurableFailure(t *testing.T) {
 // On a different replica there is no local broker history. The first snapshot
 // and subsequent committed phase changes must be visible without a terminal event.
 func TestRemoteDurableSSEProgress(t *testing.T) {
-	store := fastcert.NewMemoryStore()
+	store := memory.New()
 	reader, err := fastcert.New(fastcert.WithStore(store))
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +315,7 @@ func TestRemoteDurableSSEProgress(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.Put(t.Context(), fastcert.CollOperations, "remote-run", raw); err != nil {
+		if _, err := store.Put(t.Context(), objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: "remote-run"}, Data: raw}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -364,7 +366,7 @@ func TestRemoteDurableSSEProgress(t *testing.T) {
 }
 
 func TestRunShowsCleanupSummaryWithoutRecordMaterial(t *testing.T) {
-	store := fastcert.NewMemoryStore()
+	store := memory.New()
 	m, err := fastcert.New(fastcert.WithStore(store))
 	if err != nil {
 		t.Fatal(err)
@@ -382,7 +384,7 @@ func TestRunShowsCleanupSummaryWithoutRecordMaterial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put(t.Context(), fastcert.CollOperations, rec.OperationID, raw); err != nil {
+	if _, err := store.Put(t.Context(), objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: rec.OperationID}, Data: raw}); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/certificates/leaf/runs", "/certificates/leaf/runs/cleanup"} {

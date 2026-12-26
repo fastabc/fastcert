@@ -58,7 +58,7 @@ import (
 
 func main() {
 	ctx := context.Background()
-	mgr, err := fastcert.New(fastcert.WithStore(fastcert.NewMemoryStore()))
+	mgr, err := fastcert.New()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -115,20 +115,19 @@ The [host integration guide](docs/cookbook/host-integration.md) explains single-
 - Crash-safe issuance ledger: fenced transactions keep a single recovery-material owner; uncertain CA ordering/finalization cannot be blindly repeated; a validated candidate is reused for deployment retries; adoption requires a matching deploy receipt when a deploy hook is configured.
 - Multi-SAN DNS and RFC 8738 public IP certificates, ACME profiles and EAB; standard-library HTTP-01 and TLS-ALPN-01 challenge handling; optional DNS-01 adapters.
 - Lock-free SNI snapshots, strict certificate slots and verified PEM rotation; guarded on-demand TLS with fail-closed admission, SSRF-safe ask requests, singleflight and rate limits.
-- Atomic versioned/flat publishers without shell execution; encrypted file or driver-agnostic SQL storage, metadata change detection and optional SQL leasing.
+- Atomic versioned/flat publishers without shell execution; unified [`fastkit/objstore`](https://github.com/fastabc/fastkit) storage (`memory`, durable Snapshot+WAL `file`, distributed `etcd`, transparent AES-256-GCM `encrypted` envelope, zero-decryption `ListMeta`, and `objstore.LeaseStore`), plus automatic archived certificate bundle versioning (default 20 generations per certificate with monotonic rollback).
 - Embeddable management API, durable run outcomes, SSE progress, redacted diagnostics and host-defined authorization/audit hooks.
 
 ## Module Layout
 
-The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.2.0.
+The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.0.
 
 | Core package | Responsibility |
 | --- | --- |
-| `fastcert` | `Manager`, lifecycle, challenge handlers, issuer / store / sealer / leaser / DNS interfaces and MemoryStore/FileStore |
+| `fastcert` | `Manager`, lifecycle, bundle version archiving/rollback, challenge handlers, issuer/DNS SPIs, and optimistic `objstore` transactions |
 | [`tlsstore`](tlsstore) | Verified serving source, immutable SNI routing, atomic slots, file watcher, TLS key/ticket helpers |
 | [`publisher`](publisher) | Versioned and flat atomic file publishing |
 | [`ondemand`](ondemand) | Guarded, on-demand TLS admission |
-| [`store/sql`](store/sql) | Driver-agnostic `database/sql` storage and leasing |
 | [`webapi`](webapi) | `net/http` management API and SSE |
 
 Use only the optional modules you need:
@@ -164,7 +163,7 @@ See [management API and FastUI](docs/cookbook/management.md) for API contracts, 
 | [Renewal & reload](docs/cookbook/renewal.md) | Background renewal, deployment and recovery |
 | [Management API & FastUI](docs/cookbook/management.md) | API contracts, authorization, DNS forms and publication targets |
 | [HTTPS runtime](https/README.md) | Structs, JSON configuration, multi-origin behavior and examples |
-| [Storage & publishing](docs/cookbook/storage.md) | Internal state, encryption, file and SQL stores, PEM output and recovery |
+| [Storage & publishing](docs/cookbook/storage.md) | Internal `objstore` state, encryption, bundle versioning, PEM output and recovery |
 | [DNS providers](dns/README.md) | Driver choices, build tags, size measurements and custom registration |
 | [CLI](cmd/fastcert/README.md) | Installation, configuration, commands and output layouts |
 | [Changelog](CHANGELOG.md) | Version changes, independent source tags and release qualification |

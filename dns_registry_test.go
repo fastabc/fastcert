@@ -5,11 +5,18 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fastabc/fastkit/cryptox"
+	"github.com/fastabc/fastkit/objstore"
+	"github.com/fastabc/fastkit/objstore/encrypted"
+	"github.com/fastabc/fastkit/objstore/file"
+	"github.com/fastabc/fastkit/objstore/memory"
 )
 
 func TestDNSRegistryAliasesSnapshotsAndCredentials(t *testing.T) {
@@ -60,7 +67,7 @@ func TestDNSRegistryAliasesSnapshotsAndCredentials(t *testing.T) {
 		t.Fatalf("canonical credential save failed: %+v %v", saved, err)
 	}
 	var material DNSCredentialRecord
-	if err = getJSON(t.Context(), m.store, CollDNSCreds, "fixture", &material); err != nil || material.Version == "" || material.Fields["key"] != "synthetic" {
+	if err = getJSON(t.Context(), m.ledger(), CollDNSCreds, "fixture", &material); err != nil || material.Version == "" || material.Fields["key"] != "synthetic" {
 		t.Fatal("canonical storage missing")
 	}
 	if _, err = m.resolveDNSProviderDetails(t.Context(), "other", "fixture"); !errors.Is(err, ErrValidation) {
@@ -74,51 +81,68 @@ func (*statefulDNSFixture) StatefulOnly() bool { return true }
 
 func TestDNSCredentialVersionIdentity(t *testing.T) {
 	ctx := t.Context()
-	dir := t.TempDir()
-	sealer, err := NewSecretBoxSealer("fixture", map[string][]byte{"fixture": bytes.Repeat([]byte{1}, 32)})
+	dir := filepath.Join(t.TempDir(), "state")
+	var key [32]byte
+	for i := range key {
+		key[i] = 1
+	}
+	kr, err := cryptox.NewStaticKeyRing("fixture", map[string][32]byte{"fixture": key})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(sealer.Close)
+	t.Cleanup(func() { _ = kr.Close() })
 	var calls int
 	provider := &statefulDNSFixture{}
-	open := func() (*Manager, Store) {
+	open := func() (*Manager, objstore.Store, func()) {
 		t.Helper()
-		store, err := NewFileStore(dir, sealer)
+		raw, err := file.Open(dir, file.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, err := New(WithStore(store))
+		enc, err := encrypted.Wrap(raw, encrypted.Policy{Scope: "fastcert/test", ProtectAll: true, Keys: kr})
 		if err != nil {
+			_ = raw.Close()
 			t.Fatal(err)
 		}
-		t.Cleanup(func() {
+		m, err := New(WithStore(enc))
+		if err != nil {
+			_ = enc.Close()
+			_ = raw.Close()
+			t.Fatal(err)
+		}
+		cleanup := func() {
 			if err := m.Shutdown(context.Background()); err != nil {
 				t.Error(err)
 			}
-		})
+			_ = enc.Close()
+			_ = raw.Close()
+		}
 		err = m.RegisterDNSDefinition(DNSProviderDescriptor{Name: "fixture", Aliases: []string{"alias"}}, func(map[string]string) (DNSProvider, error) {
 			calls++
 			return provider, nil
 		})
 		if err != nil {
+			cleanup()
 			t.Fatal(err)
 		}
-		return m, store
+		return m, enc, cleanup
 	}
-	m, _ := open()
+	m, _, closeFirst := open()
 	rec := DNSCredentialRecord{ID: "profile", Provider: "alias", Version: "client-attempt"}
 	saved, err := m.CreateDNSCredential(ctx, rec)
 	if err != nil || saved.Version == "" || saved.Version == rec.Version {
+		closeFirst()
 		t.Fatal("server did not assign a version", err)
 	}
-	m, store := open()
-	row, err := store.Get(ctx, CollDNSCreds, rec.ID)
+	closeFirst()
+	m, store, closeSecond := open()
+	defer closeSecond()
+	row, err := store.Get(ctx, objstore.Key{Scope: objstore.DefaultScope, Kind: CollDNSCreds, Name: rec.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r, err := m.resolveDNSProviderDetails(ctx, "alias", rec.ID)
-	if err != nil || r.name != "fixture" || r.provider != provider || !r.stateful || r.credentialRevision != row.Revision || r.credentialVersion != saved.Version {
+	if err != nil || r.name != "fixture" || r.provider != provider || !r.stateful || r.credentialRevision != uint64(row.Revision) || r.credentialVersion != saved.Version {
 		t.Fatal("resolution did not preserve persisted identity", err)
 	}
 	listed, err := m.ListDNSCredentials(ctx)
@@ -142,10 +166,10 @@ func TestDNSCredentialVersionIdentity(t *testing.T) {
 			// Deliberately seed malformed metadata via the Store fixture, not through
 			// a public credential write path. Never adopt or repair it implicitly.
 			bad := DNSCredentialRecord{ID: tc.id, Provider: "fixture", Version: tc.version}
-			if err := putJSON(ctx, store, CollDNSCreds, rec.ID, bad); err != nil {
+			if err := putJSON(ctx, m.ledger(), CollDNSCreds, rec.ID, bad); err != nil {
 				t.Fatal(err)
 			}
-			before, err := store.Get(ctx, CollDNSCreds, rec.ID)
+			before, err := m.ledger().Get(ctx, CollDNSCreds, rec.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,7 +197,7 @@ func TestDNSCredentialVersionIdentity(t *testing.T) {
 			if err := m.DeleteDNSCredentialVersion(ctx, rec.ID, "versioned"); !errors.Is(err, ErrValidation) {
 				t.Fatal("malformed profile acquired a version", err)
 			}
-			after, err := store.Get(ctx, CollDNSCreds, rec.ID)
+			after, err := m.ledger().Get(ctx, CollDNSCreds, rec.ID)
 			if err != nil || before.Revision != after.Revision || !bytes.Equal(before.Data, after.Data) || calls != startCalls {
 				t.Fatal("malformed metadata was changed or used", err)
 			}
@@ -221,13 +245,13 @@ func TestDNSCleanupRetryAndLegacyManualReview(t *testing.T) {
 	legacy := rec
 	legacy.CleanupMode = ""
 	op := Operation{OperationID: "cleanup", CertID: "cert", State: StateIssueFailed, DNSRecords: []PendingDNSRecord{rec, legacy}}
-	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollOperations, op.OperationID, op); err != nil {
 		t.Fatal(err)
 	}
 	load := func() Operation {
 		t.Helper()
 		var latest Operation
-		if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &latest); err != nil {
+		if err := getJSON(ctx, m.ledger(), CollOperations, op.OperationID, &latest); err != nil {
 			t.Fatal(err)
 		}
 		return latest
@@ -278,7 +302,7 @@ func TestDNSCleanupCredentialReplacementNotReplayed(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := Operation{OperationID: "cleanup", CertID: "cert", State: StateIssueFailed, DNSRecords: []PendingDNSRecord{rec}}
-	if err := putJSON(ctx, m.store, CollOperations, op.OperationID, op); err != nil {
+	if err := putJSON(ctx, m.ledger(), CollOperations, op.OperationID, op); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.DeleteDNSCredential(ctx, "cred"); err != nil {
@@ -290,7 +314,7 @@ func TestDNSCleanupCredentialReplacementNotReplayed(t *testing.T) {
 	if err := m.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := getJSON(ctx, m.store, CollOperations, op.OperationID, &op); err != nil {
+	if err := getJSON(ctx, m.ledger(), CollOperations, op.OperationID, &op); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != 0 || op.DNSRecords[0].CleanupMode != dnsCleanupManual {
@@ -368,7 +392,7 @@ func (p *blockingCleanupFixture) CleanUp(ctx context.Context, t DNSTarget) error
 }
 func TestDNSCleanupClaimAcrossManagers(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemoryStore()
+	store := memory.New()
 	a, _ := New(WithStore(store))
 	b, _ := New(WithStore(store))
 	p := &blockingCleanupFixture{entered: make(chan struct{}), resume: make(chan struct{})}
@@ -382,7 +406,7 @@ func TestDNSCleanupClaimAcrossManagers(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := Operation{CertID: "cert", OperationID: "claim", State: StateIssueFailed, DNSRecords: []PendingDNSRecord{rec}}
-	if err := putJSON(ctx, store, CollOperations, op.OperationID, op); err != nil {
+	if err := putJSON(ctx, a.ledger(), CollOperations, op.OperationID, op); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -403,7 +427,7 @@ func TestDNSCleanupClaimAcrossManagers(t *testing.T) {
 	if p.total.Load() != 1 {
 		t.Fatal("duplicate cleanup request")
 	}
-	if err := getJSON(ctx, store, CollOperations, op.OperationID, &op); err != nil || op.DNSRecords[0].CleanupStatus != "cleaned" {
+	if err := getJSON(ctx, a.ledger(), CollOperations, op.OperationID, &op); err != nil || op.DNSRecords[0].CleanupStatus != "cleaned" {
 		t.Fatal("cleanup result not committed", err)
 	}
 }

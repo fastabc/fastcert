@@ -6,7 +6,7 @@ import (
 	"errors"
 )
 
-func getJSON(ctx context.Context, s Store, collection, id string, dst any) error {
+func getJSON(ctx context.Context, s ledgerReader, collection, id string, dst any) error {
 	rec, err := s.Get(ctx, collection, id)
 	if err != nil {
 		return err
@@ -14,7 +14,7 @@ func getJSON(ctx context.Context, s Store, collection, id string, dst any) error
 	return unmarshalJSON(rec.Data, dst)
 }
 
-func putJSON(ctx context.Context, s Store, collection, id string, v any) error {
+func putJSON(ctx context.Context, s ledgerWriter, collection, id string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err

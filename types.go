@@ -24,6 +24,7 @@ var (
 	ErrInvalidOrder         = errors.New("fastcert: ACME order is invalid")
 	ErrDNSUnavailable       = errors.New("fastcert: DNS-01 provider unavailable")
 	ErrOrderUnconfirmed     = errors.New("fastcert: previous ACME order creation outcome is unconfirmed")
+	ErrCommitPending        = errors.New("fastcert: store commit pending recovery")
 )
 
 // Supported certificate authorities and default directory URLs.
@@ -71,18 +72,23 @@ const (
 	StateSuperseded   = "superseded"
 )
 
-// Storage collection names shared by core, FileStore, and store/sql.
+// Storage collection names (objstore Key.Kind) shared by core and backends.
 const (
-	CollCerts      = "certs"
-	CollBundles    = "bundles"
-	CollAccounts   = "accounts"
-	CollOperations = "operations"
-	CollHTTP01     = "http01"
-	CollTLSALPN01  = "tlsalpn01"
-	CollFences     = "fences"
-	CollSettings   = "settings"
-	CollDNSCreds   = "dns_credentials"
+	CollCerts          = "certs"
+	CollBundles        = "bundles"
+	CollBundleVersions = "bundle_versions"
+	CollAccounts       = "accounts"
+	CollOperations     = "operations"
+	CollHTTP01         = "http01"
+	CollTLSALPN01      = "tlsalpn01"
+	CollFences         = "fences"
+	CollSettings       = "settings"
+	CollDNSCreds       = "dns_credentials"
 )
+
+// DefaultMaxBundleVersions is the default number of adopted certificate bundle
+// versions retained per certificate in CollBundleVersions.
+const DefaultMaxBundleVersions = 20
 
 // NetworkStack selects outbound IPv4/IPv6 preference for CA and DNS lookups.
 type NetworkStack string

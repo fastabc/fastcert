@@ -192,7 +192,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 ## Output Layouts & State Storage
 
-Internal ACME accounts, crash-safe order checkpoints, run history, and saved DNS credentials live in `<path>/state` (a `0700` `FileStore` with cross-process locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry. For full `FileStore`, `store/sql`, and `publisher` layout and recovery contracts, see [docs/cookbook/storage.md](../../docs/cookbook/storage.md).
+Internal ACME accounts, crash-safe order checkpoints, archived bundle versions (default 20 per certificate), run history, and saved DNS credentials live in `<path>/state` (a `0700` `fastkit/objstore/file` Snapshot+WAL store with exclusive directory locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry. For full `objstore` and `publisher` layout and recovery contracts, see [docs/cookbook/storage.md](../../docs/cookbook/storage.md).
 
 ### Output Layouts (`--layout`)
 
@@ -210,7 +210,7 @@ fastcert export example.com --layout versioned --out /etc/ssl/fastcert
 
 ### Optional At-Rest State Encryption
 
-Encrypt `<path>/state` with AES-256-GCM (`fastcert.SecretBoxSealer`) by providing a 32-byte key (64-char hex or base64):
+Encrypt `<path>/state` with AES-256-GCM (`fastkit/objstore/encrypted` + `cryptox.StaticKeyRing`) by providing a 32-byte key (64-char hex or base64):
 
 ```sh
 export FASTCERT_MASTER_KEY="$(openssl rand -hex 32)"

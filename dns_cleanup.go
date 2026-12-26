@@ -129,7 +129,7 @@ func (m *Manager) recoverDNSRecords(ctx context.Context, op Operation) error {
 			return err
 		}
 		var claimed PendingDNSRecord
-		err = m.store.WithTx(ctx, func(tx Tx) error {
+		err = m.withTx(ctx, func(tx *storeTx) error {
 			if err := tx.Fence(ctx, "cert:"+op.CertID); err != nil {
 				return err
 			}
@@ -200,7 +200,7 @@ func (m *Manager) recoverDNSRecords(ctx context.Context, op Operation) error {
 		cancel()
 		// Persist outcome even if maintenance's caller was canceled.
 		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		err = m.store.WithTx(finishCtx, func(tx Tx) error {
+		err = m.withTx(finishCtx, func(tx *storeTx) error {
 			if err := tx.Fence(finishCtx, "cert:"+op.CertID); err != nil {
 				return err
 			}
