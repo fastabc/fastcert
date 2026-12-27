@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
@@ -70,5 +71,37 @@ func TestAdapterPreservesExistingTXTRecords(t *testing.T) {
 	}
 	if len(drv.records) != 1 || drv.records[0].Text != "v=spf1 -all" {
 		t.Fatalf("expected unrelated TXT preserved after cleanup, got %+v", drv.records)
+	}
+}
+
+func TestAdapterWithMinTTLClampsShortValues(t *testing.T) {
+	drv := &memZoneDriver{}
+	prov, err := clibdns.NewProvider(drv, clibdns.WithMinTTL(600*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := fastcert.BuildDNSTarget("app.example.test", "tok1.thumb", "example.test", "", 60)
+	prepared, err := prov.PrepareTarget(short)
+	if err != nil {
+		t.Fatalf("PrepareTarget: %v", err)
+	}
+	if prepared.TTL != 600 {
+		t.Fatalf("PrepareTarget TTL = %d, want 600", prepared.TTL)
+	}
+	if err := prov.Present(context.Background(), short); err != nil {
+		t.Fatalf("Present short TTL: %v", err)
+	}
+	longer := fastcert.BuildDNSTarget("app.example.test", "tok2.thumb", "example.test", "", 900)
+	if err := prov.Present(context.Background(), longer); err != nil {
+		t.Fatalf("Present longer TTL: %v", err)
+	}
+	if len(drv.records) != 2 {
+		t.Fatalf("expected 2 records, got %d", len(drv.records))
+	}
+	if drv.records[0].TTL != 600*time.Second {
+		t.Fatalf("clamped record TTL = %v, want 600s", drv.records[0].TTL)
+	}
+	if drv.records[1].TTL != 900*time.Second {
+		t.Fatalf("longer record TTL = %v, want 900s", drv.records[1].TTL)
 	}
 }

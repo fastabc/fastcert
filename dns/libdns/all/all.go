@@ -33,6 +33,7 @@ import (
 	"github.com/libdns/volcengine"
 	"github.com/libdns/westcn"
 	"strconv"
+	"time"
 )
 
 // Register adds the generated built-in provider definitions.
@@ -400,7 +401,7 @@ func Register() error {
 			SecretKey:    clibdns.Credential(creds, "secret_key", "secretKey"),
 			SessionToken: clibdns.Credential(creds, "session_token", "token"),
 			Region:       clibdns.Credential(creds, "region"),
-		})
+		}, clibdns.WithMinTTL(600*time.Second))
 	}); err != nil {
 		return err
 	}

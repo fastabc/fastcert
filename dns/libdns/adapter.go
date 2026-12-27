@@ -20,6 +20,7 @@ type Provider struct {
 	deleter      libdns.RecordDeleter
 	zone         string
 	exactCleanup bool
+	minTTL       time.Duration
 }
 
 var _ fastcert.DNSProvider = (*Provider)(nil)
@@ -39,6 +40,16 @@ func WithZone(zone string) Option {
 // when its deletion is exact and idempotent and errors are reliably reported.
 func WithExactCleanup() Option { return func(p *Provider) { p.exactCleanup = true } }
 
+// WithMinTTL enforces a minimum TXT record TTL in seconds for DNS providers
+// whose basic plans reject shorter values (for example DNSPod's 600s floor).
+func WithMinTTL(d time.Duration) Option {
+	return func(p *Provider) {
+		if d > 0 {
+			p.minTTL = d
+		}
+	}
+}
+
 // ExactCleanup reports an explicit host guarantee, not a guess about SDK state.
 func (p *Provider) ExactCleanup() bool { return p.exactCleanup }
 
@@ -50,6 +61,11 @@ func (p *Provider) PrepareTarget(target fastcert.DNSTarget) (fastcert.DNSTarget,
 		return fastcert.DNSTarget{}, err
 	}
 	target.Zone = strings.TrimSuffix(zone, ".")
+	if p.minTTL > 0 {
+		if minSec := int(p.minTTL / time.Second); target.TTL < minSec {
+			target.TTL = minSec
+		}
+	}
 	return target, nil
 }
 
@@ -81,6 +97,9 @@ func (p *Provider) Present(ctx context.Context, target fastcert.DNSTarget) error
 	ttl := time.Duration(target.TTL) * time.Second
 	if ttl <= 0 {
 		ttl = 60 * time.Second
+	}
+	if p.minTTL > 0 && ttl < p.minTTL {
+		ttl = p.minTTL
 	}
 	if target.Value == "" {
 		return errors.New("libdns: DNS TXT value is required")

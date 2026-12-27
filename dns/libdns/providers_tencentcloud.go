@@ -3,6 +3,8 @@
 package libdns
 
 import (
+	"time"
+
 	"github.com/fastabc/fastcert"
 	"github.com/libdns/tencentcloud"
 )
@@ -24,6 +26,6 @@ func init() {
 			SecretKey:    credential(creds, "secret_key", "secretKey"),
 			SessionToken: credential(creds, "session_token", "token"),
 			Region:       credential(creds, "region"),
-		})
+		}, WithMinTTL(600*time.Second))
 	})
 }
