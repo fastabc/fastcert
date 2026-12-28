@@ -92,7 +92,7 @@ func TestOrdinaryCLIProjectionAndReadOnlyState(t *testing.T) {
 		_ = store.Close()
 		t.Fatal("read-only command changed settings")
 	}
-	rec, err = m.Get(t.Context(), "safe")
+	rec, err = m.GetCertificateRecord(t.Context(), "safe")
 	if err != nil || rec.EAB.HMACKey != "marker-eab" {
 		_ = store.Close()
 		t.Fatal("read projection mutated stored credentials", err)

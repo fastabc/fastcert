@@ -20,7 +20,7 @@ func cmdList(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 	}
 	defer mb.Close()
 
-	recs, err := mb.mgr.List(ctx)
+	recs, err := mb.mgr.ListCertificateRecords(ctx)
 	if err != nil {
 		return err
 	}
@@ -78,11 +78,11 @@ func cmdInspect(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime
 	}
 	defer mb.Close()
 
-	rec, err := mb.mgr.Get(ctx, certID)
+	rec, err := mb.mgr.GetCertificateRecord(ctx, certID)
 	if err != nil {
 		return err
 	}
-	runs, err := mb.mgr.ListRuns(ctx, certID)
+	operations, err := mb.mgr.ListOperations(ctx, certID)
 	if err != nil {
 		return err
 	}
@@ -90,11 +90,11 @@ func cmdInspect(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime
 
 	view := presentation.CertificateRecord(rec)
 	if lc.Cfg.JSON {
-		projected := make([]presentation.Run, 0, len(runs))
-		for _, op := range runs {
-			projected = append(projected, presentation.Operation(op))
+		projected := make([]presentation.Operation, 0, len(operations))
+		for _, op := range operations {
+			projected = append(projected, presentation.OperationRecord(op))
 		}
-		return writeJSON(rt.Stdout, map[string]any{"record": view, "files": files, "runs": projected})
+		return writeJSON(rt.Stdout, map[string]any{"record": view, "files": files, "operations": projected})
 	}
 	fmt.Fprintf(rt.Stdout, "Certificate: %s\n", rec.ID)
 	fmt.Fprintf(rt.Stdout, "  Status:      %s (generation %d)\n", rec.Status, rec.CurrentGeneration)
@@ -127,16 +127,16 @@ func cmdInspect(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime
 	if rec.LastError != "" {
 		fmt.Fprintf(rt.Stdout, "  LastError:   %s\n", view.LastError)
 	}
-	if len(runs) > 0 {
-		fmt.Fprintf(rt.Stdout, "\nRecent Runs (%d):\n", len(runs))
-		limit := min(len(runs), 5)
-		for _, op := range runs[:limit] {
+	if len(operations) > 0 {
+		fmt.Fprintf(rt.Stdout, "\nRecent Operations (%d):\n", len(operations))
+		limit := min(len(operations), 5)
+		for _, op := range operations[:limit] {
 			line := fmt.Sprintf("  - %s  state=%-12s stage=%-12s at=%s",
 				op.OperationID, op.State, op.Stage, op.StartedAt.UTC().Format(time.RFC3339))
 			if op.ErrorCode != "" {
 				line += fmt.Sprintf(" err=%s", op.ErrorCode)
 			}
-			summary := presentation.Operation(op)
+			summary := presentation.OperationRecord(op)
 			if summary.ReconcileRequired {
 				line += " reconciliation_required"
 			}
@@ -163,12 +163,12 @@ func cmdPreflight(ctx context.Context, lc *loadedConfig, rest []string, rt Runti
 
 	var rec fastcert.CertificateRecord
 	if len(rest) > 0 {
-		rec, err = mb.mgr.Get(ctx, rest[0])
+		rec, err = mb.mgr.GetCertificateRecord(ctx, rest[0])
 		if err != nil {
 			return err
 		}
 	} else if id := strings.TrimSpace(cfg.ID); id != "" && len(cfg.Domains) == 0 && len(cfg.IPs) == 0 {
-		rec, err = mb.mgr.Get(ctx, id)
+		rec, err = mb.mgr.GetCertificateRecord(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -255,7 +255,7 @@ func cmdEnv(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) er
 	}
 	defer mb.Close()
 
-	rec, err := mb.mgr.Get(ctx, certID)
+	rec, err := mb.mgr.GetCertificateRecord(ctx, certID)
 	if err != nil {
 		return err
 	}
@@ -275,7 +275,7 @@ func cmdExport(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime)
 	}
 	defer mb.Close()
 
-	rec, err := mb.mgr.Get(ctx, certID)
+	rec, err := mb.mgr.GetCertificateRecord(ctx, certID)
 	if err != nil {
 		return err
 	}
@@ -310,7 +310,7 @@ func cmdVersions(ctx context.Context, lc *loadedConfig, rest []string, rt Runtim
 	}
 	defer mb.Close()
 
-	if _, err := mb.mgr.Get(ctx, certID); err != nil {
+	if _, err := mb.mgr.GetCertificateRecord(ctx, certID); err != nil {
 		return err
 	}
 	versions, err := mb.mgr.ListBundleVersions(ctx, certID)
@@ -407,11 +407,11 @@ func cmdReset(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) 
 
 	// Capture the desired current operation before mutating; the domain method
 	// compares this identity under the certificate fence.
-	rec, err := mb.mgr.Get(ctx, certID)
+	rec, err := mb.mgr.GetCertificateRecord(ctx, certID)
 	if err != nil {
 		return err
 	}
-	if err := mb.mgr.ResetRun(ctx, certID, rec.LastRunID); err != nil {
+	if err := mb.mgr.ResetOperation(ctx, certID, rec.LastOperationID); err != nil {
 		return err
 	}
 	if lc.Cfg.JSON {

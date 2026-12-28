@@ -20,13 +20,13 @@ func TestCertificateLabels(t *testing.T) {
 	rec := fastcert.CertificateRecord{ID: "labels", CA: fastcert.CASelfSigned, Domains: []string{"app.example.test"}, Enabled: true}
 	for _, key := range []string{"", strings.Repeat("a", 64), "tenant:", "group name", "é", "KeYId", "SECRET_ID", "token2", "password", "private.key", "eab_kid", "api-key", "accessKey", "client_secret", "HMAC"} {
 		rec.Labels = map[string]string{key: "private-marker"}
-		if _, err := m.Configure(ctx, rec); !errors.Is(err, fastcert.ErrValidation) || strings.Contains(err.Error(), "private-marker") {
+		if _, err := m.UpsertCertificate(ctx, rec); !errors.Is(err, fastcert.ErrValidation) || strings.Contains(err.Error(), "private-marker") {
 			t.Errorf("expected safe validation error for key %q", key)
 		}
 	}
 	for _, value := range []string{strings.Repeat("a", 129), "two words", "\t", "\n", "\x7f", "é"} {
 		rec.Labels = map[string]string{"tenant": value}
-		if _, err := m.Configure(ctx, rec); !errors.Is(err, fastcert.ErrValidation) {
+		if _, err := m.UpsertCertificate(ctx, rec); !errors.Is(err, fastcert.ErrValidation) {
 			t.Error("accepted invalid label value")
 		}
 	}
@@ -38,15 +38,15 @@ func TestCertificateLabels(t *testing.T) {
 	for i := range 14 {
 		rec.Labels[fmt.Sprintf("group.%d", i)] = "one"
 	}
-	saved, err := m.Configure(ctx, rec)
+	saved, err := m.UpsertCertificate(ctx, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rec.Labels["extra"] = "one"
-	if _, err := m.Configure(ctx, rec); !errors.Is(err, fastcert.ErrValidation) {
+	if _, err := m.UpsertCertificate(ctx, rec); !errors.Is(err, fastcert.ErrValidation) {
 		t.Fatal("accepted more than 16 labels")
 	}
-	got, err := m.Get(ctx, rec.ID)
+	got, err := m.GetCertificateRecord(ctx, rec.ID)
 	if err != nil || len(got.Labels) != 16 || !maps.Equal(got.Labels, saved.Labels) {
 		t.Fatal("labels did not round-trip independently", err)
 	}
@@ -66,12 +66,12 @@ func TestDeployLabelsAndTrigger(t *testing.T) {
 			t.Fatal("wrong deployment metadata")
 		}
 		req.Labels["tenant"] = "hook-edit"
-		rec, err := m.Get(ctx, req.CertID)
+		rec, err := m.GetCertificateRecord(ctx, req.CertID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		rec.Labels["tenant"] = "changed"
-		if _, err := m.Configure(ctx, rec); !errors.Is(err, fastcert.ErrConflict) {
+		if _, err := m.UpsertCertificate(ctx, rec); !errors.Is(err, fastcert.ErrConflict) {
 			t.Fatal("allowed routing change during deployment", err)
 		}
 		if fail {
@@ -86,7 +86,7 @@ func TestDeployLabelsAndTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "app", Domains: []string{"app.example.test"}, CA: fastcert.CASelfSigned, Enabled: true, Labels: map[string]string{"tenant": tenant}})
+	rec, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "app", Domains: []string{"app.example.test"}, CA: fastcert.CASelfSigned, Enabled: true, Labels: map[string]string{"tenant": tenant}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestDeployLabelsAndTrigger(t *testing.T) {
 	}
 	tenant = "beta"
 	rec.Labels["tenant"] = tenant
-	edited, err := m.UpdateCertificate(ctx, rec, nil, rec.ConfigVersion)
+	edited, err := m.UpdateCertificateIfVersion(ctx, rec, nil, rec.ConfigVersion)
 	if err != nil || edited.IssuanceVersion != rec.IssuanceVersion || edited.ConfigVersion == rec.ConfigVersion {
 		t.Fatal("label edit must only advance configuration version", err)
 	}
@@ -111,7 +111,7 @@ func TestDeployLabelsAndTrigger(t *testing.T) {
 		t.Fatal("expected deploy failure")
 	}
 	rolled.Labels["tenant"] = "elsewhere"
-	if _, err := m.Configure(ctx, rolled); !errors.Is(err, fastcert.ErrCandidateNeedsReview) {
+	if _, err := m.UpsertCertificate(ctx, rolled); !errors.Is(err, fastcert.ErrCandidateNeedsReview) {
 		t.Fatal("unconfirmed deployment allowed rerouting", err)
 	}
 	fail = false

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/issuer/xacme"
+	"github.com/fastabc/fastcert/issuer/acmex"
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/fsx"
 	"github.com/fastabc/fastkit/lifecycle"
@@ -84,7 +84,7 @@ func newACME(c Config, origins Origins, serving bool) (*acmeSource, error) {
 		stg = objstore.NewReadOnly(src.encStore)
 	}
 	src.store = stg
-	opts := []fastcert.Option{fastcert.WithStore(stg), fastcert.WithIssuer(xacme.NewIssuer()), fastcert.WithDeployHook(src.deploy), fastcert.WithTrustedRoots(inputs.directoryRoots), fastcert.WithAllowLoopbackCA(cfg.localCA()), fastcert.WithTLSALPNEnabled(cfg.challenge() == fastcert.ChallengeTLSALPN01), fastcert.WithRenewInterval(5 * time.Minute)}
+	opts := []fastcert.Option{fastcert.WithStore(stg), fastcert.WithIssuer(acmex.NewIssuer()), fastcert.WithDeployHook(src.deploy), fastcert.WithTrustedRoots(inputs.directoryRoots), fastcert.WithAllowLoopbackCA(cfg.localCA()), fastcert.WithTLSALPNEnabled(cfg.challenge() == fastcert.ChallengeTLSALPN01), fastcert.WithRenewInterval(5 * time.Minute)}
 	if cfg.challenge() == fastcert.ChallengeDNS01 {
 		opts = append(opts, fastcert.WithDNSPropagator(dnsPropagator()))
 	}
@@ -94,7 +94,7 @@ func newACME(c Config, origins Origins, serving bool) (*acmeSource, error) {
 	}
 	if cfg.challenge() == fastcert.ChallengeDNS01 {
 		factory := func(_ map[string]string) (fastcert.DNSProvider, error) { return cfg.dnsDriver() }
-		if e := src.m.RegisterDNSProvider(cfg.DNSProvider, factory); e != nil {
+		if e := src.m.RegisterDNSProviderFactory(cfg.DNSProvider, factory); e != nil {
 			return nil, e
 		}
 	}

@@ -29,16 +29,16 @@ func validCertificateLabels(labels map[string]string) bool {
 	return true
 }
 
-func newDeployRequest(rec CertificateRecord, operationID string, bundle CertificateBundle, rollback bool) DeployRequest {
+func newDeployRequest(rec CertificateRecord, operationID string, bundle CertificateBundle, source *BundleVersionRef) DeployRequest {
 	trigger := "issue"
-	if rollback {
+	if source != nil {
 		trigger = "rollback"
 	} else if rec.CurrentGeneration != 0 {
 		trigger = "renew"
 	}
 	return DeployRequest{
 		CertID: rec.ID, OperationID: operationID, Generation: bundle.Generation,
-		Trigger: trigger, IsRollback: rollback, Labels: maps.Clone(rec.Labels),
+		Trigger: trigger, IsRollback: source != nil, RollbackSource: source, Labels: maps.Clone(rec.Labels),
 		Bundle: bundle, Deploy: rec.Deploy,
 	}
 }

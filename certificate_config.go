@@ -12,13 +12,13 @@ import (
 	"github.com/fastabc/fastkit/cryptox"
 )
 
-// Configure validates and creates or updates a managed certificate specification.
-func (m *Manager) Configure(ctx context.Context, in CertificateRecord) (CertificateRecord, error) {
-	return m.ConfigureWithEAB(ctx, in, &in.EAB)
+// UpsertCertificate validates and creates or updates a managed certificate specification.
+func (m *Manager) UpsertCertificate(ctx context.Context, in CertificateRecord) (CertificateRecord, error) {
+	return m.UpsertCertificateWithEAB(ctx, in, &in.EAB)
 }
 
-// ConfigureWithEAB is the explicit SDK upsert. Nil retains existing credentials.
-func (m *Manager) ConfigureWithEAB(ctx context.Context, in CertificateRecord, eab *EABConfig) (CertificateRecord, error) {
+// UpsertCertificateWithEAB is the explicit SDK upsert. Nil retains existing credentials.
+func (m *Manager) UpsertCertificateWithEAB(ctx context.Context, in CertificateRecord, eab *EABConfig) (CertificateRecord, error) {
 	return m.configure(ctx, in, eab, false, nil)
 }
 
@@ -27,16 +27,34 @@ func (m *Manager) CreateCertificate(ctx context.Context, in CertificateRecord, e
 	return m.configure(ctx, in, eab, true, nil)
 }
 
-// UpdateCertificate updates only an existing certificate at the expected configuration version.
-func (m *Manager) UpdateCertificate(ctx context.Context, in CertificateRecord, eab *EABConfig, expectedVersion string) (CertificateRecord, error) {
+// UpdateCertificateIfVersion updates only an existing certificate at the expected configuration version.
+func (m *Manager) UpdateCertificateIfVersion(ctx context.Context, in CertificateRecord, eab *EABConfig, expectedVersion string) (CertificateRecord, error) {
 	return m.configure(ctx, in, eab, false, &expectedVersion)
 }
 
 // Stored records must carry the opaque configuration and issuance tokens minted
 // on creation. Never derive missing identity/version data while reading.
 func decodeStoredCertificate(data []byte, id string, rec *CertificateRecord) error {
-	if err := unmarshalJSON(data, rec); err != nil {
+	// Do not lose a persisted active operation when reopening an older ledger.
+	// The old field is storage-only; SDK and HTTP output have one canonical key.
+	var stored struct {
+		*CertificateRecord
+		Current *string `json:"last_operation_id"`
+		Legacy  *string `json:"last_run_id"`
+	}
+	stored.CertificateRecord = rec
+	if err := unmarshalJSON(data, &stored); err != nil {
 		return err
+	}
+	switch {
+	case stored.Legacy != nil && stored.Current != nil && *stored.Legacy != *stored.Current:
+		return errors.New("fastcert: conflicting persisted operation identities")
+	case stored.Current != nil:
+		rec.LastOperationID = *stored.Current
+	case stored.Legacy != nil:
+		rec.LastOperationID = *stored.Legacy
+	default:
+		rec.LastOperationID = ""
 	}
 	if !validCertificateLabels(rec.Labels) {
 		return errors.New("fastcert: invalid persisted certificate labels")
@@ -135,7 +153,7 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 		in.CurrentInfo = CertInfo{}
 		in.Status = StatePending
 		in.LastError = ""
-		in.LastRunID = ""
+		in.LastOperationID = ""
 		in.CreatedAt = now
 		if exists {
 			if !sameOperationalSpec(previous, in) {
@@ -159,7 +177,7 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 			in.CurrentInfo = previous.CurrentInfo
 			in.Status = previous.Status
 			in.LastError = previous.LastError
-			in.LastRunID = previous.LastRunID
+			in.LastOperationID = previous.LastOperationID
 			in.CreatedAt = previous.CreatedAt
 			in.AdoptedSpec = previous.AdoptedSpec
 			refresh = previous.Enabled != in.Enabled
@@ -182,11 +200,11 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 }
 
 func requireInactive(ctx context.Context, tx *storeTx, rec CertificateRecord) (Operation, error) {
-	if rec.LastRunID == "" {
+	if rec.LastOperationID == "" {
 		return Operation{}, nil
 	}
 	var op Operation
-	if err := readStoredOperation(ctx, tx, rec.LastRunID, &op); err != nil {
+	if err := readStoredOperation(ctx, tx, rec.LastOperationID, &op); err != nil {
 		// A missing last operation cannot prove the certificate has no active
 		// writer (adopted status can coexist with a renewal). Fail closed.
 		if errors.Is(err, ErrNotFound) {
@@ -200,8 +218,8 @@ func requireInactive(ctx context.Context, tx *storeTx, rec CertificateRecord) (O
 	return op, nil
 }
 
-// Get returns the metadata record for certID.
-func (m *Manager) Get(ctx context.Context, certID string) (CertificateRecord, error) {
+// GetCertificateRecord returns the metadata record for certID.
+func (m *Manager) GetCertificateRecord(ctx context.Context, certID string) (CertificateRecord, error) {
 	var rec CertificateRecord
 	if err := readStoredCertificate(ctx, m.ledger(), certID, &rec); err != nil {
 		return CertificateRecord{}, err
@@ -209,8 +227,8 @@ func (m *Manager) Get(ctx context.Context, certID string) (CertificateRecord, er
 	return rec, nil
 }
 
-// List returns all managed certificate records sorted by ID.
-func (m *Manager) List(ctx context.Context) ([]CertificateRecord, error) {
+// ListCertificateRecords returns all managed certificate records sorted by ID.
+func (m *Manager) ListCertificateRecords(ctx context.Context) ([]CertificateRecord, error) {
 	return listCertificateRecords(ctx, m.ledger())
 }
 
@@ -231,13 +249,13 @@ func listCertificateRecords(ctx context.Context, store ledgerReader) ([]Certific
 	return out, nil
 }
 
-// Delete removes a certificate and its adopted bundle. Active runs conflict.
-func (m *Manager) Delete(ctx context.Context, certID string) error {
+// DeleteCertificate removes a certificate and its adopted bundle. Active runs conflict.
+func (m *Manager) DeleteCertificate(ctx context.Context, certID string) error {
 	return m.deleteCertificate(ctx, certID, nil)
 }
 
-// DeleteCertificate atomically deletes only the expected certificate version.
-func (m *Manager) DeleteCertificate(ctx context.Context, certID, expectedVersion string) error {
+// DeleteCertificateIfVersion atomically deletes only the expected certificate version.
+func (m *Manager) DeleteCertificateIfVersion(ctx context.Context, certID, expectedVersion string) error {
 	return m.deleteCertificate(ctx, certID, &expectedVersion)
 }
 func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected *string) error {
@@ -346,14 +364,14 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 
 // Reset explicitly abandons the latest failed/unconfirmed operation (SDK/CLI).
 func (m *Manager) Reset(ctx context.Context, certID string) error {
-	return m.resetRun(ctx, certID, "", false)
+	return m.resetOperation(ctx, certID, "", false)
 }
 
-// ResetRun abandons only the exact latest failed/unconfirmed operation.
-func (m *Manager) ResetRun(ctx context.Context, certID, operationID string) error {
-	return m.resetRun(ctx, certID, operationID, true)
+// ResetOperation abandons only the exact latest failed/unconfirmed operation.
+func (m *Manager) ResetOperation(ctx context.Context, certID, operationID string) error {
+	return m.resetOperation(ctx, certID, operationID, true)
 }
-func (m *Manager) resetRun(ctx context.Context, certID, operationID string, conditional bool) error {
+func (m *Manager) resetOperation(ctx context.Context, certID, operationID string, conditional bool) error {
 	var abandoned string
 	err := m.withTx(ctx, func(tx *storeTx) error {
 		if err := tx.Fence(ctx, "cert:"+certID); err != nil {
@@ -363,11 +381,11 @@ func (m *Manager) resetRun(ctx context.Context, certID, operationID string, cond
 		if err := readStoredCertificate(ctx, tx, certID, &rec); err != nil {
 			return err
 		}
-		if rec.LastRunID == "" || (conditional && (operationID == "" || operationID != rec.LastRunID)) {
+		if rec.LastOperationID == "" || (conditional && (operationID == "" || operationID != rec.LastOperationID)) {
 			return ErrConflict
 		}
 		var op Operation
-		if err := readStoredOperation(ctx, tx, rec.LastRunID, &op); err != nil {
+		if err := readStoredOperation(ctx, tx, rec.LastOperationID, &op); err != nil {
 			return err
 		}
 		if op.CertID != rec.ID {

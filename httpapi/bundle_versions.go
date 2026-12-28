@@ -1,4 +1,4 @@
-package webapi
+package httpapi
 
 import (
 	"net/http"
@@ -10,11 +10,8 @@ import (
 )
 
 func (a *api) listBundleVersions(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesRead, false) {
-		return
-	}
 	id := r.PathValue("id")
-	if _, err := a.cfg.Manager.Get(r.Context(), id); err != nil {
+	if _, err := a.cfg.Manager.GetCertificateRecord(r.Context(), id); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -31,9 +28,6 @@ func (a *api) listBundleVersions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) getBundleVersion(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesRead, false) {
-		return
-	}
 	id := r.PathValue("id")
 	gen, err := strconv.ParseUint(r.PathValue("generation"), 10, 64)
 	if err != nil || gen == 0 {
@@ -49,9 +43,6 @@ func (a *api) getBundleVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) rollbackBundleVersion(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesRollback, false) {
-		return
-	}
 	version, ok := expectedVersion(w, r)
 	if !ok {
 		return

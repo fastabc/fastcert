@@ -128,7 +128,7 @@ func translateStoreErr(err error) error {
 		return errors.Join(ErrCommitPending, err)
 	case errors.Is(err, objstore.ErrReadOnly):
 		return errors.Join(ErrForbidden, err)
-	case errors.Is(err, objstore.ErrNotFenced):
+	case errors.Is(err, objstore.ErrFenceRejected):
 		return errors.Join(ErrConflict, err)
 	case errors.Is(err, objstore.ErrConflict):
 		return errors.Join(ErrConflict, err)
@@ -404,7 +404,7 @@ func (m *Manager) runTx(ctx context.Context, verifyReads bool, fn func(tx *store
 		if errors.Is(err, objstore.ErrCommitUncertain) {
 			return translateStoreErr(err)
 		}
-		if errors.Is(err, objstore.ErrConflict) && !objstore.IsNotFenced(err) {
+		if errors.Is(err, objstore.ErrConflict) && !objstore.IsFenceRejected(err) {
 			lastErr = err
 			if attempt+1 < maxTxAttempts {
 				if sleepErr := bo.Wait(ctx); sleepErr != nil {

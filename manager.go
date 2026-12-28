@@ -205,7 +205,7 @@ type Manager struct {
 	sniFallback          func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 
 	sniStore   *tlsstore.Store
-	broker     *RunBroker
+	broker     *OperationBroker
 	tlsLookups chan struct{}
 
 	mu                 sync.RWMutex
@@ -246,7 +246,7 @@ func New(opts ...Option) (*Manager, error) {
 		pollInterval:      defaultPollInterval,
 		logger:            slog.Default(),
 		sniStore:          tlsstore.NewStore(),
-		broker:            NewRunBroker(),
+		broker:            NewOperationBroker(),
 		tlsLookups:        make(chan struct{}, maxTLSLookups),
 	}
 	for _, opt := range opts {
@@ -286,8 +286,8 @@ func (m *Manager) now() time.Time {
 	return m.nowFn().UTC()
 }
 
-// Broker returns the in-process RunBroker for subscribing to live SSE events.
-func (m *Manager) Broker() *RunBroker {
+// Broker returns the in-process OperationBroker for subscribing to live SSE events.
+func (m *Manager) Broker() *OperationBroker {
 	return m.broker
 }
 

@@ -1,9 +1,9 @@
 module github.com/fastabc/fastcert/dns/libdns
 
-go 1.25.5
+go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.3.0
+	github.com/fastabc/fastcert v0.3.5
 	github.com/libdns/acmedns v0.5.0
 	github.com/libdns/alidns v1.0.7
 	github.com/libdns/cloudflare v0.2.2
@@ -31,17 +31,15 @@ require (
 	github.com/libdns/vercel v0.1.0
 	github.com/libdns/volcengine v0.0.1
 	github.com/libdns/westcn v1.0.2
-	github.com/miekg/dns v1.1.64
+	github.com/miekg/dns v1.1.74
 )
 
 require (
-	github.com/fastabc/fastkit v0.3.3 // indirect
+	github.com/fastabc/fastkit v0.3.5 // indirect
 	github.com/mittwald/go-powerdns v0.6.6 // indirect
-	golang.org/x/mod v0.38.0 // indirect
-	golang.org/x/net v0.58.0 // indirect
-	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
-	golang.org/x/text v0.41.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	golang.org/x/tools v0.48.0 // indirect
 )

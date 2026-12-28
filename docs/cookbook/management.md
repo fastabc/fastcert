@@ -2,9 +2,9 @@
 
 English · [中文](management.zh.md) · [Cookbook](README.md)
 
-Mount [`webapi`](../../webapi) in your application's authorized HTTP router. Management UI is supplied separately by FastUI's `@fastabc/plugin-cert`. The host owns authentication, per-certificate authorization, step-up and auditing; FastCert is not an identity system.
+Mount [`httpapi`](../../httpapi) in your application's authorized HTTP router. Management UI is supplied separately by FastUI's `@fastabc/plugin-cert`. The host owns authentication, per-certificate authorization, step-up and auditing; FastCert is not an identity system.
 
-Construct an `http.Handler` with `webapi.NewHandler(webapi.Config{...})` and mount it in the host's existing API. Authenticate and authorize the management routes: with no AuthHook, ordinary routes rely on the host's outer router and do not enforce authorization by themselves. For AuthHook-based hosts, enforce certificate scope on each resource (use `webapi.AllActions()` to enumerate every action constant). Write access or step-up alone does not grant access to other certificates. Wire the Manager's audit hook (`WithAuditHook`) — `webapi` routes all management audit events through `Manager.EmitAudit` — and `StepUpHook` for sensitive actions (return `webapi.ErrStepUpTOTPRequired` when TOTP verification is required). Cookie/CSRF, session identity and cross-tenant isolation remain the host's responsibility.
+Construct an `http.Handler` with `httpapi.NewHandler(httpapi.Config{...})` and mount it in the host's existing API. Authenticate and authorize the management routes: with no AuthHook, ordinary routes rely on the host's outer router and do not enforce authorization by themselves. For AuthHook-based hosts, enforce certificate scope on each resource (use `httpapi.AllActions()` to enumerate every action constant). Write access or step-up alone does not grant access to other certificates. Wire the Manager's audit hook (`WithAuditHook`) — `httpapi` routes all management audit events through `Manager.EmitAudit` — and `StepUpHook` for sensitive actions (return `httpapi.ErrStepUpTOTPRequired` when TOTP verification is required). Cookie/CSRF, session identity and cross-tenant isolation remain the host's responsibility.
 
 ## Client contracts
 
@@ -28,11 +28,11 @@ With shared management and edge certificates, choose the purpose, tenant and tar
 
 ### Issuance
 
-`POST /certificates/{id}/issue` returns 202 and durable `operation_id`, not a completed certificate. Check `GET /certificates/{id}/runs/{runId}` or its `/events` stream; disconnect is not success. A 409 involving an existing operation discloses its ID/state only with an independent certificate-scoped run grant; the newly accepted 202 still returns its own operation receipt. Reset needs the exact eligible `operation_id`, cancellation the matching active `operation_id`. `Manager.Issue` is synchronous. `RunBroker` replays up to 64 events per run, evicting the oldest inactive runs first above 256; use persisted `ListRuns` for history.
+`POST /certificates/{id}/issue` returns 202 and durable `operation_id`, not a completed certificate. Check `GET /certificates/{id}/operations/{operationId}` or its `/events` stream; disconnect is not success. A 409 involving an existing operation discloses its ID/state only with an independent certificate-scoped operation-history grant; the newly accepted 202 still returns its own operation receipt. Reset needs the exact eligible `operation_id`, cancellation the matching active `operation_id`. `Manager.Issue` is synchronous. `OperationBroker` replays up to 64 events per operation, evicting the oldest inactive operations first above 256; use persisted `ListOperations` for history.
 
 ### Read model
 
-Coarse `operation_activity` (`idle`, `active`, `attention`, `unavailable`) is independent of the serving generation. Detailed `last_run_state`, `last_run_id` and `last_error` need an affirmative certificate-scoped `certificates.runs` AuthHook check. Independently authorized `/runs` identifies the exact current operation using `is_current_operation`, including outer-router authorization. `CertInfo` uses `issuer_display_name` / `subject_display_name`.
+Coarse `operation_activity` (`idle`, `active`, `attention`, `unavailable`) is independent of the serving generation. Detailed `last_operation_state`, `last_operation_id` and `last_error` need an affirmative certificate-scoped `certificates.runs` AuthHook check. Independently authorized `/operations` identifies the exact current operation using `is_current_operation`, including outer-router authorization. `CertInfo` uses `issuer_display_name` / `subject_display_name`.
 
 ### Credentials and settings
 
@@ -46,7 +46,7 @@ For preflight with a named certificate ID, the server requires independent `cert
 
 ### Publishing, bundle versions, and key access
 
-Issue/run history omit private keys. `POST /certificates/{id}/export-key` requires host step-up approval (403 without a hook) and emits a single `certificate.export_key` audit event via `Manager`. The host can expose named targets via `GET /certificates/{id}/publish-targets` and `POST /certificates/{id}/publish` with `target_id`, `expected_generation`, `expected_fingerprint`, plus the separate `certificates.publish_key` permission and step-up for key inclusion. Do not accept raw server paths from a management UI; no configured targets means no publication option.
+Issuance and operation history omit private keys. `POST /certificates/{id}/export-key` requires host step-up approval (403 without a hook) and emits a single `certificate.export_key` audit event via `Manager`. The host can expose named targets via `GET /certificates/{id}/publish-targets` and `POST /certificates/{id}/publish` with `target_id`, `expected_generation`, `expected_fingerprint`, plus the separate `certificates.publish_key` permission and step-up for key inclusion. Do not accept raw server paths from a management UI; no configured targets means no publication option.
 
 Archived bundle generations are exposed via `GET /certificates/{id}/versions` (`certificates.read`), `GET /certificates/{id}/versions/{generation}/bundle` (`certificates.read`, public PEM only — never private keys), and `POST /certificates/{id}/versions/{generation}/rollback` (`certificates.rollback`, requires `If-Match` matching the certificate's current version and promotes the archived generation monotonically as `CurrentGeneration + 1`).
 

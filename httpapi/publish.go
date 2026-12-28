@@ -1,4 +1,4 @@
-package webapi
+package httpapi
 
 import (
 	"context"
@@ -28,12 +28,12 @@ type PublishTarget struct {
 	Layout     string
 	IncludeKey bool
 	Authorize  func(r *http.Request, certID string) error
-	Publish    func(context.Context, string, fastcert.CertificateBundle) (PublishedReceipt, error)
+	Publish    func(context.Context, string, fastcert.CertificateBundle) (FilePublishReceipt, error)
 }
 
-// PublishedReceipt is the verified on-disk result from the configured callback.
+// FilePublishReceipt is the verified on-disk result from the configured callback.
 // This is not a claim that another service has reloaded the files.
-type PublishedReceipt struct {
+type FilePublishReceipt struct {
 	Generation        uint64   `json:"generation"`
 	SHA256Fingerprint string   `json:"sha256_fingerprint"`
 	Files             []string `json:"files"`
@@ -67,11 +67,8 @@ func normalizePublishTargets(in []PublishTarget) map[string]PublishTarget {
 }
 
 func (a *api) listPublishTargets(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesPublishTargets, false) {
-		return
-	}
 	id := r.PathValue("id")
-	if _, err := a.cfg.Manager.Get(r.Context(), id); err != nil {
+	if _, err := a.cfg.Manager.GetCertificateRecord(r.Context(), id); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -93,9 +90,6 @@ type publishInput struct {
 }
 
 func (a *api) publish(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesPublish, false) {
-		return
-	}
 	var body publishInput
 	if !decodeBody(w, r, &body, false) {
 		return
@@ -134,7 +128,7 @@ func (a *api) publish(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fastcert.ErrForbidden)
 		return
 	}
-	var result PublishedReceipt
+	var result FilePublishReceipt
 	err = a.cfg.Manager.WithPublishedBundle(r.Context(), id, body.ExpectedGeneration, strings.ToUpper(body.ExpectedFingerprint), target.IncludeKey, actor, func(ctx context.Context, b fastcert.CertificateBundle) error {
 		result, err = target.Publish(ctx, id, b)
 		if err != nil {
@@ -161,7 +155,7 @@ func (a *api) publish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, struct {
-		PublishedReceipt
+		FilePublishReceipt
 		TargetID    string    `json:"target_id"`
 		Node        string    `json:"node"`
 		PublishedAt time.Time `json:"published_at"`

@@ -47,7 +47,7 @@ func waitLocalFlight(t *testing.T, m *Manager, id string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	for m.Broker().hasActiveRun("interrupt", id) {
+	for m.Broker().hasActiveOperation("interrupt", id) {
 		select {
 		case <-ctx.Done():
 			t.Fatal("run did not unregister")
@@ -112,7 +112,7 @@ func TestCancelledCheckpointsBecomeDurableFailures(t *testing.T) {
 				t.Fatalf("retry not admitted: state=%q err=%v", retry.State, err)
 			}
 			if durable.Candidate != nil {
-				record, err := m.Get(ctx, "interrupt")
+				record, err := m.GetCertificateRecord(ctx, "interrupt")
 				if err != nil || record.CurrentInfo.SHA256Fingerprint != durable.Candidate.Info.SHA256Fingerprint {
 					t.Fatal("retry generated a new candidate", err)
 				}
@@ -144,7 +144,7 @@ func TestSynchronousCancelAfterReceiptPreservesCandidate(t *testing.T) {
 	if err != nil || op.State != StateAdopted {
 		t.Fatal("retry did not adopt", err)
 	}
-	record, err := m.Get(t.Context(), "interrupt")
+	record, err := m.GetCertificateRecord(t.Context(), "interrupt")
 	if err != nil || record.CurrentInfo.SHA256Fingerprint != durable.Candidate.Info.SHA256Fingerprint {
 		t.Fatal("retry issued different bundle", err)
 	}
@@ -184,11 +184,11 @@ func TestConfirmedAdoptionAfterLostCommitResponse(t *testing.T) {
 	if err != nil || run.State != StateAdopted || !store.lost.Load() {
 		t.Fatalf("valid committed adoption not reconciled: state=%q err=%v", run.State, err)
 	}
-	rec, err := m.Get(t.Context(), "interrupt")
+	rec, err := m.GetCertificateRecord(t.Context(), "interrupt")
 	if err != nil || rec.Status != StateAdopted || rec.CurrentGeneration != 1 {
 		t.Fatal("adoption was overwritten", err)
 	}
-	runs, err := m.ListRuns(t.Context(), "interrupt")
+	runs, err := m.ListOperations(t.Context(), "interrupt")
 	if err != nil || len(runs) != 1 {
 		t.Fatal("duplicated operation", err)
 	}
@@ -203,11 +203,11 @@ func TestTerminalFailureCannotOverwriteAnotherRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer done()
-	rec, err := m.Get(ctx, "interrupt")
+	rec, err := m.GetCertificateRecord(ctx, "interrupt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec.LastRunID = "newer"
+	rec.LastOperationID = "newer"
 	rec.CurrentGeneration = 2
 	rec.Status = StateAdopted
 	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
@@ -217,11 +217,11 @@ func TestTerminalFailureCannotOverwriteAnotherRun(t *testing.T) {
 	if !errors.Is(err, ErrConflict) {
 		t.Fatal("stale terminal failure should not commit", err)
 	}
-	fresh, err := m.Get(ctx, "interrupt")
-	if err != nil || fresh.LastRunID != "newer" || fresh.CurrentGeneration != 2 || fresh.Status != StateAdopted {
+	fresh, err := m.GetCertificateRecord(ctx, "interrupt")
+	if err != nil || fresh.LastOperationID != "newer" || fresh.CurrentGeneration != 2 || fresh.Status != StateAdopted {
 		t.Fatal("successor overwritten", err)
 	}
-	saved, err := m.GetRun(ctx, run.op.OperationID)
+	saved, err := m.GetOperation(ctx, run.op.OperationID)
 	if err != nil || saved.State != StateAccepted {
 		t.Fatal("stale terminal result recorded", err)
 	}

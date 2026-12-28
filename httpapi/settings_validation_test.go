@@ -1,4 +1,4 @@
-package webapi_test
+package httpapi_test
 
 import (
 	"errors"
@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastcert/httpapi"
 	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/memory"
 )
@@ -68,7 +68,7 @@ func TestSettingsWriteBoundaries(t *testing.T) {
 					t.Fatal(err)
 				}
 				if api {
-					h := webapi.NewHandler(webapi.Config{Manager: m})
+					h := httpapi.NewHandler(httpapi.Config{Manager: m})
 					get := request(h, http.MethodGet, "/settings", "", "")
 					tag := get.Header().Get("ETag")
 					resp := request(h, http.MethodPut, "/settings", fmt.Sprintf("{%q:%s}", tc.field, tc.value), tag)
@@ -139,25 +139,25 @@ func TestCustomDefaultRequiresPerRecordDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := fastcert.CertificateRecord{ID: "custom", Domains: []string{"check.test"}, Enabled: true}
-	if _, err = m.Configure(t.Context(), rec); !errors.Is(err, fastcert.ErrValidation) {
+	if _, err = m.UpsertCertificate(t.Context(), rec); !errors.Is(err, fastcert.ErrValidation) {
 		t.Fatalf("missing directory: %v", err)
 	}
 	rec.CustomDirectoryURL = "https://ca.example.test/directory"
 	rec.EAB = fastcert.EABConfig{KID: "cert-kid", HMACKey: "fixture-key"}
-	saved, err := m.Configure(t.Context(), rec)
+	saved, err := m.UpsertCertificate(t.Context(), rec)
 	if err != nil || saved.CA != fastcert.CACustom {
 		t.Fatalf("custom default with explicit directory: %v", err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	set := request(h, http.MethodGet, "/settings", "", "")
-	if r := request(h, http.MethodPut, "/settings", `{"history":{"max_runs_per_cert":6}}`, set.Header().Get("ETag")); r.Code != http.StatusOK {
+	if r := request(h, http.MethodPut, "/settings", `{"history":{"max_operations_per_cert":6}}`, set.Header().Get("ETag")); r.Code != http.StatusOK {
 		t.Fatalf("settings %d", r.Code)
 	}
 	got := request(h, http.MethodGet, "/certificates/custom", "", "")
 	if r := request(h, http.MethodPut, "/certificates/custom", `{"name":"new name"}`, got.Header().Get("ETag")); r.Code != http.StatusOK {
 		t.Fatalf("record edit %d", r.Code)
 	}
-	after, err := m.Get(t.Context(), "custom")
+	after, err := m.GetCertificateRecord(t.Context(), "custom")
 	if err != nil || after.CustomDirectoryURL != saved.CustomDirectoryURL || after.EAB != saved.EAB {
 		t.Fatal("unrelated update lost per-record custom directory or EAB")
 	}
@@ -197,7 +197,7 @@ func TestSettingsRejectMalformedStoredRecordWithoutRepair(t *testing.T) {
 			if _, err = m.UpdateSettingsConditional(ctx, fastcert.DefaultSettings(), nil, initial.ConfigVersion); err == nil {
 				t.Fatal("invalid record was replaced")
 			}
-			h := webapi.NewHandler(webapi.Config{Manager: m})
+			h := httpapi.NewHandler(httpapi.Config{Manager: m})
 			r := request(h, http.MethodGet, "/settings", "", "")
 			if r.Code != http.StatusInternalServerError || strings.Contains(r.Body.String(), "secret-marker") {
 				t.Fatal("malformed settings require operator intervention, without disclosure")
@@ -216,7 +216,7 @@ func TestSettingsRecursiveNameserversValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	get := request(h, http.MethodGet, "/settings", "", "")
 	tag := get.Header().Get("ETag")
 

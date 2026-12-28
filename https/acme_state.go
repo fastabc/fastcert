@@ -14,7 +14,7 @@ import (
 // and CA. Foreign IDs and duplicate records fail closed, rather than
 // silently taking over another issuer's state.
 func (a *acmeSource) resolveState(ctx context.Context) ([]fastcert.CertificateRecord, error) {
-	rows, e := a.m.List(ctx)
+	rows, e := a.m.ListCertificateRecords(ctx)
 	if e != nil {
 		return nil, errors.New("https: cannot read ACME state with configured seal key")
 	}
@@ -38,7 +38,7 @@ func (a *acmeSource) configureState(ctx context.Context, cfg ACMEConfig, rows []
 	for _, r := range rows {
 		if a.slots[r.Domains[0]] == nil && (r.Enabled || r.AutoRenew) {
 			r.Enabled, r.AutoRenew = false, false
-			if _, e := a.m.Configure(ctx, r); e != nil {
+			if _, e := a.m.UpsertCertificate(ctx, r); e != nil {
 				return errors.New("https: cannot disable removed ACME domain")
 			}
 		}
@@ -50,7 +50,7 @@ func (a *acmeSource) configureState(ctx context.Context, cfg ACMEConfig, rows []
 			rec.CA = fastcert.CACustom
 			rec.CustomDirectoryURL = cfg.DirectoryURL
 		}
-		if _, e := a.m.Configure(ctx, rec); e != nil {
+		if _, e := a.m.UpsertCertificate(ctx, rec); e != nil {
 			return errors.New("https: invalid ACME certificate settings")
 		}
 	}

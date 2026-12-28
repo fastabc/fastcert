@@ -134,7 +134,7 @@ def assert_https_packages(paths, tags):
             return False
         if within(p, BASE + "/dns/libdns") or within(p, BASE + "/dns/prop"):
             return dns
-        if p == BASE or within(p, BASE + "/issuer/xacme"):
+        if p == BASE or within(p, BASE + "/issuer/acmex"):
             return True
         if within(p, "golang.org/x/crypto") or within(p, "golang.org/x/sys"):
             return True
@@ -152,7 +152,7 @@ def assert_https_packages(paths, tags):
     expected = {
         BASE: acme,
         KIT + "/tlsstore": True,
-        BASE + "/issuer/xacme": acme,
+        BASE + "/issuer/acmex": acme,
         "github.com/libdns/cloudflare": cf,
         "github.com/libdns/tencentcloud": tc,
     }

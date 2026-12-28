@@ -11,12 +11,12 @@ Certificate [labels](../docs/cookbook/management.md#certificate-labels) are publ
 | Layer / Submodule | Go Directive | Built-in Scope | Typical Size Delta | Dependency Footprint |
 | --- | :--- | :--- | :--- | :--- |
 | `fastcert` (root SPI) | `go 1.25.5` | `DNSProvider`, `DNSPropagator`, `DNSProviderDescriptor`, `BuildDNSTarget`, `DNS01Value` | **`+0 KB`** | Zero third-party DNS deps |
-| `dns/prop` | `go 1.25.5` | Engine-agnostic TXT propagation checker (`authoritative_only`, `authoritative_and_recursive`, `delay_only`) | **`+845.5 KB`** (`+0.83 MiB`) | 13 modules ([`miekg/dns`](https://github.com/miekg/dns)) |
-| `dns/libdns` | `go 1.25.5` | **26 lightweight providers** (`-tags all_dns` or `-tags dns_<name>`) | Single: **`+0.5 KB ~ +711.2 KB`**<br>All 26: **`+1.82 MiB`** | 20/26 have **0** third-party runtime pkgs (51 mods total, [`libdns`](https://github.com/libdns)) |
-| `dns/libdns/<cloud>` | `go 1.25.5` / `1.26.0` | **6 isolated heavy submodules** (`oraclecloud`, `linode`, `netlify`, `azure`, `route53`, `googleclouddns`) | **`+1.46 MiB ~ +8.46 MiB`** each | Physically isolated per `go.mod` |
+| `dns/prop` | `go 1.26.0` | Engine-agnostic TXT propagation checker (`authoritative_only`, `authoritative_and_recursive`, `delay_only`) | **`+845.5 KB`** (`+0.83 MiB`) | 13 modules ([`miekg/dns`](https://github.com/miekg/dns)) |
+| `dns/libdns` | `go 1.26.0` | **26 lightweight providers** (`-tags all_dns` or `-tags dns_<name>`) | Single: **`+0.5 KB ~ +711.2 KB`**<br>All 26: **`+1.82 MiB`** | 20/26 have **0** third-party runtime pkgs (51 mods total, [`libdns`](https://github.com/libdns)) |
+| `dns/libdns/<cloud>` | `go 1.26.0` | **6 isolated heavy submodules** (`oraclecloud`, `linode`, `netlify`, `azure`, `route53`, `googleclouddns`) | **`+1.46 MiB ~ +8.46 MiB`** each | Physically isolated per `go.mod` |
 | `dns/lego` | `go 1.26.0` | Adapter-only by default (zero vendor SDKs); **8 curated** (`-tags lego_dns_curated`) + **252 extended** (`-tags "lego_dnslight lego_dns_<name>"`) | Single isolated: **`+0.84 MiB ~ +2.70 MiB`**<br>All 8 curated: **`+5.04 MiB`** | 539 modules in [`lego/v5`](https://github.com/go-acme/lego) graph |
 
-The binary-size and import-count tables below are historical isolated-provider measurements; they compare the dependency families, not an exact v0.2.0 binary size guarantee.
+The binary-size and import-count tables below are historical isolated-provider measurements; they compare the dependency families, not an exact v0.2.0 binary size guarantee. The v0.3.5 candidate uses miekg/dns v1.1.74 and OracleCloud v1.2.0. Version and size measurements below retain their historical provenance; current Go floors follow go.mod.
 
 ## Head-to-Head: `dns/libdns` vs `dns/lego` (Overlapping Providers)
 
@@ -37,7 +37,7 @@ The root module (`github.com/fastabc/fastcert`) ships **no** built-in DNS vendor
 
 - `fastcert.DNSProvider` (`Present`, `CleanUp`)
 - Optional extensions: `DNSCleanupProvider`, `DNSStatefulProvider`, `DNSPropagationProvider`, `DNSPropagator`
-- Registry & helpers: `Manager.RegisterDNSDefinition` (atomic factory + descriptor), `Manager.RegisterDNSProvider`, `Manager.RegisterDNSDescriptor`, `BuildDNSTarget`, `DNS01Value`
+- Registry & helpers: `Manager.RegisterDNSProvider` (atomic factory + descriptor), `Manager.RegisterDNSProviderFactory`, `Manager.RegisterDNSProviderDescriptor`, `BuildDNSTarget`, `DNS01Value`
 
 Use this directly when you already maintain a custom DNS HTTP client and want zero external DNS dependencies.
 
@@ -47,7 +47,7 @@ Use this directly when you already maintain a custom DNS HTTP client and want ze
 
 ## 2. `dns/libdns` — 26 Built-in Lightweight Providers
 
-Import module: `github.com/fastabc/fastcert/dns/libdns` (`go 1.25.5`).  
+Import module: `github.com/fastabc/fastcert/dns/libdns` (`go 1.26.0`).
 Build tags: `-tags dns_<name>` for a single provider, or `-tags all_dns` for all 26 (`+1.82 MiB` combined).  
 Adapters use `RecordAppender` / `RecordDeleter` to target one exact TXT value, not the sibling record set. Supply the actual authoritative zone explicitly (`dns_zone` / CLI `--dns.zone`, or adapter `WithZone`); no last-two-label guess. Only the RFC 2136 constructor currently opts into verified restart cleanup: its pinned implementation deletes the exact TXT value, confirmed against a private, TSIG-authenticated authoritative fixture. Do not assume that Cloudflare, TencentCloud or other drivers have that capability. A host may use `WithExactCleanup()` only when it has verified the driver's exact, idempotent deletion and error reporting.
 
@@ -92,18 +92,18 @@ Each submodule has its own `go.mod` so heavy cloud SDKs or OpenAPI trees never e
 
 | Submodule | Upstream Version | Go Directive | Size Delta | 3p Pkgs | Aliases | Primary Dependency |
 | :--- | :--- | :--- | ---: | ---: | :--- | :--- |
-| [`dns/libdns/oraclecloud`](libdns/oraclecloud) | [`libdns/oraclecloud`](https://github.com/libdns/oraclecloud) `v1.1.2` | `go 1.25.5` | **`+1.46 MiB`** (`+1,492.3 KB`) | 9 | `oci`, `oci_dns`, `oracle_cloud` | `oci-go-sdk/v65` |
-| [`dns/libdns/linode`](libdns/linode) | [`libdns/linode`](https://github.com/libdns/linode) `v0.5.0` | `go 1.25.5` | **`+1.49 MiB`** (`+1,524.0 KB`) | 23 | `akamai_linode` | `linodego` + `resty/v2` |
-| [`dns/libdns/netlify`](libdns/netlify) | [`libdns/netlify`](https://github.com/libdns/netlify) `v1.2.0` | `go 1.25.5` | **`+1.52 MiB`** (`+1,561.4 KB`) | 35 | — | `netlify/open-api/v2` (237 mods) |
+| [`dns/libdns/oraclecloud`](libdns/oraclecloud) | [`libdns/oraclecloud`](https://github.com/libdns/oraclecloud) `v1.1.2` | `go 1.26.0` | **`+1.46 MiB`** (`+1,492.3 KB`) | 9 | `oci`, `oci_dns`, `oracle_cloud` | `oci-go-sdk/v65` |
+| [`dns/libdns/linode`](libdns/linode) | [`libdns/linode`](https://github.com/libdns/linode) `v0.5.0` | `go 1.26.0` | **`+1.49 MiB`** (`+1,524.0 KB`) | 23 | `akamai_linode` | `linodego` + `resty/v2` |
+| [`dns/libdns/netlify`](libdns/netlify) | [`libdns/netlify`](https://github.com/libdns/netlify) `v1.2.0` | `go 1.26.0` | **`+1.52 MiB`** (`+1,561.4 KB`) | 35 | — | `netlify/open-api/v2` (237 mods) |
 | [`dns/libdns/azure`](libdns/azure) | [`libdns/azure`](https://github.com/libdns/azure) `v0.6.0` | `go 1.26.0` | **`+1.71 MiB`** (`+1,748.6 KB`) | 74 | `azure_dns`, `azuredns` | `azure-sdk-for-go` (`armdns`/`azidentity`) |
-| [`dns/libdns/route53`](libdns/route53) | [`libdns/route53`](https://github.com/libdns/route53) `v1.6.3` | `go 1.25.5` | **`+3.41 MiB`** (`+3,488.5 KB`) | 103 | `aws_route53` | `aws-sdk-go-v2` |
-| [`dns/libdns/googleclouddns`](libdns/googleclouddns) | [`libdns/googleclouddns`](https://github.com/libdns/googleclouddns) `v1.2.0` | `go 1.25.5` | **`+8.46 MiB`** (`+8,662.3 KB`) | 210 | `google_cloud_dns`, `gcloud` | `google.golang.org/api` + gRPC/OAuth2 |
+| [`dns/libdns/route53`](libdns/route53) | [`libdns/route53`](https://github.com/libdns/route53) `v1.6.3` | `go 1.26.0` | **`+3.41 MiB`** (`+3,488.5 KB`) | 103 | `aws_route53` | `aws-sdk-go-v2` |
+| [`dns/libdns/googleclouddns`](libdns/googleclouddns) | [`libdns/googleclouddns`](https://github.com/libdns/googleclouddns) `v1.2.0` | `go 1.26.0` | **`+8.46 MiB`** (`+8,662.3 KB`) | 210 | `google_cloud_dns`, `gcloud` | `google.golang.org/api` + gRPC/OAuth2 |
 
 ---
 
 ## 4. `dns/lego` — Compatibility Layer (`lego/v5 v5.10.3`)
 
-Import module: `github.com/fastabc/fastcert/dns/lego` (`go 1.26.0`).  
+Import module: `github.com/fastabc/fastcert/dns/lego` (`go 1.26.0`).
 [`lego/v5`](https://github.com/go-acme/lego) ships [**252 DNS provider packages**](https://github.com/go-acme/lego/tree/master/providers/dns) under `github.com/go-acme/lego/v5/providers/dns/*`. Note that `lego/v5` uses a single root `go.mod` (539 modules in the graph) even when compiling only one driver.
 
 FastCert exposes three build modes:
@@ -136,7 +136,7 @@ FastCert exposes three build modes:
 
 See the custom driver examples below.
 
-Native management `GET /dns/providers` returns only registered descriptors, their availability/schema-known flags and safe field metadata. Custom definitions become selectable without front-end code changes; no actual secrets appear in descriptors. `RegisterDNSDefinition` publishes metadata and factory together, and credential validation uses that same schema. Factory-only integrations explicitly expose generic key/value inputs. Lego wrappers are process-bound for crash recovery, even if an upstream SDK calls itself stateless.
+Native management `GET /dns/providers` returns only registered descriptors, their availability/schema-known flags and safe field metadata. Custom definitions become selectable without front-end code changes; no actual secrets appear in descriptors. `RegisterDNSProvider` publishes metadata and factory together, and credential validation uses that same schema. Factory-only integrations explicitly expose generic key/value inputs. Lego wrappers are process-bound for crash recovery, even if an upstream SDK calls itself stateless.
 
 ---
 
@@ -176,7 +176,7 @@ func registerOVH(mgr *fastcert.Manager) error {
 			ConsumerKey:       creds["consumer_key"],
 		})
 	}
-	return mgr.RegisterDNSDefinition(desc, factory)
+	return mgr.RegisterDNSProvider(desc, factory)
 }
 ```
 
@@ -226,7 +226,7 @@ func registerDNSMadeEasy(mgr *fastcert.Manager) error {
 		}
 		return dnslego.WrapChallengeProvider(p)
 	}
-	return mgr.RegisterDNSDefinition(desc, factory)
+	return mgr.RegisterDNSProvider(desc, factory)
 }
 ```
 
@@ -234,4 +234,4 @@ func registerDNSMadeEasy(mgr *fastcert.Manager) error {
 
 ### Option 3: Implement `fastcert.DNSProvider` Directly
 
-For zero external DNS dependencies, implement `Present(ctx context.Context, target fastcert.DNSTarget) error` and `CleanUp(ctx context.Context, target fastcert.DNSTarget) error` directly and register the factory with `mgr.RegisterDNSProvider`.
+For zero external DNS dependencies, implement `Present(ctx context.Context, target fastcert.DNSTarget) error` and `CleanUp(ctx context.Context, target fastcert.DNSTarget) error` directly and register the factory with `mgr.RegisterDNSProviderFactory`.

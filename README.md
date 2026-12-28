@@ -38,12 +38,12 @@ Omit `-check` to start the example on loopback `127.0.0.1:8089`. It is a diagnos
 ### 2. Use the certificate lifecycle directly
 
 ```sh
-go get github.com/fastabc/fastcert@v0.2.0
+go get github.com/fastabc/fastcert@v0.3.0
 ```
 
-**Source checkout vs. published SDK:** this checkout prepares v0.3.0, including the move from `fastcert/tlsstore` to `fastkit/tlsstore`. The installation commands still target v0.2.0. See the [candidate SDK and CLI changes](CHANGELOG.md).
+**Source checkout vs. published SDK:** this checkout prepares v0.3.5, including `httpapi`, `issuer/acmex`, and the current certificate management API. Examples below use the candidate source; the published install commands still target v0.3.0 until v0.3.5 is verified and released. See the [candidate SDK and CLI changes](CHANGELOG.md).
 
-The root SDK and each published nested module are available at `v0.2.0`. For example, `go get github.com/fastabc/fastcert/https@v0.2.0` installs the optional HTTPS runtime. See the [SDK release](https://github.com/fastabc/fastcert/releases/tag/v0.2.0), [CLI release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.2.0), and [release qualification](CHANGELOG.md#release-qualification).
+The root SDK and previously published nested modules are available at `v0.3.0`. For example, `go get github.com/fastabc/fastcert/https@v0.3.0` installs the optional HTTPS runtime. See the [SDK release](https://github.com/fastabc/fastcert/releases/tag/v0.3.0), [CLI release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.0), and [release qualification](CHANGELOG.md#release-qualification).
 
 The following example issues a temporary **self-signed development certificate** entirely offline, using the in-memory ledger and no issuer or DNS driver. It does not establish public trust or start a network listener.
 
@@ -64,7 +64,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	_, err = mgr.Configure(ctx, fastcert.CertificateRecord{
+	_, err = mgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID:      "local",
 		Domains: []string{"localhost"},
 		IPs:     []string{"127.0.0.1"},
@@ -103,7 +103,7 @@ work="$(mktemp -d)"
 ./bin/fastcert run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
 ```
 
-The default `lego` layout writes PEM files under `<path>/certificates/`; `flat` and `versioned` layouts are also supported. The CLI uses FastConf v1.9.0 with configuration file → `.env` → environment → explicit flags (later layers win); it masks secrets in diagnostics. See the [CLI guide](cmd/fastcert/README.md) for prebuilt archives, lite builds, public ACME challenges, renewal commands, configuration and output paths. A local self-signed certificate is for development only.
+The default `lego` layout writes PEM files under `<path>/certificates/`; `flat` and `versioned` layouts are also supported. The CLI uses FastConf v1.11.0 with configuration file → `.env` → environment → explicit flags (later layers win); it masks secrets in diagnostics. See the [CLI guide](cmd/fastcert/README.md) for prebuilt archives, lite builds, public ACME challenges, renewal commands, configuration and output paths. A local self-signed certificate is for development only.
 
 ## Automatic renewal and hot reload
 
@@ -121,28 +121,28 @@ The [host integration guide](docs/cookbook/host-integration.md) explains single-
 - Multi-SAN DNS and RFC 8738 public IP certificates, ACME profiles and EAB; standard-library HTTP-01 and TLS-ALPN-01 challenge handling; optional DNS-01 adapters.
 - Lock-free SNI snapshots, strict certificate slots (`SlotOptions.TrustRoots`, `VerifyPolicy.AllowAnyServerName`), mTLS-safe `InstallACMEHandshake`, and verified PEM rotation via [`fastkit/tlsstore`](https://github.com/fastabc/fastkit); guarded on-demand TLS with fail-closed admission, SSRF-safe ask requests, singleflight, rate limits, and `Manager.IssueOnDemand`.
 - Atomic versioned/flat publishers without shell execution (preserving non-root directory ownership when run as `root`); unified [`fastkit/objstore`](https://github.com/fastabc/fastkit) storage (`memory`, durable Snapshot+WAL `file`, distributed `etcd`, transparent AES-256-GCM `encrypted` envelope, zero-decryption `ListMeta`, `file.OpenReadOnly` / `objstore.NewReadOnly` diagnostics, `WithWatchSync` real-time push sync via `objstore.Follow`, and `objstore.LeaseStore`), plus automatic archived certificate bundle versioning (default 20 generations per certificate with monotonic rollback).
-- Embeddable management API (`webapi.AllActions()`), bundle version listing and monotonic rollback endpoints, durable run outcomes, SSE progress, redacted diagnostics, and unified host authorization/step-up/audit hooks (`WithAuditHook` / `Manager.EmitAudit`).
+- Embeddable management API (`httpapi.AllActions()`), bundle version listing and monotonic rollback endpoints, durable run outcomes, SSE progress, redacted diagnostics, and unified host authorization/step-up/audit hooks (`WithAuditHook` / `Manager.EmitAudit`).
 
 ## Module Layout
 
-The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.3 (which also provides `fastkit/objstore` and `fastkit/tlsstore`).
+The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.5 (which also provides `fastkit/objstore` and `fastkit/tlsstore`).
 
 | Core package | Responsibility |
 | --- | --- |
 | `fastcert` | `Manager`, lifecycle, bundle version archiving/rollback, challenge handlers, issuer/DNS SPIs, and optimistic `objstore` transactions |
 | [`publisher`](publisher) | Versioned and flat atomic file publishing |
 | [`ondemand`](ondemand) | Guarded, on-demand TLS admission |
-| [`webapi`](webapi) | `net/http` management API and SSE |
+| [`httpapi`](httpapi) | `net/http` management API and SSE |
 
 Use only the optional modules you need:
 
 | Module | Minimum Go | Purpose / build options |
 | --- | --- | --- |
 | [`https`](https/README.md) | 1.26.0 | Proxy, files and external sources by default. `fastcert_acme` adds ACME, plus `dns_cloudflare` and/or `dns_tencentcloud` for DNS-01. |
-| [`issuer/xacme`](issuer/xacme), [`issuer/lego`](issuer/lego) | 1.26.0 | Recommended x/crypto issuer and alternate lego issuer, respectively |
-| [`dns/prop`](dns/prop) | 1.25.5 | Authoritative, recursive or delay-based DNS propagation checking |
-| [`dns/libdns`](dns/README.md) | 1.25.5 | 26 lightweight providers; `dns_<name>`, `all_dns` or `dns/libdns/all` |
-| `dns/libdns/{route53,googleclouddns,azure,oraclecloud,linode,netlify}` | 1.25.5 (Azure 1.26.0) | Six isolated cloud SDK adapters |
+| [`issuer/acmex`](issuer/acmex), [`issuer/lego`](issuer/lego) | 1.26.0 | Recommended x/crypto issuer and alternate lego issuer, respectively |
+| [`dns/prop`](dns/prop) | 1.26.0 | Authoritative, recursive or delay-based DNS propagation checking |
+| [`dns/libdns`](dns/README.md) | 1.26.0 | 26 lightweight providers; `dns_<name>`, `all_dns` or `dns/libdns/all` |
+| `dns/libdns/{route53,googleclouddns,azure,oraclecloud,linode,netlify}` | 1.26.0 | Six isolated cloud SDK adapters |
 | [`dns/lego`](dns/README.md) | 1.26.0 | Adapter-only by default; `lego_dns_curated` (8 providers) or `lego_dnslight lego_dns_<name>` (252 providers) |
 | [`cmd/fastcert`](cmd/fastcert/README.md) | 1.27.5 | Standalone CLI; full (32 libdns providers + manual DNS) or `fastcert_lite` (26 + manual) |
 
@@ -150,11 +150,11 @@ The Go minimum of the final application is determined by its selected module clo
 
 ### Adding Custom / Unbundled DNS-01 Providers
 
-Prefer the lightweight libdns adapter for supported providers. Long-tail vendors can use the opt-in lego adapter; a proprietary driver can implement the core `DNSProvider` directly. Register factories together with their descriptor using `Manager.RegisterDNSDefinition` so server validation and management UI share the same schema. See [custom driver registration examples](dns/README.md#adding-custom--unbundled-dns-01-providers), explicit zone configuration, and restart-cleanup requirements.
+Prefer the lightweight libdns adapter for supported providers. Long-tail vendors can use the opt-in lego adapter; a proprietary driver can implement the core `DNSProvider` directly. Register factories together with their descriptor using `Manager.RegisterDNSProvider` so server validation and management UI share the same schema. See [custom driver registration examples](dns/README.md#adding-custom--unbundled-dns-01-providers), explicit zone configuration, and restart-cleanup requirements.
 
 ## Management API and UI
 
-Mount [`webapi`](webapi) in your authorized HTTP router and use FastUI's `@fastabc/plugin-cert` for management pages. Issuance returns a durable operation ID, configuration uses conditional writes, DNS forms come from registered backend descriptors, and publication uses named host-authorized targets. Private-key export and key publication require separate step-up authorization.
+Mount [`httpapi`](httpapi) in your authorized HTTP router and use FastUI's `@fastabc/plugin-cert` for management pages. Issuance returns a durable operation ID, configuration uses conditional writes, DNS forms come from registered backend descriptors, and publication uses named host-authorized targets. Private-key export and key publication require separate step-up authorization.
 
 See [management API and FastUI](docs/cookbook/management.md) for API contracts, authorization, run activity and client errors.
 

@@ -32,7 +32,7 @@ func (run *flight) loadOwned(ctx context.Context, tx *storeTx) (CertificateRecor
 	if normErr != nil {
 		return rec, saved, ErrConflict
 	}
-	if rec.LastRunID != run.op.OperationID || saved.OperationID != run.op.OperationID ||
+	if rec.LastOperationID != run.op.OperationID || saved.OperationID != run.op.OperationID ||
 		saved.CertID != rec.ID || saved.Dispatch != run.op.Dispatch || saved.Owner != run.op.Owner ||
 		saved.Generation != run.op.Generation || rec.CurrentGeneration == ^uint64(0) ||
 		saved.Generation != rec.CurrentGeneration+1 || !isActiveOperationState(saved.State) ||
@@ -173,7 +173,7 @@ func (run *flight) recordFailure(ctx context.Context, proposed Operation) error 
 		if normErr != nil {
 			return ErrConflict
 		}
-		if latest.LastRunID != proposed.OperationID || latest.CurrentGeneration == ^uint64(0) ||
+		if latest.LastOperationID != proposed.OperationID || latest.CurrentGeneration == ^uint64(0) ||
 			latest.CurrentGeneration+1 != saved.Generation || latest.IssuanceVersion != run.cert.IssuanceVersion ||
 			!sameOperationalSpec(normalized, run.cert) {
 			return ErrConflict
@@ -283,13 +283,13 @@ func (run *flight) failureCode(err error) string {
 }
 
 func (run *flight) publish(event, msg string) {
-	run.manager.broker.Publish(RunEvent{
-		Event:     event,
-		CertID:    run.cert.ID,
-		RunID:     run.op.OperationID,
-		Stage:     run.op.Stage,
-		State:     run.op.State,
-		Message:   msg,
-		Timestamp: run.manager.now(),
+	run.manager.broker.Publish(OperationEvent{
+		Event:       event,
+		CertID:      run.cert.ID,
+		OperationID: run.op.OperationID,
+		Stage:       run.op.Stage,
+		State:       run.op.State,
+		Message:     msg,
+		Timestamp:   run.manager.now(),
 	})
 }

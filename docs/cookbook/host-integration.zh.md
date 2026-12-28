@@ -18,7 +18,7 @@ FastCert 是嵌入式证书生命周期库，可以不依赖独立 Worker 或外
 
 普通 Go HTTPS 服务、域名白名单固定时，推荐 `https`；需要通配符、多 SAN、公网 IP 证书、自定义 CA/DNS 驱动、管理 API、发布或分布式 `objstore` 多节点协调时，推荐直接嵌入 `Manager`；集中签发的多副本服务推荐 `files`（网关终止 TLS 则采用 `proxy`）。
 
-根模块最低 Go 1.25.5；`https` 和 `issuer/xacme` 子模块最低 Go 1.26。可选模块有各自的发布标签。使用发布版时选取真实可解析的模块版本，不能仅靠根标签代替子模块发布。参见[发布验收](../../CHANGELOG.md#release-qualification)。
+根模块最低 Go 1.25.5；所有可选 SDK 子模块最低 Go 1.26.0。可选模块有各自的发布标签。使用发布版时选取真实可解析的模块版本，不能仅靠根标签代替子模块发布。参见[发布验收](../../CHANGELOG.md#release-qualification)。
 
 ## 2. 嵌入 HTTPS Runtime
 
@@ -185,7 +185,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/issuer/xacme"
+	"github.com/fastabc/fastcert/issuer/acmex"
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/objstore/encrypted"
 	"github.com/fastabc/fastkit/objstore/file"
@@ -221,13 +221,13 @@ func prepareManager(ctx context.Context, stateDir, domain, email string, key32 [
 	}()
 	mgr, err := fastcert.New(
 		fastcert.WithStore(enc),
-		fastcert.WithIssuer(xacme.NewIssuer()),
+		fastcert.WithIssuer(acmex.NewIssuer()),
 		fastcert.WithRenewInterval(15*time.Minute),
 	)
 	if err != nil {
 		return nil, nil, err
 	}
-	_, err = mgr.Configure(ctx, fastcert.CertificateRecord{
+	_, err = mgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "app", Domains: []string{domain}, Email: email,
 		CA: fastcert.CALetsEncrypt, ChallengeType: fastcert.ChallengeHTTP01,
 		KeyType: fastcert.KeyTypeEC256, Enabled: true, AutoRenew: true,
@@ -268,6 +268,12 @@ func tlsForName(mgr *fastcert.Manager, authorizedDNSName string) *tls.Config {
 - TLS-ALPN-01：额外启用 `WithTLSALPNEnabled(true)`；宿主必须仅将独占 `fastcert.ACMEProtocol` 的握手引入独立验证 TLS 配置，使用 `mgr.ACMEChallenge`。普通应用 TLS 与授权 SNI 路由应分离。仅开关或将 ALPN 加到普通业务 TLS 配置并不足够。[HTTPS Runtime](../../https/README.zh.md)已封装这种隔离。
 - 公网 IP 证书须选择支持目标 IP SAN、HTTP-01/TLS-ALPN-01 的签发器及 CA profile；通配符必须 DNS-01。IP 客户端可能不传 SNI，需明确监听策略。对于动态 SNI，`ondemand.New(ondemand.Config{...})` 要求提供签发回调和至少一个有效准入守卫（白名单、可信 ask 服务或 decider）。对已有与新增证书均须按宿主所有权/租户授权限制范围，签发准入不等于 HTTP 授权。不能为客户端任意声明的域名签发。
 
-若开放 `webapi.NewHandler` 或使用 FastUI 证书插件，须由宿主提供已认证、按资源授权及审计的入口，不能公开未认证的管理 API。按需配置 `AuthHook`、actor/audit 与私钥导出 `StepUpHook`；发布白名单及凭据边界仍由宿主控制。
+若开放 `httpapi.NewHandler` 或使用 FastUI 证书插件，须由宿主提供已认证、按资源授权及审计的入口，不能公开未认证的管理 API。按需配置 `AuthHook`、actor/audit 与私钥导出 `StepUpHook`；发布白名单及凭据边界仍由宿主控制。
 
 下一步：[自动续签、PEM 发布、多副本及故障处理](renewal.zh.md)。
+
+### 宿主初始化、回滚来源与 WebAPI 授权
+
+- 启动时调用 `Manager.InitializeSettings(ctx, seed)`，不要用 `GetSettings` 返回的默认 CA 判断是否为空库。多个副本可同时初始化，只有一个会创建设置记录。后续调用只返回已生效的设置，不覆盖管理员修改；返回值可能包含 EAB 凭据，不能写入日志或直接展示。
+- `DeployRequest.Generation` 是本次候选代际；仅回滚时，`RollbackSource` 给出已核验的历史证书 ID 与源代际。宿主仍须验证该来源绑定的目标与保留清单，不得用指纹、标签或回滚标记代替授权。分发回执不代表监听器已经使用该证书。
+- `httpapi.Routes()` 来自 `NewHandler` 的实际注册表。宿主可按明确批准的 operation ID 配置权限和转发；路由声明的动作只是最低要求，不取代证书对象、发布目标、EAB 凭据变更与私钥再次验证等处理器内检查。未知操作不自动授权或转发。

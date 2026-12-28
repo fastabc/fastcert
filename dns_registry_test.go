@@ -22,18 +22,18 @@ import (
 func TestDNSRegistryAliasesSnapshotsAndCredentials(t *testing.T) {
 	m, _ := New()
 	d := DNSProviderDescriptor{Name: "canonical", Aliases: []string{"alias"}, Fields: []DNSCredentialField{{Key: "key", Required: true, Aliases: []string{"token"}}}}
-	if err := m.RegisterDNSDescriptor(d); err != nil {
+	if err := m.RegisterDNSProviderDescriptor(d); err != nil {
 		t.Fatal(err)
 	}
 	a, b := &cleanupCounter{}, &cleanupCounter{}
-	if err := m.RegisterDNSProvider("canonical", func(map[string]string) (DNSProvider, error) { return a, nil }); err != nil {
+	if err := m.RegisterDNSProviderFactory("canonical", func(map[string]string) (DNSProvider, error) { return a, nil }); err != nil {
 		t.Fatal(err)
 	}
 	r, err := m.resolveDNSProviderDetails(t.Context(), "alias", "")
 	if err != nil || r.provider != a || r.name != "canonical" || r.stateful || r.credentialVersion != "" {
 		t.Fatal("descriptor-first alias not resolved", err)
 	}
-	if err := m.RegisterDNSProvider("canonical", func(map[string]string) (DNSProvider, error) { return b, nil }); err != nil {
+	if err := m.RegisterDNSProviderFactory("canonical", func(map[string]string) (DNSProvider, error) { return b, nil }); err != nil {
 		t.Fatal(err)
 	}
 	r, err = m.resolveDNSProviderDetails(t.Context(), "alias", "")
@@ -42,27 +42,27 @@ func TestDNSRegistryAliasesSnapshotsAndCredentials(t *testing.T) {
 	}
 	d.Aliases[0] = "changed"
 	d.Fields[0].Aliases[0] = "changed"
-	got := m.DNSProviders()
+	got := m.DNSProviderDescriptors()
 	got[0].Aliases[0] = "mutated"
 	got[0].Fields[0].Aliases[0] = "mutated"
-	if got = m.DNSProviders(); got[0].Aliases[0] != "alias" || got[0].Fields[0].Aliases[0] != "token" {
+	if got = m.DNSProviderDescriptors(); got[0].Aliases[0] != "alias" || got[0].Fields[0].Aliases[0] != "token" {
 		t.Fatal("registry metadata was shallow copied")
 	}
-	if err := m.RegisterDNSProvider("alias", func(map[string]string) (DNSProvider, error) { return a, nil }); !errors.Is(err, ErrConflict) {
+	if err := m.RegisterDNSProviderFactory("alias", func(map[string]string) (DNSProvider, error) { return a, nil }); !errors.Is(err, ErrConflict) {
 		t.Fatalf("alias factory collision: %v", err)
 	}
-	if err := m.RegisterDNSDescriptor(DNSProviderDescriptor{Name: "other", Aliases: []string{"alias"}}); !errors.Is(err, ErrConflict) {
+	if err := m.RegisterDNSProviderDescriptor(DNSProviderDescriptor{Name: "other", Aliases: []string{"alias"}}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("descriptor collision: %v", err)
 	}
 	bad := []map[string]string{nil, {"invalid": "x"}, {"token": "one", "key": "two"}}
 	for _, fields := range bad {
-		if _, err := m.SaveDNSCredential(t.Context(), DNSCredentialRecord{ID: "fixture", Provider: "alias", Fields: fields}); !errors.Is(err, ErrValidation) {
+		if _, err := m.UpsertDNSCredential(t.Context(), DNSCredentialRecord{ID: "fixture", Provider: "alias", Fields: fields}); !errors.Is(err, ErrValidation) {
 			t.Fatalf("bad credential accepted: %v", err)
 		}
 	}
 	now := time.Now().UTC()
 	m.nowFn = func() time.Time { return now }
-	saved, err := m.SaveDNSCredential(t.Context(), DNSCredentialRecord{ID: "fixture", Provider: "alias", Fields: map[string]string{"token": "synthetic"}, CreatedAt: time.Unix(1, 0)})
+	saved, err := m.UpsertDNSCredential(t.Context(), DNSCredentialRecord{ID: "fixture", Provider: "alias", Fields: map[string]string{"token": "synthetic"}, CreatedAt: time.Unix(1, 0)})
 	if err != nil || saved.Provider != "canonical" || !saved.CreatedAt.Equal(now) || len(saved.FieldNames) != 1 || saved.FieldNames[0] != "key" {
 		t.Fatalf("canonical credential save failed: %+v %v", saved, err)
 	}
@@ -117,7 +117,7 @@ func TestDNSCredentialVersionIdentity(t *testing.T) {
 			_ = enc.Close()
 			_ = raw.Close()
 		}
-		err = m.RegisterDNSDefinition(DNSProviderDescriptor{Name: "fixture", Aliases: []string{"alias"}}, func(map[string]string) (DNSProvider, error) {
+		err = m.RegisterDNSProvider(DNSProviderDescriptor{Name: "fixture", Aliases: []string{"alias"}}, func(map[string]string) (DNSProvider, error) {
 			calls++
 			return provider, nil
 		})
@@ -145,14 +145,14 @@ func TestDNSCredentialVersionIdentity(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].Version != saved.Version {
 		t.Fatal("version changed on reopen", err)
 	}
-	updated, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: rec.ID, Name: "updated"}, saved.Version)
+	updated, err := m.UpdateDNSCredentialIfVersion(ctx, DNSCredentialRecord{ID: rec.ID, Name: "updated"}, saved.Version)
 	if err != nil || updated.Version == saved.Version {
 		t.Fatal("update did not advance token", err)
 	}
-	if err := m.DeleteDNSCredentialVersion(ctx, rec.ID, saved.Version); !errors.Is(err, ErrPreconditionFailed) {
+	if err := m.DeleteDNSCredentialIfVersion(ctx, rec.ID, saved.Version); !errors.Is(err, ErrPreconditionFailed) {
 		t.Fatal("stale deletion accepted", err)
 	}
-	if err := m.DeleteDNSCredentialVersion(ctx, rec.ID, updated.Version); err != nil {
+	if err := m.DeleteDNSCredentialIfVersion(ctx, rec.ID, updated.Version); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, id, version string }{
@@ -182,15 +182,15 @@ func TestDNSCredentialVersionIdentity(t *testing.T) {
 			if err != nil || !slices.ContainsFunc(items, func(p PreflightItem) bool { return p.Check == "dns_credentials" && p.Status == "error" }) {
 				t.Fatal("preflight accepted malformed profile", err)
 			}
-			_, err = m.SaveDNSCredential(ctx, rec)
+			_, err = m.UpsertDNSCredential(ctx, rec)
 			if !errors.Is(err, ErrValidation) {
 				t.Fatal("malformed profile was rewritten", err)
 			}
-			_, err = m.UpdateDNSCredential(ctx, rec, "versioned")
+			_, err = m.UpdateDNSCredentialIfVersion(ctx, rec, "versioned")
 			if !errors.Is(err, ErrValidation) {
 				t.Fatal("malformed profile was patched", err)
 			}
-			if err := m.DeleteDNSCredentialVersion(ctx, rec.ID, "versioned"); !errors.Is(err, ErrValidation) {
+			if err := m.DeleteDNSCredentialIfVersion(ctx, rec.ID, "versioned"); !errors.Is(err, ErrValidation) {
 				t.Fatal("malformed profile acquired a version", err)
 			}
 			after, err := m.ledger().Get(ctx, CollDNSCreds, rec.ID)
@@ -230,7 +230,7 @@ func TestDNSCleanupRetryAndLegacyManualReview(t *testing.T) {
 	now := time.Now().UTC()
 	m, _ := New(WithClock(func() time.Time { return now }))
 	provider := &exactCleanupFixture{fail: true}
-	if err := m.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return provider, nil }); err != nil {
+	if err := m.RegisterDNSProviderFactory("fixture", func(map[string]string) (DNSProvider, error) { return provider, nil }); err != nil {
 		t.Fatal(err)
 	}
 	tgt := BuildDNSTarget("*.app.example.test", "synthetic.token", "delegated.example.test", "challenge.delegated.example.test", 60)
@@ -282,11 +282,11 @@ func TestDNSCleanupCredentialReplacementNotReplayed(t *testing.T) {
 	ctx := t.Context()
 	m, _ := New()
 	p := &exactCleanupFixture{}
-	if err := m.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
+	if err := m.RegisterDNSProviderFactory("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
 		t.Fatal(err)
 	}
 	input := DNSCredentialRecord{ID: "cred", Provider: "fixture", Fields: map[string]string{"token": "synthetic"}}
-	if _, err := m.SaveDNSCredential(ctx, input); err != nil {
+	if _, err := m.UpsertDNSCredential(ctx, input); err != nil {
 		t.Fatal(err)
 	}
 	r, err := m.resolveDNSProviderDetails(ctx, "fixture", "cred")
@@ -304,7 +304,7 @@ func TestDNSCleanupCredentialReplacementNotReplayed(t *testing.T) {
 	if err := m.DeleteDNSCredential(ctx, "cred"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.SaveDNSCredential(ctx, input); err != nil {
+	if _, err := m.UpsertDNSCredential(ctx, input); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Recover(ctx); err != nil {
@@ -328,18 +328,18 @@ func TestDNSDescriptorTypedDefaultsAndConditionalEdits(t *testing.T) {
 		{Key: "period", Type: "duration"},
 	}}
 	factory := func(map[string]string) (DNSProvider, error) { return &cleanupCounter{}, nil }
-	if err := m.RegisterDNSDefinition(d, factory); err != nil {
+	if err := m.RegisterDNSProvider(d, factory); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.RegisterDNSProvider("custom", factory); err != nil {
+	if err := m.RegisterDNSProviderFactory("custom", factory); err != nil {
 		t.Fatal(err)
 	}
-	got := m.DNSProviders()
+	got := m.DNSProviderDescriptors()
 	if len(got) != 2 || got[0].Name != "custom" || got[0].SchemaKnown || !got[0].Available || !got[1].SchemaKnown || !got[1].Fields[0].Secret {
 		t.Fatal("custom or typed metadata missing")
 	}
 	d.Fields[0].Default = "must-not-appear"
-	if err := m.RegisterDNSDefinition(d, factory); !errors.Is(err, ErrValidation) {
+	if err := m.RegisterDNSProvider(d, factory); !errors.Is(err, ErrValidation) {
 		t.Fatalf("secret default accepted: %v", err)
 	}
 	for _, field := range []map[string]string{{"count": "negative"}, {"count": "-1"}, {"period": "no"}, {"enabled": "1"}} {
@@ -352,17 +352,17 @@ func TestDNSDescriptorTypedDefaultsAndConditionalEdits(t *testing.T) {
 	if err != nil || saved.Version == "" || len(saved.FieldNames) != 2 {
 		t.Fatalf("typed defaults missing: %+v %v", saved, err)
 	}
-	updated, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: "typed", Fields: map[string]string{"enabled": "true"}}, saved.Version)
+	updated, err := m.UpdateDNSCredentialIfVersion(ctx, DNSCredentialRecord{ID: "typed", Fields: map[string]string{"enabled": "true"}}, saved.Version)
 	if err != nil || updated.Version == saved.Version || updated.Name != "name" || updated.Provider != "typed" || len(updated.FieldNames) != 3 {
 		t.Fatalf("partial credential edit lost omitted fields: %+v %v", updated, err)
 	}
-	if _, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: "typed"}, saved.Version); !errors.Is(err, ErrPreconditionFailed) {
+	if _, err := m.UpdateDNSCredentialIfVersion(ctx, DNSCredentialRecord{ID: "typed"}, saved.Version); !errors.Is(err, ErrPreconditionFailed) {
 		t.Fatalf("stale DNS edit accepted: %v", err)
 	}
-	if _, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: "typed", Provider: "custom"}, updated.Version); !errors.Is(err, ErrConflict) {
+	if _, err := m.UpdateDNSCredentialIfVersion(ctx, DNSCredentialRecord{ID: "typed", Provider: "custom"}, updated.Version); !errors.Is(err, ErrConflict) {
 		t.Fatalf("credential provider change accepted: %v", err)
 	}
-	if _, err := m.UpdateDNSCredential(ctx, DNSCredentialRecord{ID: "typed", Fields: map[string]string{"token": ""}}, updated.Version); !errors.Is(err, ErrValidation) {
+	if _, err := m.UpdateDNSCredentialIfVersion(ctx, DNSCredentialRecord{ID: "typed", Fields: map[string]string{"token": ""}}, updated.Version); !errors.Is(err, ErrValidation) {
 		t.Fatalf("required secret clear accepted: %v", err)
 	}
 }
@@ -393,7 +393,7 @@ func TestDNSCleanupClaimAcrossManagers(t *testing.T) {
 	b, _ := New(WithStore(store))
 	p := &blockingCleanupFixture{entered: make(chan struct{}), resume: make(chan struct{})}
 	for _, m := range []*Manager{a, b} {
-		if err := m.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
+		if err := m.RegisterDNSProviderFactory("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -488,10 +488,10 @@ func TestDNSCleanupSurvivesEncryptedStoreRekey(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &exactCleanupFixture{}
-	if err := m1.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
+	if err := m1.RegisterDNSProviderFactory("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m1.SaveDNSCredential(ctx, DNSCredentialRecord{ID: "cred", Provider: "fixture", Fields: map[string]string{"token": "synthetic"}}); err != nil {
+	if _, err := m1.UpsertDNSCredential(ctx, DNSCredentialRecord{ID: "cred", Provider: "fixture", Fields: map[string]string{"token": "synthetic"}}); err != nil {
 		t.Fatal(err)
 	}
 	r, err := m1.resolveDNSProviderDetails(ctx, "fixture", "cred")
@@ -527,7 +527,7 @@ func TestDNSCleanupSurvivesEncryptedStoreRekey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m2.RegisterDNSProvider("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
+	if err := m2.RegisterDNSProviderFactory("fixture", func(map[string]string) (DNSProvider, error) { return p, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := m2.Recover(ctx); err != nil {

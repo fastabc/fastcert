@@ -1,4 +1,4 @@
-package webapi_test
+package httpapi_test
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastcert/httpapi"
 )
 
 func TestBundleVersionsEndpointsAndUnifiedAudit(t *testing.T) {
@@ -23,7 +23,7 @@ func TestBundleVersionsEndpointsAndUnifiedAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "ver-cert", Domains: []string{"ver.example.test"}, CA: fastcert.CASelfSigned, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -34,14 +34,14 @@ func TestBundleVersionsEndpointsAndUnifiedAudit(t *testing.T) {
 	if _, err := m.Issue(ctx, "ver-cert", fastcert.IssueOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{
+	h := httpapi.NewHandler(httpapi.Config{
 		Manager:   m,
 		ActorFunc: func(*http.Request) string { return "operator-1" },
 		StepUpHook: func(r *http.Request, _ string) error {
 			if r.Header.Get("X-Step-Up") == "ok" {
 				return nil
 			}
-			return webapi.ErrStepUpRequired
+			return httpapi.ErrStepUpRequired
 		},
 		AuthHook: func(r *http.Request, action string) error {
 			if r.Header.Get("Deny") == action {
@@ -103,7 +103,7 @@ func TestBundleVersionsEndpointsAndUnifiedAudit(t *testing.T) {
 	}
 
 	// 4. Rollback requires certificates.rollback action and valid If-Match ETag.
-	rec, err := m.Get(ctx, "ver-cert")
+	rec, err := m.GetCertificateRecord(ctx, "ver-cert")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestBundleVersionsEndpointsAndUnifiedAudit(t *testing.T) {
 	// Denied permission -> 403.
 	denyReq := httptest.NewRequest(http.MethodPost, "/certificates/ver-cert/versions/1/rollback", nil)
 	denyReq.Header.Set("If-Match", `"`+rec.ConfigVersion+`"`)
-	denyReq.Header.Set("Deny", webapi.ActionCertificatesRollback)
+	denyReq.Header.Set("Deny", httpapi.ActionCertificatesRollback)
 	denyW := httptest.NewRecorder()
 	h.ServeHTTP(denyW, denyReq)
 	if denyW.Code != http.StatusForbidden {
@@ -147,12 +147,12 @@ func TestBundleVersionsEndpointsAndUnifiedAudit(t *testing.T) {
 	}
 
 	// 5. AllActions exposes a fresh copy containing certificates.rollback.
-	actions := webapi.AllActions()
-	if !slices.Contains(actions, webapi.ActionCertificatesRollback) || !slices.Contains(actions, webapi.ActionSettingsEABWrite) {
+	actions := httpapi.AllActions()
+	if !slices.Contains(actions, httpapi.ActionCertificatesRollback) || !slices.Contains(actions, httpapi.ActionSettingsEABWrite) {
 		t.Fatalf("AllActions missing expected actions: %v", actions)
 	}
 	actions[0] = "mutated"
-	if webapi.AllActions()[0] == "mutated" {
+	if httpapi.AllActions()[0] == "mutated" {
 		t.Fatal("AllActions returned aliased slice")
 	}
 }

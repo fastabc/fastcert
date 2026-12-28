@@ -16,7 +16,7 @@ import (
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/fastabc/fastcert/dns/prop"
 	"github.com/fastabc/fastcert/internal/presentation"
-	"github.com/fastabc/fastcert/issuer/xacme"
+	"github.com/fastabc/fastcert/issuer/acmex"
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/fsx"
 	"github.com/fastabc/fastkit/objstore"
@@ -154,7 +154,7 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 
 	opts := []fastcert.Option{
 		fastcert.WithStore(store),
-		fastcert.WithIssuer(xacme.NewIssuer()),
+		fastcert.WithIssuer(acmex.NewIssuer()),
 		fastcert.WithDNSPropagator(prop.New(propOpts...)),
 		fastcert.WithDeployHook(exporter.DeployHook),
 		fastcert.WithAllowLoopbackCA(cfg.AllowLoopbackCA),
@@ -189,14 +189,14 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 			return clibdns.New(name, creds)
 		}
 		wrapped := wrapDNSFactory(d, baseFactory, envCreds, lc.CLICreds)
-		if err := mgr.RegisterDNSDefinition(d, wrapped); err != nil {
+		if err := mgr.RegisterDNSProvider(d, wrapped); err != nil {
 			return nil, err
 		}
 	}
 
 	// Register built-in interactive manual DNS-01 provider.
 	manualDesc := manualDNSDescriptor()
-	if err := mgr.RegisterDNSDefinition(manualDesc, func(map[string]string) (fastcert.DNSProvider, error) {
+	if err := mgr.RegisterDNSProvider(manualDesc, func(map[string]string) (fastcert.DNSProvider, error) {
 		return &manualDNSProvider{in: rt.Stdin, out: rt.Stderr}, nil
 	}); err != nil {
 		return nil, err

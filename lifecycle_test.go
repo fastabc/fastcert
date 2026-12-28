@@ -15,7 +15,7 @@ import (
 
 func configureTestCert(t *testing.T, m *Manager, id string, autoRenew bool) {
 	t.Helper()
-	_, err := m.Configure(t.Context(), CertificateRecord{
+	_, err := m.UpsertCertificate(t.Context(), CertificateRecord{
 		ID: id, Domains: []string{id + ".example.test"}, CA: CASelfSigned, Enabled: true, AutoRenew: autoRenew,
 	})
 	if err != nil {
@@ -30,8 +30,8 @@ func TestRenewDueRespectsAutoRenew(t *testing.T) {
 	if n, err := m.RenewDue(t.Context()); err != nil || n != 1 {
 		t.Fatalf("renewed %d, want 1, err=%v", n, err)
 	}
-	rec, err := m.Get(t.Context(), "manual")
-	if err != nil || rec.LastRunID != "" {
+	rec, err := m.GetCertificateRecord(t.Context(), "manual")
+	if err != nil || rec.LastOperationID != "" {
 		t.Fatalf("manual certificate unexpectedly renewed, err=%v", err)
 	}
 	if _, err := m.Issue(t.Context(), "manual", IssueOptions{}); err != nil {
@@ -65,7 +65,7 @@ func TestEmbeddedManagerRenewsAndRotatesWithoutDispatcher(t *testing.T) {
 		for i, wantGeneration := range []uint64{1, 1, 2} {
 			time.Sleep(tick)
 			synctest.Wait()
-			rec, err := m.Get(t.Context(), "auto")
+			rec, err := m.GetCertificateRecord(t.Context(), "auto")
 			if err != nil || rec.CurrentGeneration != wantGeneration || rec.Status != StateAdopted {
 				t.Fatalf("tick %d: generation=%d status=%s err=%v", i+1, rec.CurrentGeneration, rec.Status, err)
 			}
@@ -83,8 +83,8 @@ func TestEmbeddedManagerRenewsAndRotatesWithoutDispatcher(t *testing.T) {
 			}
 			previousFingerprint = fingerprint
 		}
-		manual, err := m.Get(t.Context(), "manual")
-		if err != nil || manual.CurrentGeneration != 0 || manual.LastRunID != "" {
+		manual, err := m.GetCertificateRecord(t.Context(), "manual")
+		if err != nil || manual.CurrentGeneration != 0 || manual.LastOperationID != "" {
 			t.Fatal("manual certificate scheduled automatically", err)
 		}
 	})
@@ -162,18 +162,18 @@ func TestEmbeddedColdStartAfterCertificateExpiry(t *testing.T) {
 		}
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		fresh, err := m.Get(ctx, "expired")
+		fresh, err := m.GetCertificateRecord(ctx, "expired")
 		if err != nil || fresh.CurrentGeneration != 2 || fresh.CurrentInfo.SHA256Fingerprint == row.Info.SHA256Fingerprint || !lookup("expired") {
 			t.Fatal("embedded renewal did not restore expired slot", err)
 		}
-		healthy, err := m.Get(ctx, "healthy")
+		healthy, err := m.GetCertificateRecord(ctx, "healthy")
 		if err != nil || healthy.CurrentGeneration != 1 || !lookup("healthy") {
 			t.Fatal("healthy sibling was disturbed", err)
 		}
 	})
 }
 
-func TestIssueExcludesConcurrentRuns(t *testing.T) {
+func TestIssueExcludesConcurrentOperations(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered, release := make(chan struct{}, 1), make(chan struct{})
@@ -214,7 +214,7 @@ func TestIssueExcludesConcurrentRuns(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	runs, err := m.ListRuns(ctx, "busy")
+	runs, err := m.ListOperations(ctx, "busy")
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("got %d runs, err=%v", len(runs), err)
 	}
@@ -239,7 +239,7 @@ func TestIssueAsyncAdmissionAndShutdown(t *testing.T) {
 	if err != nil || id == "" {
 		t.Fatalf("start: id=%q err=%v", id, err)
 	}
-	op, err := m.GetRun(ctx, id)
+	op, err := m.GetOperation(ctx, id)
 	if err != nil || op.OperationID != id {
 		t.Fatalf("missing accepted run: %v", err)
 	}
@@ -256,8 +256,8 @@ func TestIssueAsyncAdmissionAndShutdown(t *testing.T) {
 		}
 		break
 	}
-	rec, err := m.Get(ctx, "async")
-	if err != nil || rec.Status != StateAdopted || rec.LastRunID != id {
+	rec, err := m.GetCertificateRecord(ctx, "async")
+	if err != nil || rec.Status != StateAdopted || rec.LastOperationID != id {
 		t.Fatalf("adoption not visible: %v", err)
 	}
 	if err := m.Shutdown(ctx); err != nil {
@@ -293,7 +293,7 @@ func TestShutdownCancelsAsyncDeployment(t *testing.T) {
 	if err := m.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
-	op, err := m.GetRun(t.Context(), id)
+	op, err := m.GetOperation(t.Context(), id)
 	if err != nil || op.State != StateDeployFailed {
 		t.Fatalf("deployment not stopped: state=%q err=%v", op.State, err)
 	}
@@ -320,7 +320,7 @@ func TestIssueAsyncWaitsForSlowAcceptance(t *testing.T) {
 		if err != nil || id == "" || id == prev.OperationID {
 			t.Fatalf("expected a new run ID, got %q, err=%v", id, err)
 		}
-		if _, err := m.GetRun(t.Context(), id); err != nil {
+		if _, err := m.GetOperation(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
 		if err := m.Shutdown(t.Context()); err != nil {

@@ -91,13 +91,13 @@ func TestProjectionsStripSecretsAndExposeSafeFields(t *testing.T) {
 			{CleanupStatus: "cleanup_pending", CleanupMode: "manual", CleanupAttempts: 3, CleanupError: "secret-err"},
 		},
 	}
-	runView := presentation.Operation(op)
-	rRaw, _ := json.Marshal(runView)
+	operationView := presentation.OperationRecord(op)
+	rRaw, _ := json.Marshal(operationView)
 	if strings.Contains(string(rRaw), "secret-txt-value") || strings.Contains(string(rRaw), "secret-err") {
 		t.Fatalf("Run projection leaked DNS cleanup internals: %s", string(rRaw))
 	}
-	if runView.DNSCleanup == nil || runView.DNSCleanup.Pending != 2 || runView.DNSCleanup.Exact != 1 || runView.DNSCleanup.ManualRequired != 1 || runView.DNSCleanup.MaxAttempts != 3 {
-		t.Fatalf("unexpected DNSCleanup summary: %+v", runView.DNSCleanup)
+	if operationView.DNSCleanup == nil || operationView.DNSCleanup.Pending != 2 || operationView.DNSCleanup.Exact != 1 || operationView.DNSCleanup.ManualRequired != 1 || operationView.DNSCleanup.MaxAttempts != 3 {
+		t.Fatalf("unexpected DNSCleanup summary: %+v", operationView.DNSCleanup)
 	}
 
 	bundleView := presentation.PublicBundle(fastcert.CertificateBundle{

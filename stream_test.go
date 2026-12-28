@@ -7,41 +7,41 @@ import (
 	"testing"
 )
 
-func TestRunBrokerRegistration(t *testing.T) {
-	b := NewRunBroker()
+func TestOperationBrokerRegistration(t *testing.T) {
+	b := NewOperationBroker()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if err := b.registerRun("cert", "first", cancel); err != nil {
+	if err := b.registerOperation("cert", "first", cancel); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.registerRun("cert", "second", cancel); !errors.Is(err, ErrConflict) {
+	if err := b.registerOperation("cert", "second", cancel); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate registration: %v", err)
 	}
-	b.unregisterRun("cert", "second")
-	if !b.hasActiveRun("cert", "first") || b.Cancel("cert", "second") || !b.Cancel("cert", "first") || ctx.Err() == nil {
+	b.unregisterOperation("cert", "second")
+	if !b.hasActiveOperation("cert", "first") || b.Cancel("cert", "second") || !b.Cancel("cert", "first") || ctx.Err() == nil {
 		t.Fatal("cancellation did not match the active run")
 	}
-	b.unregisterRun("cert", "first")
-	if err := b.registerRun("cert", "second", cancel); err != nil {
+	b.unregisterOperation("cert", "first")
+	if err := b.registerOperation("cert", "second", cancel); err != nil {
 		t.Fatal(err)
 	}
 	b.Close()
-	b.unregisterRun("cert", "second")
-	if err := b.registerRun("cert", "third", cancel); !errors.Is(err, ErrConflict) {
+	b.unregisterOperation("cert", "second")
+	if err := b.registerOperation("cert", "third", cancel); !errors.Is(err, ErrConflict) {
 		t.Fatalf("registration on closed broker: %v", err)
 	}
 }
 
-func TestRunBrokerBoundedReplay(t *testing.T) {
-	b := NewRunBroker()
-	if err := b.registerRun("busy", "first", nil); err != nil {
+func TestOperationBrokerBoundedReplay(t *testing.T) {
+	b := NewOperationBroker()
+	if err := b.registerOperation("busy", "first", nil); err != nil {
 		t.Fatal(err)
 	}
-	b.Publish(RunEvent{CertID: "busy", RunID: "first"})
-	for i := range runRingMaxRuns + 10 {
-		b.Publish(RunEvent{CertID: "cert", RunID: strconv.Itoa(i)})
+	b.Publish(OperationEvent{CertID: "busy", OperationID: "first"})
+	for i := range operationRingMaxOperations + 10 {
+		b.Publish(OperationEvent{CertID: "cert", OperationID: strconv.Itoa(i)})
 	}
-	if len(b.rings) != runRingMaxRuns {
+	if len(b.rings) != operationRingMaxOperations {
 		t.Fatalf("retained %d rings", len(b.rings))
 	}
 	for _, tc := range []struct {
@@ -50,7 +50,7 @@ func TestRunBrokerBoundedReplay(t *testing.T) {
 	}{
 		{"busy", "first", 1},
 		{"cert", "0", 0},
-		{"cert", strconv.Itoa(runRingMaxRuns + 9), 1},
+		{"cert", strconv.Itoa(operationRingMaxOperations + 9), 1},
 	} {
 		ch, unsub := b.Subscribe(tc.cert, tc.run)
 		if len(ch) != tc.want {
@@ -58,32 +58,32 @@ func TestRunBrokerBoundedReplay(t *testing.T) {
 		}
 		unsub()
 	}
-	b.unregisterRun("busy", "first")
+	b.unregisterOperation("busy", "first")
 	b.Close()
 	if len(b.rings) != 0 || len(b.ringOrder) != 0 {
 		t.Fatal("closed broker retained replay data")
 	}
 }
 
-func TestRunBrokerSubscribeCert(t *testing.T) {
-	b := NewRunBroker()
+func TestOperationBrokerSubscribeCert(t *testing.T) {
+	b := NewOperationBroker()
 	ch, unsub := b.SubscribeCert("cert-a")
 	defer unsub()
 
 	otherCh, unsubOther := b.SubscribeCert("cert-b")
 	defer unsubOther()
 
-	b.Publish(RunEvent{Event: "accepted", CertID: "cert-a", RunID: "run_1", Message: "ok"})
-	b.Publish(RunEvent{Event: "dns_progress", CertID: "cert-a", RunID: "run_2", Message: "round 1"})
-	b.Publish(RunEvent{Event: "accepted", CertID: "cert-b", RunID: "run_3", Message: "other"})
+	b.Publish(OperationEvent{Event: "accepted", CertID: "cert-a", OperationID: "run_1", Message: "ok"})
+	b.Publish(OperationEvent{Event: "dns_progress", CertID: "cert-a", OperationID: "run_2", Message: "round 1"})
+	b.Publish(OperationEvent{Event: "accepted", CertID: "cert-b", OperationID: "run_3", Message: "other"})
 
 	ev1 := <-ch
 	ev2 := <-ch
-	if ev1.RunID != "run_1" || ev2.RunID != "run_2" {
+	if ev1.OperationID != "run_1" || ev2.OperationID != "run_2" {
 		t.Fatalf("unexpected cert-a events: %+v, %+v", ev1, ev2)
 	}
 	evOther := <-otherCh
-	if evOther.RunID != "run_3" {
+	if evOther.OperationID != "run_3" {
 		t.Fatalf("unexpected cert-b event: %+v", evOther)
 	}
 
@@ -98,9 +98,9 @@ func TestRunBrokerSubscribeCert(t *testing.T) {
 	}
 }
 
-func (b *RunBroker) hasActiveRun(certID, runID string) bool {
+func (b *OperationBroker) hasActiveOperation(certID, operationID string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	run, ok := b.active[certID]
-	return ok && run.runID == runID
+	return ok && run.operationID == operationID
 }

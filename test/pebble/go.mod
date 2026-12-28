@@ -3,14 +3,14 @@ module github.com/fastabc/fastcert/test/pebble
 go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.3.0
-	github.com/fastabc/fastcert/dns/libdns v0.3.0
-	github.com/fastabc/fastcert/dns/prop v0.3.0
-	github.com/fastabc/fastcert/issuer/xacme v0.3.0
-	github.com/fastabc/fastkit v0.3.3
+	github.com/fastabc/fastcert v0.3.5
+	github.com/fastabc/fastcert/dns/libdns v0.3.5
+	github.com/fastabc/fastcert/dns/prop v0.3.5
+	github.com/fastabc/fastcert/issuer/acmex v0.3.5
+	github.com/fastabc/fastkit v0.3.5
 	github.com/letsencrypt/pebble/v2 v2.10.3
 	github.com/libdns/libdns v1.1.1
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 )
 
 require (
@@ -59,4 +59,4 @@ replace github.com/fastabc/fastcert/dns/libdns => ../../dns/libdns
 
 replace github.com/fastabc/fastcert/dns/prop => ../../dns/prop
 
-replace github.com/fastabc/fastcert/issuer/xacme => ../../issuer/xacme
+replace github.com/fastabc/fastcert/issuer/acmex => ../../issuer/acmex

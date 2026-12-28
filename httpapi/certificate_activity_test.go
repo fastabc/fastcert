@@ -1,4 +1,4 @@
-package webapi_test
+package httpapi_test
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastcert/httpapi"
 	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/memory"
 )
@@ -53,7 +53,7 @@ func TestRenewalListSeparatesServingAndScopedOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "renewing"
-	if _, err = writer.Configure(ctx, fastcert.CertificateRecord{ID: id, Domains: []string{"renewing.test"}, Enabled: true, CA: fastcert.CASelfSigned}); err != nil {
+	if _, err = writer.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: id, Domains: []string{"renewing.test"}, Enabled: true, CA: fastcert.CASelfSigned}); err != nil {
 		t.Fatal(err)
 	}
 	op, err := writer.Issue(ctx, id, fastcert.IssueOptions{})
@@ -61,8 +61,8 @@ func TestRenewalListSeparatesServingAndScopedOperation(t *testing.T) {
 		t.Fatal("initial issuance", err)
 	}
 	var allow bool
-	h := webapi.NewHandler(webapi.Config{Manager: reader, AuthHook: func(r *http.Request, action string) error {
-		if action == "certificates.runs" && (!allow || r.Method != "GET" || r.Pattern != "GET /certificates/{id}/runs/{runId}" || r.URL.Path != "/certificates/"+id+"/runs/"+r.PathValue("runId") || r.PathValue("id") != id) {
+	h := httpapi.NewHandler(httpapi.Config{Manager: reader, AuthHook: func(r *http.Request, action string) error {
+		if action == "certificates.runs" && (!allow || r.Method != "GET" || r.Pattern != "GET /certificates/{id}/operations/{operationId}" || r.URL.Path != "/certificates/"+id+"/operations/"+r.PathValue("operationId") || r.PathValue("id") != id) {
 			return fastcert.ErrForbidden
 		}
 		return nil
@@ -90,19 +90,19 @@ func TestRenewalListSeparatesServingAndScopedOperation(t *testing.T) {
 					t.Fatalf("generation/status/activity: %v %v %v", row["current_generation"], row["status"], row["operation_activity"])
 				}
 				if detailed {
-					if row["last_run_state"] != state || row["last_run_id"] != run {
-						t.Fatal("wrong detailed operation", row["last_run_state"])
+					if row["last_operation_state"] != state || row["last_operation_id"] != run {
+						t.Fatal("wrong detailed operation", row["last_operation_state"])
 					}
-				} else if row["last_run_state"] != nil || row["last_run_id"] != nil || row["last_error"] != nil {
+				} else if row["last_operation_state"] != nil || row["last_operation_id"] != nil || row["last_error"] != nil {
 					t.Fatal("restricted detail leak")
 				}
 			}
 		}
 	}
 	check(1, "idle", "adopted", op.OperationID)
-	unprobed := request(webapi.NewHandler(webapi.Config{Manager: reader}), "GET", "/certificates/"+id, "", "")
+	unprobed := request(httpapi.NewHandler(httpapi.Config{Manager: reader}), "GET", "/certificates/"+id, "", "")
 	var coarse map[string]any
-	if e := json.Unmarshal(unprobed.Body.Bytes(), &coarse); e != nil || coarse["operation_activity"] != "idle" || coarse["last_run_id"] != nil || coarse["last_run_state"] != nil {
+	if e := json.Unmarshal(unprobed.Body.Bytes(), &coarse); e != nil || coarse["operation_activity"] != "idle" || coarse["last_operation_id"] != nil || coarse["last_operation_state"] != nil {
 		t.Fatal("unprobed host leaked run detail", e)
 	}
 	run, err := writer.IssueAsync(ctx, id, fastcert.IssueOptions{Force: true})
@@ -147,7 +147,7 @@ func TestBoundedLatestOperationLookup(t *testing.T) {
 	for i := 0; i < count; i++ {
 		id := fmt.Sprintf("c%03d", i)
 		run := "r" + id
-		rec, err := json.Marshal(fastcert.CertificateRecord{ID: id, ConfigVersion: "fixture", IssuanceVersion: "fixture", Enabled: true, Domains: []string{id + ".test"}, LastRunID: run, Status: "adopted"})
+		rec, err := json.Marshal(fastcert.CertificateRecord{ID: id, ConfigVersion: "fixture", IssuanceVersion: "fixture", Enabled: true, Domains: []string{id + ".test"}, LastOperationID: run, Status: "adopted"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +174,7 @@ func TestBoundedLatestOperationLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := request(webapi.NewHandler(webapi.Config{Manager: m}), "GET", "/certificates", "", "")
+	w := request(httpapi.NewHandler(httpapi.Config{Manager: m}), "GET", "/certificates", "", "")
 	if w.Code != 200 {
 		t.Fatal(w.Code)
 	}
@@ -186,7 +186,7 @@ func TestBoundedLatestOperationLookup(t *testing.T) {
 		if row["id"] != fmt.Sprintf("c%03d", i) {
 			t.Fatal("order changed")
 		}
-		if i >= count-2 && (row["operation_activity"] != fastcert.ActivityUnavailable || row["last_run_state"] != nil || row["last_run_id"] != nil) {
+		if i >= count-2 && (row["operation_activity"] != fastcert.ActivityUnavailable || row["last_operation_state"] != nil || row["last_operation_id"] != nil) {
 			t.Fatal("unverified operation displayed")
 		}
 	}
@@ -207,7 +207,7 @@ func TestOuterAuthorizedCurrentOperation(t *testing.T) {
 	defer m.Shutdown(context.Background())
 	ctx := t.Context()
 	const certID = "outer-current"
-	if _, err := m.Configure(ctx, fastcert.CertificateRecord{ID: certID, Domains: []string{"outer.example"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: certID, Domains: []string{"outer.example"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	first, err := m.Issue(ctx, certID, fastcert.IssueOptions{})
@@ -218,9 +218,9 @@ func TestOuterAuthorizedCurrentOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := webapi.NewHandler(webapi.Config{Manager: m})
+	handler := httpapi.NewHandler(httpapi.Config{Manager: m})
 	outer := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/runs") && r.Header.Get("X-Local-Run-Grant") != "1" {
+		if strings.Contains(r.URL.Path, "/operations") && r.Header.Get("X-Local-Run-Grant") != "1" {
 			http.Error(w, "not authorized", http.StatusForbidden)
 			return
 		}
@@ -241,15 +241,15 @@ func TestOuterAuthorizedCurrentOperation(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &cert) != nil {
 		t.Fatalf("certificate: %d %s", w.Code, w.Body)
 	}
-	for _, field := range []string{"last_run_id", "last_run_state", "last_error"} {
+	for _, field := range []string{"last_operation_id", "last_operation_state", "last_error"} {
 		if _, ok := cert[field]; ok {
 			t.Fatalf("coarse DTO exposed %s", field)
 		}
 	}
-	if w := call(path+"/runs", false); w.Code != 403 {
+	if w := call(path+"/operations", false); w.Code != 403 {
 		t.Fatalf("without independent grant HTTP %d", w.Code)
 	}
-	w = call(path+"/runs", true)
+	w = call(path+"/operations", true)
 	var runs []struct {
 		ID      string `json:"operation_id"`
 		Current bool   `json:"is_current_operation"`

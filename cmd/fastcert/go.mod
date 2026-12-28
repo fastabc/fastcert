@@ -3,18 +3,18 @@ module github.com/fastabc/fastcert/cmd/fastcert
 go 1.27.5
 
 require (
-	github.com/fastabc/fastcert v0.3.0
-	github.com/fastabc/fastcert/dns/libdns v0.3.0
-	github.com/fastabc/fastcert/dns/libdns/azure v0.3.0
-	github.com/fastabc/fastcert/dns/libdns/googleclouddns v0.3.0
-	github.com/fastabc/fastcert/dns/libdns/linode v0.3.0
-	github.com/fastabc/fastcert/dns/libdns/netlify v0.3.0
-	github.com/fastabc/fastcert/dns/libdns/oraclecloud v0.3.0
-	github.com/fastabc/fastcert/dns/libdns/route53 v0.3.0
-	github.com/fastabc/fastcert/dns/prop v0.3.0
-	github.com/fastabc/fastcert/issuer/xacme v0.3.0
-	github.com/fastabc/fastconf v1.9.0
-	github.com/fastabc/fastkit v0.3.3
+	github.com/fastabc/fastcert v0.3.5
+	github.com/fastabc/fastcert/dns/libdns v0.3.5
+	github.com/fastabc/fastcert/dns/libdns/azure v0.3.5
+	github.com/fastabc/fastcert/dns/libdns/googleclouddns v0.3.5
+	github.com/fastabc/fastcert/dns/libdns/linode v0.3.5
+	github.com/fastabc/fastcert/dns/libdns/netlify v0.3.5
+	github.com/fastabc/fastcert/dns/libdns/oraclecloud v0.3.5
+	github.com/fastabc/fastcert/dns/libdns/route53 v0.3.5
+	github.com/fastabc/fastcert/dns/prop v0.3.5
+	github.com/fastabc/fastcert/issuer/acmex v0.3.5
+	github.com/fastabc/fastconf v1.11.0
+	github.com/fastabc/fastkit v0.3.5
 )
 
 require (
@@ -92,7 +92,7 @@ require (
 	github.com/libdns/namesilo v1.1.1 // indirect
 	github.com/libdns/netcup v1.0.0 // indirect
 	github.com/libdns/netlify v1.2.0 // indirect
-	github.com/libdns/oraclecloud v1.1.2 // indirect
+	github.com/libdns/oraclecloud v1.2.0 // indirect
 	github.com/libdns/porkbun v1.1.0 // indirect
 	github.com/libdns/powerdns v0.1.4 // indirect
 	github.com/libdns/rfc2136 v1.0.1 // indirect
@@ -105,13 +105,13 @@ require (
 	github.com/libdns/westcn v1.0.2 // indirect
 	github.com/linode/linodego v1.56.0 // indirect
 	github.com/mailru/easyjson v0.7.6 // indirect
-	github.com/miekg/dns v1.1.73 // indirect
+	github.com/miekg/dns v1.1.74 // indirect
 	github.com/mitchellh/mapstructure v1.4.0 // indirect
 	github.com/mittwald/go-powerdns v0.6.6 // indirect
 	github.com/netlify/open-api/v2 v2.40.0 // indirect
-	github.com/oracle/oci-go-sdk/v65 v65.109.2 // indirect
+	github.com/oracle/oci-go-sdk/v65 v65.134.1 // indirect
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
-	github.com/sony/gobreaker v0.5.0 // indirect
+	github.com/sony/gobreaker/v2 v2.4.0 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
 	go.mongodb.org/mongo-driver v1.4.4 // indirect
 	go.opentelemetry.io/auto/sdk v1.1.0 // indirect

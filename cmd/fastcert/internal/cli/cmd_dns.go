@@ -167,7 +167,7 @@ func cmdDNSCred(ctx context.Context, lc *loadedConfig, args []string, rt Runtime
 		if err != nil {
 			return err
 		}
-		saved, err := mb.mgr.SaveDNSCredential(ctx, fastcert.DNSCredentialRecord{
+		saved, err := mb.mgr.UpsertDNSCredential(ctx, fastcert.DNSCredentialRecord{
 			ID:       credID,
 			Name:     credID,
 			Provider: canonical,

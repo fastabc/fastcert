@@ -17,7 +17,7 @@ import (
 	"github.com/fastabc/fastcert/publisher"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastcert/httpapi"
 )
 
 func main() {
@@ -39,10 +39,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err = m.RegisterDNSProvider("offline", func(map[string]string) (fastcert.DNSProvider, error) { return offlineDNS{}, nil }); err != nil {
+	if err = m.RegisterDNSProviderFactory("offline", func(map[string]string) (fastcert.DNSProvider, error) { return offlineDNS{}, nil }); err != nil {
 		log.Fatal(err)
 	}
-	if err = m.RegisterDNSDescriptor(fastcert.DNSProviderDescriptor{Name: "offline", DisplayName: "Offline fixture", Fields: []fastcert.DNSCredentialField{
+	if err = m.RegisterDNSProviderDescriptor(fastcert.DNSProviderDescriptor{Name: "offline", DisplayName: "Offline fixture", Fields: []fastcert.DNSCredentialField{
 		{Key: "token", Label: "Token", EnvFallback: "OFFLINE_DNS_TOKEN", Secret: true, Required: true, Aliases: []string{"api_token"}, Description: "Offline synthetic credential"},
 		{Key: "ttl", Label: "TTL", Type: "integer", Default: "600", Required: true, Description: "Record TTL in seconds"},
 		{Key: "enabled", Label: "Enabled", Type: "boolean", Default: "true"},
@@ -51,11 +51,11 @@ func main() {
 	}}); err != nil {
 		log.Fatal(err)
 	}
-	_, err = m.Configure(context.Background(), fastcert.CertificateRecord{ID: "contract-failed", CA: fastcert.CASelfSigned, Domains: []string{"failed.example"}, Enabled: true})
+	_, err = m.UpsertCertificate(context.Background(), fastcert.CertificateRecord{ID: "contract-failed", CA: fastcert.CASelfSigned, Domains: []string{"failed.example"}, Enabled: true})
 	if err != nil {
 		log.Fatal(err)
 	}
-	if _, err = m.Configure(context.Background(), fastcert.CertificateRecord{ID: "contract-renew", Name: "Contract Renewal", Domains: []string{"renew.example"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+	if _, err = m.UpsertCertificate(context.Background(), fastcert.CertificateRecord{ID: "contract-renew", Name: "Contract Renewal", Domains: []string{"renew.example"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
 		log.Fatal(err)
 	}
 	if _, err = m.Issue(context.Background(), "contract-renew", fastcert.IssueOptions{}); err != nil {
@@ -69,7 +69,7 @@ func main() {
 		}
 		defer os.RemoveAll(root)
 	}
-	var targets []webapi.PublishTarget
+	var targets []httpapi.PublishTarget
 	for _, id := range []string{"fixture-public", "fixture-key", "fixture-denied"} {
 		dir := filepath.Join(root, id)
 		if err := os.Mkdir(dir, 0700); err != nil {
@@ -81,20 +81,20 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		targets = append(targets, webapi.PublishTarget{ID: id, Name: id, Node: "fixture-node", Layout: "versioned", IncludeKey: key,
+		targets = append(targets, httpapi.PublishTarget{ID: id, Name: id, Node: "fixture-node", Layout: "versioned", IncludeKey: key,
 			Authorize: func(*http.Request, string) error {
 				if id == "fixture-denied" {
 					return fastcert.ErrForbidden
 				}
 				return nil
 			},
-			Publish: func(ctx context.Context, certID string, b fastcert.CertificateBundle) (webapi.PublishedReceipt, error) {
+			Publish: func(ctx context.Context, certID string, b fastcert.CertificateBundle) (httpapi.FilePublishReceipt, error) {
 				if !key && len(b.KeyPEM) != 0 {
-					return webapi.PublishedReceipt{}, fastcert.ErrForbidden
+					return httpapi.FilePublishReceipt{}, fastcert.ErrForbidden
 				}
 				_, err := pub.Publish(ctx, dir, certID, b)
 				if err != nil {
-					return webapi.PublishedReceipt{}, err
+					return httpapi.FilePublishReceipt{}, err
 				}
 				files := []string{certID + "/current/cert.pem", certID + "/current/fullchain.pem"}
 				if len(b.ChainPEM) > 0 {
@@ -103,27 +103,27 @@ func main() {
 				if key {
 					files = append(files, certID+"/current/privkey.pem")
 				}
-				return webapi.PublishedReceipt{Generation: b.Generation, SHA256Fingerprint: b.Info.SHA256Fingerprint, Files: files}, nil
+				return httpapi.FilePublishReceipt{Generation: b.Generation, SHA256Fingerprint: b.Info.SHA256Fingerprint, Files: files}, nil
 			},
 		})
 	}
-	cfg := webapi.Config{Manager: m, PublishTargets: targets, AuthHook: func(r *http.Request, action string) error {
+	cfg := httpapi.Config{Manager: m, PublishTargets: targets, AuthHook: func(r *http.Request, action string) error {
 		if action == "certificates.runs" && r.Header.Get("X-FastCert-Fixture-List-Only") == "1" {
 			return fastcert.ErrForbidden
 		}
 		return nil
 	}, StepUpHook: func(r *http.Request, _ string) error {
 		if r.Header.Get("X-FastUI-Step-Up") == "" {
-			return webapi.ErrStepUpRequired
+			return httpapi.ErrStepUpRequired
 		}
 		if r.Header.Get("X-FastUI-Step-Up") != "fixture-step-up" {
 			return fastcert.ErrForbidden
 		}
 		return nil
 	}}
-	explicit := webapi.NewHandler(cfg)
+	explicit := httpapi.NewHandler(cfg)
 	cfg.AuthHook = nil
-	outer := webapi.NewHandler(cfg)
+	outer := httpapi.NewHandler(cfg)
 	srv := httptest.NewServer(http.StripPrefix("/api/v1/certs", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-FastCert-Fixture-Outer-Auth") != "1" {
 			explicit.ServeHTTP(w, r)
@@ -132,7 +132,7 @@ func main() {
 		// Test-only outer-router admission. Explicit full tester grant for
 		// runs/mutations; a list-only caller can only read certificate metadata.
 		if r.Header.Get("X-FastCert-Fixture-List-Only") == "1" &&
-			(r.Method != http.MethodGet || strings.Contains(r.URL.Path, "/runs")) {
+			(r.Method != http.MethodGet || strings.Contains(r.URL.Path, "/operations")) {
 			http.Error(w, "fixture forbidden", http.StatusForbidden)
 			return
 		}

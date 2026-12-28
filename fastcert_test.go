@@ -109,7 +109,7 @@ func TestSanitizeDiagnosticDetail(t *testing.T) {
 		}
 	}
 	for _, err := range []error{
-		objstore.ErrNotFenced,
+		objstore.ErrFenceRejected,
 		objstore.ErrReadOnly,
 		objstore.ErrTransactionTooLarge,
 		fastcert.ErrCommitPending,
@@ -227,7 +227,7 @@ func TestManagerStateMachineSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := oldMgr.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := oldMgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "c-clock", Domains: []string{"clock.example.test"}, CA: fastcert.CASelfSigned, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -242,7 +242,7 @@ func TestManagerStateMachineSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := mgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "c-ambig", Domains: []string{"ambig.example.test"}, CA: fastcert.CACustom,
 		CustomDirectoryURL: "https://ca.example.test/dir", Enabled: true,
 	}); err != nil {
@@ -275,7 +275,7 @@ func TestManagerStateMachineSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr2.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := mgr2.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "c-deploy", Domains: []string{"deploy.example.test"}, CA: fastcert.CASelfSigned, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -315,7 +315,7 @@ func TestFailedOrderCheckpoints(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.Configure(t.Context(), fastcert.CertificateRecord{
+		if _, err := m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{
 			ID: "order", Domains: []string{"order.example.test"}, Enabled: true,
 		}); err != nil {
 			t.Fatal(err)

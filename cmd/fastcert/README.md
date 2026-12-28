@@ -2,7 +2,7 @@
 
 English · [中文](README.zh.md)
 
-`fastcert` is a standalone, `lego`-style ACME & TLS certificate CLI built on top of [`fastcert`](../../README.md), [`fastconf`](https://github.com/fastabc/fastconf) (`v1.9.0`), `issuer/xacme`, `dns/prop`, and all **32 built-in stateless `libdns` providers**.
+`fastcert` is a standalone, `lego`-style ACME & TLS certificate CLI built on top of [`fastcert`](../../README.md), [`fastconf`](https://github.com/fastabc/fastconf) (`v1.11.0`), `issuer/acmex`, `dns/prop`, and all **32 built-in stateless `libdns` providers**.
 
 ---
 
@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
 
 # Pin a specific version and custom install directory
-curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.2.0 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.0 --dir /usr/local/bin
 ```
 
 Supported flags / env vars in [`get.sh`](../../get.sh): `--full` / `--lite` (`FASTCERT_VARIANT`), `--version` (`FASTCERT_VERSION`), `--dir` (`FASTCERT_INSTALL_DIR`), `--base-url` (`FASTCERT_RELEASE_BASE_URL` for private mirrors).
@@ -50,9 +50,9 @@ cd cmd/fastcert && go build -ldflags="-s -w" -tags fastcert_lite -o fastcert-lit
 
 ```sh
 # Published full and lite source builds (Go 1.27.5+)
-go install github.com/fastabc/fastcert/cmd/fastcert@v0.2.0
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.0
 # Or install lite instead:
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.2.0
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.0
 # Alternatively, install from a checkout:
 cd cmd/fastcert && go install .
 ```
@@ -139,7 +139,7 @@ echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
 
 ## Configuration Layering, `.env` & Secret Redaction (`fastconf`)
 
-`fastcert` uses `fastconf v1.9.0` to assemble configuration from 4 layers (lowest to highest priority):
+`fastcert` uses `fastconf v1.11.0` to assemble configuration from 4 layers (lowest to highest priority):
 
 1. **Optional config file** (`--config` / `-c`, `FASTCERT_CONFIG`, or auto-discovered `<path>/fastcert.{yaml,yml,toml,json}` / `./fastcert.{yaml,yml,toml,json}`).
 2. **`.env` files** (auto-discovered `<path>/.env` and `./.env`, plus repeatable `--env-file` or `FASTCERT_ENV_FILE`; disable auto-discovery with `--no-dotenv`).

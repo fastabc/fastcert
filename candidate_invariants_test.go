@@ -62,31 +62,31 @@ func TestExpiredExecutorCannotAdoptOrOverwriteSuccessor(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("deploy hook did not run")
 			}
-			rec, err := b.Get(t.Context(), "fenced")
+			rec, err := b.GetCertificateRecord(t.Context(), "fenced")
 			if err != nil {
 				t.Fatal(err)
 			}
 			changed := rec
 			changed.Domains = []string{"replacement.test"}
-			if _, err := b.UpdateCertificate(t.Context(), changed, nil, rec.ConfigVersion); !errors.Is(err, ErrConflict) {
+			if _, err := b.UpdateCertificateIfVersion(t.Context(), changed, nil, rec.ConfigVersion); !errors.Is(err, ErrConflict) {
 				t.Fatal("active spec edit:", err)
 			}
-			if err := b.DeleteCertificate(t.Context(), rec.ID, rec.ConfigVersion); !errors.Is(err, ErrConflict) {
+			if err := b.DeleteCertificateIfVersion(t.Context(), rec.ID, rec.ConfigVersion); !errors.Is(err, ErrConflict) {
 				t.Fatal("active delete:", err)
 			}
-			if err := b.ResetRun(t.Context(), rec.ID, req.OperationID); !errors.Is(err, ErrConflict) {
+			if err := b.ResetOperation(t.Context(), rec.ID, req.OperationID); !errors.Is(err, ErrConflict) {
 				t.Fatal("active reset:", err)
 			}
 			changed = rec
 			changed.Name = "display name only"
-			if _, err := b.UpdateCertificate(t.Context(), changed, nil, rec.ConfigVersion); err != nil {
+			if _, err := b.UpdateCertificateIfVersion(t.Context(), changed, nil, rec.ConfigVersion); err != nil {
 				t.Fatal("display-only edit:", err)
 			}
 			now.Add(int64(operationTTL + time.Minute))
 			if err := b.Recover(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			old, err := b.GetRun(t.Context(), req.OperationID)
+			old, err := b.GetOperation(t.Context(), req.OperationID)
 			if err != nil || old.State != StateDeployFailed || !old.ReconcileRequired {
 				t.Fatal("expired operation not recovered", err)
 			}
@@ -103,12 +103,12 @@ func TestExpiredExecutorCannotAdoptOrOverwriteSuccessor(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("stale executor hung")
 			}
-			old, err = b.GetRun(t.Context(), req.OperationID)
+			old, err = b.GetOperation(t.Context(), req.OperationID)
 			if err != nil || old.State != StateDeployFailed || old.Candidate != nil || old.CandidateReleasedBy != next.OperationID {
 				t.Fatal("old terminal overwritten", err)
 			}
-			saved, err := b.Get(t.Context(), rec.ID)
-			if err != nil || saved.LastRunID != next.OperationID || saved.CurrentInfo.SHA256Fingerprint != req.Bundle.Info.SHA256Fingerprint || saved.Name != "display name only" {
+			saved, err := b.GetCertificateRecord(t.Context(), rec.ID)
+			if err != nil || saved.LastOperationID != next.OperationID || saved.CurrentInfo.SHA256Fingerprint != req.Bundle.Info.SHA256Fingerprint || saved.Name != "display name only" {
 				t.Fatal("successor metadata mismatch", err)
 			}
 			if err := a.SyncIfChanged(t.Context()); err != nil {
@@ -142,7 +142,7 @@ func TestCandidateExpirySpecMismatchAndMaterialTransfer(t *testing.T) {
 		if _, err := m.Issue(t.Context(), "expired", IssueOptions{Force: true}); !errors.Is(err, ErrCandidateNeedsReview) || attempts != 1 {
 			t.Fatalf("expired candidate reused: %v calls=%d", err, attempts)
 		}
-		if err := m.ResetRun(t.Context(), "expired", old.OperationID); err != nil {
+		if err := m.ResetOperation(t.Context(), "expired", old.OperationID); err != nil {
 			t.Fatal(err)
 		}
 		next, err := m.Issue(t.Context(), "expired", IssueOptions{})
@@ -162,7 +162,7 @@ func TestCandidateExpirySpecMismatchAndMaterialTransfer(t *testing.T) {
 		m, _ := New(WithDeployHook(func(context.Context, DeployRequest) (DeployReceipt, error) {
 			return DeployReceipt{}, errors.New("fixture deployment")
 		}))
-		rec, err := m.Configure(t.Context(), CertificateRecord{ID: "changed", Domains: []string{"one.test", "two.test"}, CA: CASelfSigned, Enabled: true})
+		rec, err := m.UpsertCertificate(t.Context(), CertificateRecord{ID: "changed", Domains: []string{"one.test", "two.test"}, CA: CASelfSigned, Enabled: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -170,18 +170,18 @@ func TestCandidateExpirySpecMismatchAndMaterialTransfer(t *testing.T) {
 		if err == nil || old.Candidate == nil {
 			t.Fatal("candidate not stored")
 		}
-		fresh, err := m.Get(t.Context(), rec.ID)
+		fresh, err := m.GetCertificateRecord(t.Context(), rec.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		change(&fresh)
-		if _, err := m.UpdateCertificate(t.Context(), fresh, nil, fresh.ConfigVersion); err != nil {
+		if _, err := m.UpdateCertificateIfVersion(t.Context(), fresh, nil, fresh.ConfigVersion); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := m.Issue(t.Context(), rec.ID, IssueOptions{}); !errors.Is(err, ErrCandidateNeedsReview) {
 			t.Fatal("changed signing inputs accepted stale candidate", err)
 		}
-		ops, err := m.ListRuns(t.Context(), rec.ID)
+		ops, err := m.ListOperations(t.Context(), rec.ID)
 		if err != nil || len(ops) != 1 {
 			t.Fatal("invalid retry accepted")
 		}
@@ -238,7 +238,7 @@ func TestCandidateExpirySpecMismatchAndMaterialTransfer(t *testing.T) {
 func TestLegacyCandidateRequiresReviewAndReset(t *testing.T) {
 	m, _ := New()
 	ctx := t.Context()
-	rec, err := m.Configure(ctx, CertificateRecord{ID: "legacy", Domains: []string{"legacy.test"}, CA: CASelfSigned, Enabled: true})
+	rec, err := m.UpsertCertificate(ctx, CertificateRecord{ID: "legacy", Domains: []string{"legacy.test"}, CA: CASelfSigned, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestLegacyCandidateRequiresReviewAndReset(t *testing.T) {
 	}
 	b.Generation = 1
 	op := Operation{CertID: rec.ID, OperationID: "old", Generation: 1, State: StateDeployFailed, Candidate: &b}
-	rec.LastRunID = op.OperationID
+	rec.LastOperationID = op.OperationID
 	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
@@ -258,10 +258,10 @@ func TestLegacyCandidateRequiresReviewAndReset(t *testing.T) {
 	if _, err := m.Issue(ctx, rec.ID, IssueOptions{}); !errors.Is(err, ErrCandidateNeedsReview) {
 		t.Fatal("candidate with no provenance accepted", err)
 	}
-	if err := m.ResetRun(ctx, rec.ID, op.OperationID); err != nil {
+	if err := m.ResetOperation(ctx, rec.ID, op.OperationID); err != nil {
 		t.Fatal(err)
 	}
-	old, err := m.GetRun(ctx, op.OperationID)
+	old, err := m.GetOperation(ctx, op.OperationID)
 	if err != nil || old.State != StateSuperseded || old.Candidate != nil {
 		t.Fatal("reset did not release candidate", err)
 	}
@@ -299,7 +299,7 @@ func TestDeploymentTargetChangeRequiresReconciliationReview(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rec, err := m.Configure(ctx, CertificateRecord{ID: "target", Domains: []string{"target.example.test"}, Enabled: true, CA: CASelfSigned, Deploy: oldTarget})
+			rec, err := m.UpsertCertificate(ctx, CertificateRecord{ID: "target", Domains: []string{"target.example.test"}, Enabled: true, CA: CASelfSigned, Deploy: oldTarget})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -307,34 +307,34 @@ func TestDeploymentTargetChangeRequiresReconciliationReview(t *testing.T) {
 			if err == nil || !op.ReconcileRequired || op.Candidate == nil {
 				t.Fatal("expected uncertain deployment with retained candidate", err)
 			}
-			rec, err = m.Get(ctx, rec.ID)
+			rec, err = m.GetCertificateRecord(ctx, rec.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			edited := rec
 			edited.Deploy = newTarget
-			if _, err = m.UpdateCertificate(ctx, edited, nil, rec.ConfigVersion); !errors.Is(err, ErrCandidateNeedsReview) {
+			if _, err = m.UpdateCertificateIfVersion(ctx, edited, nil, rec.ConfigVersion); !errors.Is(err, ErrCandidateNeedsReview) {
 				t.Fatal("changed target before reconciling old deployment", err)
 			}
-			current, err := m.Get(ctx, rec.ID)
+			current, err := m.GetCertificateRecord(ctx, rec.ID)
 			if err != nil || current.Deploy != oldTarget || current.ConfigVersion != rec.ConfigVersion {
 				t.Fatal("failed edit changed stored target or version", err)
 			}
-			if err = m.ResetRun(ctx, rec.ID, op.OperationID); err != nil {
+			if err = m.ResetOperation(ctx, rec.ID, op.OperationID); err != nil {
 				t.Fatal(err)
 			}
-			history, err := m.GetRun(ctx, op.OperationID)
+			history, err := m.GetOperation(ctx, op.OperationID)
 			if err != nil || !history.ReconcileRequired || history.Candidate != nil || history.State != StateSuperseded {
 				t.Fatal("reset falsely reconciled old target or retained material", err)
 			}
-			if _, err = m.UpdateCertificate(ctx, edited, nil, rec.ConfigVersion); err != nil {
+			if _, err = m.UpdateCertificateIfVersion(ctx, edited, nil, rec.ConfigVersion); err != nil {
 				t.Fatal("explicit reset did not permit target change", err)
 			}
 			next, err := m.Issue(ctx, rec.ID, IssueOptions{})
 			if err != nil || next.State != StateAdopted || len(targets) != 2 || targets[0] != oldTarget || targets[1] != newTarget {
 				t.Fatal("new target was not correctly deployed after reset", err)
 			}
-			history, err = m.GetRun(ctx, op.OperationID)
+			history, err = m.GetOperation(ctx, op.OperationID)
 			if err != nil || !history.ReconcileRequired {
 				t.Fatal("new receipt discharged unrelated old target", err)
 			}

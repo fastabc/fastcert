@@ -1,4 +1,4 @@
-package webapi
+package httpapi
 
 import (
 	"errors"
@@ -12,9 +12,6 @@ import (
 )
 
 func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesList, false) {
-		return
-	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		writeError(w, fastcert.ErrValidation)
@@ -29,7 +26,7 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	list, err := a.cfg.Manager.List(r.Context())
+	list, err := a.cfg.Manager.ListCertificateRecords(r.Context())
 	if err != nil {
 		writeError(w, err)
 		return
@@ -56,9 +53,6 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesWrite, false) {
-		return
-	}
 	var rec certificateInput
 	if !decodeBody(w, r, &rec, false) {
 		return
@@ -81,10 +75,7 @@ func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) getCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesRead, false) {
-		return
-	}
-	rec, err := a.cfg.Manager.Get(r.Context(), r.PathValue("id"))
+	rec, err := a.cfg.Manager.GetCertificateRecord(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -94,14 +85,11 @@ func (a *api) getCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) updateCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesWrite, false) {
-		return
-	}
 	version, ok := expectedVersion(w, r)
 	if !ok {
 		return
 	}
-	old, err := a.cfg.Manager.Get(r.Context(), r.PathValue("id"))
+	old, err := a.cfg.Manager.GetCertificateRecord(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -128,7 +116,7 @@ func (a *api) updateCertificate(w http.ResponseWriter, r *http.Request) {
 	}
 	model := rec.model()
 	model.Deploy = old.Deploy
-	saved, err := a.cfg.Manager.UpdateCertificate(r.Context(), model, eab, version)
+	saved, err := a.cfg.Manager.UpdateCertificateIfVersion(r.Context(), model, eab, version)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -138,26 +126,20 @@ func (a *api) updateCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) deleteCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesDelete, false) {
-		return
-	}
 	version, ok := expectedVersion(w, r)
 	if !ok {
 		return
 	}
-	if err := a.cfg.Manager.DeleteCertificate(r.Context(), r.PathValue("id"), version); err != nil {
+	if err := a.cfg.Manager.DeleteCertificateIfVersion(r.Context(), r.PathValue("id"), version); err != nil {
 		writeError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// startRun acknowledges only after IssueAsync has committed the operation. Closing
+// startOperation acknowledges only after IssueAsync has committed the operation. Closing
 // the HTTP request doesn't cancel issuance; the manager owns cancellation and shutdown.
-func (a *api) startRun(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesIssue, false) {
-		return
-	}
+func (a *api) startOperation(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Force   bool   `json:"force"`
 		Trigger string `json:"trigger,omitempty"`
@@ -178,12 +160,12 @@ func (a *api) startRun(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, fastcert.ErrConflict) || errors.Is(err, fastcert.ErrOrderUnconfirmed) {
 			// A second manager or an already-running local flight may hold the fence.
 			// Only report an operation that is confirmed in this certificate's ledger.
-			if record, e := a.cfg.Manager.Get(r.Context(), certID); e == nil && record.LastRunID != "" {
-				if op, e := a.cfg.Manager.GetRun(r.Context(), record.LastRunID); e == nil &&
-					op.CertID == certID && op.OperationID == record.LastRunID &&
+			if record, e := a.cfg.Manager.GetCertificateRecord(r.Context(), certID); e == nil && record.LastOperationID != "" {
+				if op, e := a.cfg.Manager.GetOperation(r.Context(), record.LastOperationID); e == nil &&
+					op.CertID == certID && op.OperationID == record.LastOperationID &&
 					(!terminal(op.State) || op.State == fastcert.StateUnknown) &&
-					a.canDiscloseRun(r, certID, op.OperationID) {
-					w.Header().Set("Location", "./runs/"+url.PathEscape(op.OperationID))
+					a.canDiscloseOperation(r, certID, op.OperationID) {
+					w.Header().Set("Location", "./operations/"+url.PathEscape(op.OperationID))
 					_ = httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": presentation.ErrorDetail(err), "operation_id": op.OperationID, "state": op.State})
 					return
 				}
@@ -192,14 +174,11 @@ func (a *api) startRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	w.Header().Set("Location", "./runs/"+url.PathEscape(id))
+	w.Header().Set("Location", "./operations/"+url.PathEscape(id))
 	_ = httpx.WriteJSON(w, http.StatusAccepted, map[string]string{"operation_id": id})
 }
 
-func (a *api) cancelRun(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesCancel, false) {
-		return
-	}
+func (a *api) cancelOperation(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		OperationID string `json:"operation_id"`
 	}
@@ -210,7 +189,7 @@ func (a *api) cancelRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fastcert.ErrValidation)
 		return
 	}
-	op, err := a.cfg.Manager.GetRun(r.Context(), body.OperationID)
+	op, err := a.cfg.Manager.GetOperation(r.Context(), body.OperationID)
 	if err != nil && !errors.Is(err, fastcert.ErrNotFound) {
 		writeError(w, err)
 		return
@@ -220,9 +199,6 @@ func (a *api) cancelRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) resetCertificate(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesReset, false) {
-		return
-	}
 	var body struct {
 		OperationID string `json:"operation_id"`
 	}
@@ -233,7 +209,7 @@ func (a *api) resetCertificate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fastcert.ErrValidation)
 		return
 	}
-	if err := a.cfg.Manager.ResetRun(r.Context(), r.PathValue("id"), body.OperationID); err != nil {
+	if err := a.cfg.Manager.ResetOperation(r.Context(), r.PathValue("id"), body.OperationID); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -241,9 +217,6 @@ func (a *api) resetCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) getBundle(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesRead, false) {
-		return
-	}
 	bundle, err := a.cfg.Manager.GetBundle(r.Context(), r.PathValue("id"), false)
 	if err != nil {
 		writeError(w, err)
@@ -253,9 +226,6 @@ func (a *api) getBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) exportKey(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesExportKey, true) {
-		return
-	}
 	id := r.PathValue("id")
 	actor := a.actor(r)
 	keyPEM, err := a.cfg.Manager.ExportKey(r.Context(), id, actor)
@@ -270,9 +240,6 @@ func (a *api) exportKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) renewDue(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesIssue, false) {
-		return
-	}
 	count, err := a.cfg.Manager.RenewDue(r.Context())
 	if err != nil {
 		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"renewed": count, "partial_failure": true, "error": presentation.ErrorDetail(err)})
@@ -282,9 +249,6 @@ func (a *api) renewDue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesPreflight, false) {
-		return
-	}
 	// Shadow fields whose absence means retain existing host configuration.
 	var rec struct {
 		certificateInput
@@ -303,7 +267,7 @@ func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
 		if !a.authorize(w, certificateReadProbe(r, rec.ID, ""), ActionCertificatesRead, false) {
 			return
 		}
-		old, err := a.cfg.Manager.Get(r.Context(), rec.ID)
+		old, err := a.cfg.Manager.GetCertificateRecord(r.Context(), rec.ID)
 		if err == nil {
 			if rec.Directory == nil && model.CA == old.CA {
 				model.CustomDirectoryURL = old.CustomDirectoryURL
@@ -361,36 +325,36 @@ func (a *api) observedCertificate(r *http.Request, rec fastcert.CertificateRecor
 	}
 	// A collection grant is not a grant to inspect every object's run. Scope
 	// the independent probe to the same cert ID used by the run routes.
-	allowed := act.RunState != "" && a.canDiscloseRun(r, rec.ID, rec.LastRunID)
+	allowed := act.OperationState != "" && a.canDiscloseOperation(r, rec.ID, rec.LastOperationID)
 	if allowed {
-		view.LastRunState = act.RunState
+		view.LastOperationState = act.OperationState
 	} else {
-		view.LastRunID = ""
+		view.LastOperationID = ""
 		view.LastError = ""
 	}
 	return view
 }
 
-// canDiscloseRun applies the same object-specific grant to certificate
+// canDiscloseOperation applies the same object-specific grant to certificate
 // projections and issuance conflicts. With no hook, a host may authorize the
 // standalone run route through its own middleware; only the mutation receipt
 // for a newly accepted operation is returned independently of that grant.
-func (a *api) canDiscloseRun(r *http.Request, certID, runID string) bool {
-	return a.cfg.AuthHook != nil && certID != "" && runID != "" &&
-		a.cfg.AuthHook(certificateReadProbe(r, certID, runID), ActionCertificatesRuns) == nil
+func (a *api) canDiscloseOperation(r *http.Request, certID, operationID string) bool {
+	return a.cfg.AuthHook != nil && certID != "" && operationID != "" &&
+		a.cfg.AuthHook(certificateReadProbe(r, certID, operationID), ActionCertificatesOperations) == nil
 }
 
 // Preserve principal, headers, mount and scope query, but present the method,
 // URL and matched path values of the separately authorized read. Never pass a
 // mutation body as if it were the read endpoint's input.
-func certificateReadProbe(r *http.Request, certID, runID string) *http.Request {
+func certificateReadProbe(r *http.Request, certID, operationID string) *http.Request {
 	path := "/certificates/" + certID
 	escaped := "/certificates/" + url.PathEscape(certID)
 	pattern := "GET /certificates/{id}"
-	if runID != "" {
-		path += "/runs/" + runID
-		escaped += "/runs/" + url.PathEscape(runID)
-		pattern += "/runs/{runId}"
+	if operationID != "" {
+		path += "/operations/" + operationID
+		escaped += "/operations/" + url.PathEscape(operationID)
+		pattern += "/operations/{operationId}"
 	}
 	outerPath, _, _ := strings.Cut(r.RequestURI, "?")
 	prefix := strings.TrimSuffix(outerPath, r.URL.EscapedPath())
@@ -410,6 +374,6 @@ func certificateReadProbe(r *http.Request, certID, runID string) *http.Request {
 	probe.Header.Del("Content-Length")
 	probe.Header.Del("Content-Type")
 	probe.SetPathValue("id", certID)
-	probe.SetPathValue("runId", runID)
+	probe.SetPathValue("operationId", operationID)
 	return probe
 }

@@ -179,15 +179,15 @@ func (run *flight) prepareDNS01Challenges(ctx context.Context, pending []pending
 			PollingInterval:      interval,
 			PropagationDelay:     delay,
 			Progress: func(round int, summary string, checks []DNSCheck) {
-				run.manager.broker.Publish(RunEvent{
-					Event:     "dns_progress",
-					CertID:    run.cert.ID,
-					RunID:     run.op.OperationID,
-					Stage:     "propagation",
-					State:     run.op.State,
-					Message:   summary,
-					Checks:    checks,
-					Timestamp: run.manager.now(),
+				run.manager.broker.Publish(OperationEvent{
+					Event:       "dns_progress",
+					CertID:      run.cert.ID,
+					OperationID: run.op.OperationID,
+					Stage:       "propagation",
+					State:       run.op.State,
+					Message:     summary,
+					Checks:      checks,
+					Timestamp:   run.manager.now(),
 				})
 			},
 		}

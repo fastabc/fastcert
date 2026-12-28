@@ -224,7 +224,7 @@ type CertificateRecord struct {
 	CurrentInfo        CertInfo     `json:"current_info,omitempty"`
 	Status             string       `json:"status,omitempty"`
 	LastError          string       `json:"last_error,omitempty"`
-	LastRunID          string       `json:"last_run_id,omitempty"`
+	LastOperationID    string       `json:"last_operation_id,omitempty"`
 	CreatedAt          time.Time    `json:"created_at,omitempty"`
 	UpdatedAt          time.Time    `json:"updated_at,omitempty"`
 }
@@ -259,12 +259,22 @@ type CertificateBundle struct {
 	Info         CertInfo `json:"info,omitempty"`
 }
 
+// BundleVersionRef identifies an immutable archived version in this Manager.
+// It is not an authorization decision: the host must bind it to a trusted target.
+type BundleVersionRef struct {
+	CertID     string `json:"cert_id"`
+	Generation uint64 `json:"generation"`
+}
+
 // DeployRequest is passed to a host DeployHookFunc prior to adopting a candidate bundle.
 type DeployRequest struct {
 	// Trigger describes deployment, independent of caller-supplied run metadata.
-	Trigger    string            `json:"trigger,omitempty"` // issue, renew or rollback
-	IsRollback bool              `json:"is_rollback,omitempty"`
-	Labels     map[string]string `json:"labels,omitempty"` // independent snapshot for the hook
+	Trigger    string `json:"trigger,omitempty"` // issue, renew or rollback
+	IsRollback bool   `json:"is_rollback,omitempty"`
+	// RollbackSource is the verified archived version, not the newly assigned
+	// candidate Generation. Nil on ordinary issue or renew.
+	RollbackSource *BundleVersionRef `json:"rollback_source,omitempty"`
+	Labels         map[string]string `json:"labels,omitempty"` // independent snapshot for the hook
 
 	CertID      string            `json:"cert_id"`
 	OperationID string            `json:"operation_id"`
@@ -442,16 +452,16 @@ type DNSPropagationOptions struct {
 	Progress             func(round int, summary string, checks []DNSCheck)
 }
 
-// RunEvent is emitted on the in-process RunBroker for SSE streaming.
-type RunEvent struct {
-	Event     string     `json:"event"`
-	CertID    string     `json:"cert_id"`
-	RunID     string     `json:"run_id"`
-	Stage     string     `json:"stage,omitempty"`
-	State     string     `json:"state,omitempty"`
-	Message   string     `json:"message,omitempty"`
-	Checks    []DNSCheck `json:"checks,omitempty"`
-	Timestamp time.Time  `json:"timestamp"`
+// OperationEvent is emitted on the in-process OperationBroker for SSE streaming.
+type OperationEvent struct {
+	Event       string     `json:"event"`
+	CertID      string     `json:"cert_id"`
+	OperationID string     `json:"operation_id"`
+	Stage       string     `json:"stage,omitempty"`
+	State       string     `json:"state,omitempty"`
+	Message     string     `json:"message,omitempty"`
+	Checks      []DNSCheck `json:"checks,omitempty"`
+	Timestamp   time.Time  `json:"timestamp"`
 }
 
 // IssueOptions customizes one Manager.Issue call.

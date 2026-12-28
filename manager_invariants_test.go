@@ -27,7 +27,7 @@ func TestServingLookupBindsIdentityAndSAN(t *testing.T) {
 	}
 	const host = "shared.example.test"
 	for _, id := range []string{"a-control", "z-edge"} {
-		if _, err := m.Configure(ctx, CertificateRecord{ID: id, Domains: []string{host}, CA: CASelfSigned, Enabled: true}); err != nil {
+		if _, err := m.UpsertCertificate(ctx, CertificateRecord{ID: id, Domains: []string{host}, CA: CASelfSigned, Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := m.Issue(ctx, id, IssueOptions{}); err != nil {
@@ -47,11 +47,11 @@ func TestServingLookupBindsIdentityAndSAN(t *testing.T) {
 			t.Fatal("invalid identity/name accepted")
 		}
 	}
-	rec, err := m.Get(ctx, "a-control")
+	rec, err := m.GetCertificateRecord(ctx, "a-control")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.DeleteCertificate(ctx, rec.ID, rec.ConfigVersion); err != nil {
+	if err := m.DeleteCertificateIfVersion(ctx, rec.ID, rec.ConfigVersion); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := m.LookupCertificateForID(rec.ID, host); err == nil || c != nil {
@@ -86,12 +86,12 @@ func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
 	if _, err := m.LookupCertificate(&tls.ClientHelloInfo{ServerName: "b.example.test"}); err != nil {
 		t.Fatal("valid last-good slot lost", err)
 	}
-	rec, err := m.Get(ctx, "a")
+	rec, err := m.GetCertificateRecord(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rec.Enabled = false
-	if _, err := m.UpdateCertificate(ctx, rec, nil, rec.ConfigVersion); err != nil {
+	if _, err := m.UpdateCertificateIfVersion(ctx, rec, nil, rec.ConfigVersion); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.LookupCertificate(&tls.ClientHelloInfo{ServerName: "a.example.test"}); err == nil {
@@ -106,7 +106,7 @@ func TestRefreshKeepsOnlyStillEnabledLastGoodGeneration(t *testing.T) {
 	if err := m.SyncIfChanged(ctx); err != nil {
 		t.Fatal("dirty watermark did not retry", err)
 	}
-	rec, err = m.Get(ctx, "b")
+	rec, err = m.GetCertificateRecord(ctx, "b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +138,11 @@ func TestRefreshDoesNotReapplyOlderView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := m.Get(ctx, "rotated")
+	rec, err := m.GetCertificateRecord(ctx, "rotated")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.DeleteCertificate(ctx, rec.ID, rec.ConfigVersion); err != nil {
+	if err := m.DeleteCertificateIfVersion(ctx, rec.ID, rec.ConfigVersion); err != nil {
 		t.Fatal(err)
 	}
 	// A coherent watch reset can finish after a newer local refresh.
@@ -170,7 +170,7 @@ func TestRefreshIsolatesUnreadableCertificateRecord(t *testing.T) {
 	if err := m.ledger().Put(ctx, CollCerts, "corrupt", []byte("{")); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := m.Get(ctx, "disabled")
+	rec, err := m.GetCertificateRecord(ctx, "disabled")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestDomainProofMustCoverEveryTarget(t *testing.T) {
 		deployed = true
 		return DeployReceipt{}, nil
 	}))
-	rec, err := m.Configure(ctx, CertificateRecord{ID: "proof", Domains: []string{"one.test", "two.test"}, CA: CASelfSigned, Enabled: true})
+	rec, err := m.UpsertCertificate(ctx, CertificateRecord{ID: "proof", Domains: []string{"one.test", "two.test"}, CA: CASelfSigned, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestEmbeddedRenewalUsesPresentedChainWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := m.Configure(ctx, CertificateRecord{ID: "chain", Domains: []string{"chain.example.test"}, Enabled: true, AutoRenew: true, CA: CALetsEncrypt})
+	rec, err := m.UpsertCertificate(ctx, CertificateRecord{ID: "chain", Domains: []string{"chain.example.test"}, Enabled: true, AutoRenew: true, CA: CALetsEncrypt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,11 +441,16 @@ func TestStoredCertificateRequiresCurrentIdentityAndVersions(t *testing.T) {
 				t.Fatal(e)
 			}
 			for name, check := range map[string]func() error{
-				"get":    func() error { _, e := m.Get(ctx, "guard"); return e },
-				"list":   func() error { _, e := m.List(ctx); return e },
-				"upsert": func() error { r := rec; r.ID = "guard"; _, e := m.Configure(ctx, r); return e },
-				"update": func() error { r := rec; r.ID = "guard"; _, e := m.UpdateCertificate(ctx, r, nil, expected); return e },
-				"delete": func() error { return m.Delete(ctx, "guard") },
+				"get":    func() error { _, e := m.GetCertificateRecord(ctx, "guard"); return e },
+				"list":   func() error { _, e := m.ListCertificateRecords(ctx); return e },
+				"upsert": func() error { r := rec; r.ID = "guard"; _, e := m.UpsertCertificate(ctx, r); return e },
+				"update": func() error {
+					r := rec
+					r.ID = "guard"
+					_, e := m.UpdateCertificateIfVersion(ctx, r, nil, expected)
+					return e
+				},
+				"delete": func() error { return m.DeleteCertificate(ctx, "guard") },
 				"issue":  func() error { _, e := m.Issue(ctx, "guard", IssueOptions{}); return e },
 			} {
 				if e := check(); e == nil || errors.Is(e, ErrNotFound) {

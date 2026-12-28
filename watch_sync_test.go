@@ -41,7 +41,7 @@ func TestManagerWithWatchSyncSubSecondUpdates(t *testing.T) {
 	}
 	defer func() { _ = reader.Shutdown(context.Background()) }()
 
-	if _, err := writer.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := writer.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID:      "watched",
 		Domains: []string{"watched.example.test"},
 		CA:      fastcert.CASelfSigned,
@@ -64,11 +64,11 @@ func TestManagerWithWatchSyncSubSecondUpdates(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	rec, err := writer.Get(ctx, "watched")
+	rec, err := writer.GetCertificateRecord(ctx, "watched")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.DeleteCertificate(ctx, "watched", rec.ConfigVersion); err != nil {
+	if err := writer.DeleteCertificateIfVersion(ctx, "watched", rec.ConfigVersion); err != nil {
 		t.Fatal(err)
 	}
 	deadline = time.Now().Add(2 * time.Second)
@@ -115,7 +115,7 @@ func TestManagerIssueOnDemandBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := m.Get(ctx, id)
+	rec, err := m.GetCertificateRecord(ctx, id)
 	if err != nil || rec.CurrentGeneration != 1 || !rec.AutoRenew {
 		t.Fatalf("unexpected on-demand record: %+v err=%v", rec, err)
 	}
@@ -124,7 +124,7 @@ func TestManagerIssueOnDemandBridge(t *testing.T) {
 	if err != nil || cert2 == nil {
 		t.Fatalf("second IssueOnDemand: %v", err)
 	}
-	rec2, err := m.Get(ctx, id)
+	rec2, err := m.GetCertificateRecord(ctx, id)
 	if err != nil || rec2.CurrentGeneration != 1 {
 		t.Fatalf("expected generation to stay 1, got %d err=%v", rec2.CurrentGeneration, err)
 	}
@@ -225,7 +225,7 @@ func TestIssueOnDemandUsesTemplateEAB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := m.Get(ctx, id)
+	rec, err := m.GetCertificateRecord(ctx, id)
 	if err != nil || rec.EAB != tmpl.EAB {
 		t.Fatalf("on-demand template account binding was not retained: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestOrderInlineCertURLNotPersisted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID:                 "inline-cert",
 		Domains:            []string{"inline.example.test"},
 		CA:                 fastcert.CACustom,

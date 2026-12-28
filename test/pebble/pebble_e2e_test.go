@@ -22,7 +22,7 @@ import (
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/fastabc/fastcert/dns/prop"
-	"github.com/fastabc/fastcert/issuer/xacme"
+	"github.com/fastabc/fastcert/issuer/acmex"
 	"github.com/fastabc/fastcert/ondemand"
 	"github.com/fastabc/fastcert/publisher"
 	"github.com/fastabc/fastkit/cryptox"
@@ -252,7 +252,7 @@ func TestPebbleHTTP01AndPersistenceRenewal(t *testing.T) {
 	}
 	mgr, err := fastcert.New(
 		fastcert.WithStore(store),
-		fastcert.WithIssuer(xacme.NewIssuer()),
+		fastcert.WithIssuer(acmex.NewIssuer()),
 		fastcert.WithTrustedRoots(dirRoots),
 		fastcert.WithAllowLoopbackCA(true),
 		fastcert.WithPollInterval(50*time.Millisecond),
@@ -274,7 +274,7 @@ func TestPebbleHTTP01AndPersistenceRenewal(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err = mgr.Configure(ctx, fastcert.CertificateRecord{
+	_, err = mgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID:                 "http-cert",
 		Domains:            []string{"edge.example.test"},
 		CA:                 fastcert.CACustom,
@@ -343,7 +343,7 @@ func TestPebbleHTTP01AndPersistenceRenewal(t *testing.T) {
 	defer store2.Close()
 	mgr2, err := fastcert.New(
 		fastcert.WithStore(store2),
-		fastcert.WithIssuer(xacme.NewIssuer()),
+		fastcert.WithIssuer(acmex.NewIssuer()),
 		fastcert.WithTrustedRoots(dirRoots),
 		fastcert.WithAllowLoopbackCA(true),
 		fastcert.WithPollInterval(50*time.Millisecond),
@@ -396,7 +396,7 @@ func TestPebbleTLSALPN01(t *testing.T) {
 	dirURL, dirRoots, issuedRoots := embedPebble(t, 0, tlsPort, dnsSrv.udpAddr, nil)
 
 	mgr, err := fastcert.New(
-		fastcert.WithIssuer(xacme.NewIssuer()),
+		fastcert.WithIssuer(acmex.NewIssuer()),
 		fastcert.WithTrustedRoots(dirRoots),
 		fastcert.WithAllowLoopbackCA(true),
 		fastcert.WithTLSALPNEnabled(true),
@@ -426,7 +426,7 @@ func TestPebbleTLSALPN01(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err = mgr.Configure(ctx, fastcert.CertificateRecord{
+	_, err = mgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID:                 "alpn-cert",
 		Domains:            []string{"alpn.example.test"},
 		CA:                 fastcert.CACustom,
@@ -464,7 +464,7 @@ func TestPebbleDNS01WildcardMultiSANSingleOrder(t *testing.T) {
 
 	propagator := prop.New(prop.WithAllowLoopbackResolvers(true), prop.WithQueryTimeout(2*time.Second))
 	mgr, err := fastcert.New(
-		fastcert.WithIssuer(xacme.NewIssuer()),
+		fastcert.WithIssuer(acmex.NewIssuer()),
 		fastcert.WithDNSPropagator(propagator),
 		fastcert.WithTrustedRoots(dirRoots),
 		fastcert.WithAllowLoopbackCA(true),
@@ -484,13 +484,13 @@ func TestPebbleDNS01WildcardMultiSANSingleOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.RegisterDNSProvider("memdns", func(map[string]string) (fastcert.DNSProvider, error) {
+	if err := mgr.RegisterDNSProviderFactory("memdns", func(map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(dnsSrv, clibdns.WithZone("example.test."))
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err = mgr.Configure(ctx, fastcert.CertificateRecord{
+	_, err = mgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID:                 "multi-san",
 		Domains:            []string{"*.app.example.test", "app.example.test", "api.app.example.test"},
 		CA:                 fastcert.CACustom,
@@ -551,7 +551,7 @@ func TestPebbleOnDemandSingleflightE2E(t *testing.T) {
 	defer askSrv.Close()
 
 	mgr, err := fastcert.New(
-		fastcert.WithIssuer(xacme.NewIssuer()),
+		fastcert.WithIssuer(acmex.NewIssuer()),
 		fastcert.WithTrustedRoots(dirRoots),
 		fastcert.WithAllowLoopbackCA(true),
 		fastcert.WithPollInterval(50*time.Millisecond),
@@ -571,7 +571,7 @@ func TestPebbleOnDemandSingleflightE2E(t *testing.T) {
 		},
 		Issue: func(ctx context.Context, host string) (*tls.Certificate, error) {
 			id := strings.ReplaceAll(host, ".", "-")
-			if _, err := mgr.Configure(ctx, fastcert.CertificateRecord{
+			if _, err := mgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 				ID:                 id,
 				Domains:            []string{host},
 				CA:                 fastcert.CACustom,

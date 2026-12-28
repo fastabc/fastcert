@@ -1,10 +1,10 @@
 module github.com/fastabc/fastcert/dns/libdns/route53
 
-go 1.25.5
+go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.3.0
-	github.com/fastabc/fastcert/dns/libdns v0.3.0
+	github.com/fastabc/fastcert v0.3.5
+	github.com/fastabc/fastcert/dns/libdns v0.3.5
 	github.com/libdns/route53 v1.6.3
 )
 
@@ -24,7 +24,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.52.0 // indirect
 	github.com/aws/smithy-go v1.28.9 // indirect
-	github.com/fastabc/fastkit v0.3.3 // indirect
+	github.com/fastabc/fastkit v0.3.5 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/libdns/acmedns v0.5.0 // indirect
 	github.com/libdns/alidns v1.0.7 // indirect
@@ -53,14 +53,12 @@ require (
 	github.com/libdns/vercel v0.1.0 // indirect
 	github.com/libdns/volcengine v0.0.1 // indirect
 	github.com/libdns/westcn v1.0.2 // indirect
-	github.com/miekg/dns v1.1.64 // indirect
+	github.com/miekg/dns v1.1.74 // indirect
 	github.com/mittwald/go-powerdns v0.6.6 // indirect
 	github.com/stretchr/testify v1.8.4 // indirect
-	golang.org/x/mod v0.38.0 // indirect
-	golang.org/x/net v0.58.0 // indirect
-	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
-	golang.org/x/text v0.41.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	golang.org/x/tools v0.48.0 // indirect
 )

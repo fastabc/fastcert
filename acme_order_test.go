@@ -30,7 +30,7 @@ func TestOrderPreparationFailsBeforeOrderingAndCanRetry(t *testing.T) {
 	s := &preparableSession{preparationError: &fastcert.DiagnosticError{Detail: "profile not supported", Err: fastcert.ErrValidation}}
 	m, _ := fastcert.New(fastcert.WithIssuer(&mockIssuer{openFn: func() fastcert.Session { return s }}))
 	rec := fastcert.CertificateRecord{ID: "profile", Domains: []string{"app.example.test"}, CA: fastcert.CACustom, CustomDirectoryURL: "https://ca.example.test/dir", Enabled: true, Profile: "synthetic"}
-	if _, err := m.Configure(ctx, rec); err != nil {
+	if _, err := m.UpsertCertificate(ctx, rec); err != nil {
 		t.Fatal(err)
 	}
 	op, err := m.Issue(ctx, rec.ID, fastcert.IssueOptions{})
@@ -150,7 +150,7 @@ func TestIssuePollScheduling(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err = m.Configure(ctx, fastcert.CertificateRecord{ID: "poll", CA: fastcert.CACustom, CustomDirectoryURL: "https://ca.example.test/dir", Domains: []string{"app.example.test"}, Enabled: true}); err != nil {
+				if _, err = m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "poll", CA: fastcert.CACustom, CustomDirectoryURL: "https://ca.example.test/dir", Domains: []string{"app.example.test"}, Enabled: true}); err != nil {
 					t.Fatal(err)
 				}
 				op, err := m.Issue(ctx, "poll", fastcert.IssueOptions{})
@@ -216,7 +216,7 @@ func TestFinalizeUnconfirmedRequiresReset(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "final", CA: fastcert.CACustom, CustomDirectoryURL: "https://ca.example.test/dir", Domains: []string{"final.example.test"}, Enabled: true, AutoRenew: true})
+				rec, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "final", CA: fastcert.CACustom, CustomDirectoryURL: "https://ca.example.test/dir", Domains: []string{"final.example.test"}, Enabled: true, AutoRenew: true})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -240,7 +240,7 @@ func TestFinalizeUnconfirmedRequiresReset(t *testing.T) {
 				if err != nil || !bytes.Contains(row.Data, []byte(`"key_pem"`)) || !bytes.Contains(row.Data, []byte(`"csr_der"`)) {
 					t.Fatal("private reconciliation draft lost", err)
 				}
-				latest, err := m.Get(t.Context(), rec.ID)
+				latest, err := m.GetCertificateRecord(t.Context(), rec.ID)
 				if err != nil || latest.Status != fastcert.StateUnknown {
 					t.Fatal("certificate does not reflect unknown run", err)
 				}
@@ -251,14 +251,14 @@ func TestFinalizeUnconfirmedRequiresReset(t *testing.T) {
 				if _, err := m.Issue(t.Context(), rec.ID, fastcert.IssueOptions{Force: true}); !errors.Is(err, fastcert.ErrOrderUnconfirmed) || s.newOrders.Load() != 1 {
 					t.Fatalf("unexpected reorder: calls=%d cause=%v", s.newOrders.Load(), err)
 				}
-				if err := m.ResetRun(t.Context(), rec.ID, op.OperationID); err != nil {
+				if err := m.ResetOperation(t.Context(), rec.ID, op.OperationID); err != nil {
 					t.Fatal(err)
 				}
 				row, err = store.Get(t.Context(), objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: op.OperationID})
 				if err != nil || bytes.Contains(row.Data, []byte(`"key_pem"`)) || bytes.Contains(row.Data, []byte(`"csr_der"`)) {
 					t.Fatal("explicit reset did not relinquish private draft", err)
 				}
-				old, err := m.GetRun(t.Context(), op.OperationID)
+				old, err := m.GetOperation(t.Context(), op.OperationID)
 				if err != nil || old.State != fastcert.StateSuperseded || old.Order.Location != orderURL {
 					t.Fatal("reset erased reconciliation history", err)
 				}
@@ -282,7 +282,7 @@ func TestFinalizeConfirmedInvalidMayRetry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "invalid", Domains: []string{"invalid.example.test"}, Enabled: true})
+				rec, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "invalid", Domains: []string{"invalid.example.test"}, Enabled: true})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -334,7 +334,7 @@ func TestUnconfirmedNewOrderWithoutLocation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "missing", Domains: []string{"app.example.test"}, Enabled: true})
+			rec, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "missing", Domains: []string{"app.example.test"}, Enabled: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -358,7 +358,7 @@ func TestReadyOrderPreservesFinalizeLocator(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "pending", Domains: []string{"app.example.test"}, Enabled: true})
+		rec, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "pending", Domains: []string{"app.example.test"}, Enabled: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -395,7 +395,7 @@ func TestMismatchedOrderLocatorRequiresReconciliation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				rec, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "mismatch", Domains: []string{"app.example.test"}, Enabled: true})
+				rec, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "mismatch", Domains: []string{"app.example.test"}, Enabled: true})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -455,7 +455,7 @@ func TestChallengeHookAfterAlwaysCalledOnSetupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "hook-http", Domains: []string{"hook.example.test"}, CA: fastcert.CACustom,
 		CustomDirectoryURL: "https://ca.example.test/dir", ChallengeType: fastcert.ChallengeHTTP01, Enabled: true,
 	}); err != nil {
@@ -482,7 +482,7 @@ func TestChallengeHookAfterAlwaysCalledOnSetupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mTLS.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := mTLS.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "hook-tls", Domains: []string{"hook.example.test"}, CA: fastcert.CACustom,
 		CustomDirectoryURL: "https://ca.example.test/dir", ChallengeType: fastcert.ChallengeTLSALPN01, Enabled: true,
 	}); err != nil {

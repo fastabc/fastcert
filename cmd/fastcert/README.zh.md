@@ -2,7 +2,7 @@
 
 [English](README.md) · 中文
 
-`fastcert` 是一个独立的类 `lego` ACME / TLS 证书命令行工具，基于 [`fastcert`](../../README.zh.md)、[`fastconf`](https://github.com/fastabc/fastconf)（`v1.9.0`）、`issuer/xacme`、`dns/prop` 以及全部 **32 家内置无状态 `libdns` 提供商** 构建。
+`fastcert` 是一个独立的类 `lego` ACME / TLS 证书命令行工具，基于 [`fastcert`](../../README.zh.md)、[`fastconf`](https://github.com/fastabc/fastconf)（`v1.11.0`）、`issuer/acmex`、`dns/prop` 以及全部 **32 家内置无状态 `libdns` 提供商** 构建。
 
 ---
 
@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
 
 # 指定版本与安装目录
-curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.2.0 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.0 --dir /usr/local/bin
 ```
 
 [`get.sh`](../../get.sh) 支持的参数与环境变量：`--full` / `--lite`（`FASTCERT_VARIANT`）、`--version`（`FASTCERT_VERSION`）、`--dir`（`FASTCERT_INSTALL_DIR`）、`--base-url`（`FASTCERT_RELEASE_BASE_URL`，便于内网镜像源部署）。
@@ -50,9 +50,9 @@ cd cmd/fastcert && go build -ldflags="-s -w" -tags fastcert_lite -o fastcert-lit
 
 ```sh
 # 已发布的完整版本（Go 1.27.5+）：
-go install github.com/fastabc/fastcert/cmd/fastcert@v0.2.0
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.0
 # 或安装 26 家轻量版：
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.2.0
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.0
 # 或从当前源码目录安装：
 cd cmd/fastcert && go install .
 ```
@@ -139,7 +139,7 @@ echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
 
 ## 分层配置、`.env` / `export` 与密钥脱敏（`fastconf`）
 
-`fastcert` 基于 `fastconf v1.9.0` 按优先级从低到高合并 4 层配置：
+`fastcert` 基于 `fastconf v1.11.0` 按优先级从低到高合并 4 层配置：
 
 1. **可选配置文件**：通过 `--config` / `-c`、`FASTCERT_CONFIG` 指定，或自动发现 `<path>/fastcert.{yaml,yml,toml,json}` 与 `./fastcert.{yaml,yml,toml,json}`。
 2. **`.env` 文件**：自动发现 `<path>/.env` 与 `./.env`，并支持重复传入 `--env-file` 或 `FASTCERT_ENV_FILE`（可用 `--no-dotenv` 禁用自动发现）。

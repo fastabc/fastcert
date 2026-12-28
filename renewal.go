@@ -30,8 +30,8 @@ type RenewalDecision struct {
 // window, not disabled/active state, an unconfirmed order or CA backoff.
 func (m *Manager) Renewal(ctx context.Context, rec CertificateRecord, opts RenewalOptions) (RenewalDecision, error) {
 	var prev Operation
-	if rec.LastRunID != "" {
-		err := readStoredOperation(ctx, m.ledger(), rec.LastRunID, &prev)
+	if rec.LastOperationID != "" {
+		err := readStoredOperation(ctx, m.ledger(), rec.LastOperationID, &prev)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return RenewalDecision{Reason: "latest operation unavailable; reconcile ledger"}, nil
@@ -126,7 +126,7 @@ func (m *Manager) renewalDecision(rec CertificateRecord, prev Operation, opts Re
 // RenewDue issues enabled/automatic eligible renewals, rechecking eligibility
 // in the fenced acceptance transaction before any external operation.
 func (m *Manager) RenewDue(ctx context.Context) (int, error) {
-	certs, err := m.List(ctx)
+	certs, err := m.ListCertificateRecords(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -252,7 +252,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 			}
 			var rec CertificateRecord
 			err = readStoredCertificate(ctx, tx, current.CertID, &rec)
-			if errors.Is(err, ErrNotFound) || (err == nil && rec.LastRunID != current.OperationID) {
+			if errors.Is(err, ErrNotFound) || (err == nil && rec.LastOperationID != current.OperationID) {
 				return nil
 			}
 			if err != nil {
@@ -270,7 +270,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 		}
 		if interrupted {
 			m.broker.Cancel(current.CertID, current.OperationID)
-			m.broker.Publish(RunEvent{Event: current.State, CertID: current.CertID, RunID: current.OperationID, Stage: current.Stage, State: current.State, Message: current.ErrorDetail, Timestamp: m.now()})
+			m.broker.Publish(OperationEvent{Event: current.State, CertID: current.CertID, OperationID: current.OperationID, Stage: current.Stage, State: current.State, Message: current.ErrorDetail, Timestamp: m.now()})
 		}
 		if current.OperationID != "" && !isActiveOperationState(current.State) && hasPendingDNSCleanup(current) {
 			if err := m.recoverDNSRecords(ctx, current); err != nil {

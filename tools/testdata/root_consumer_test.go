@@ -21,7 +21,7 @@ func TestRootCertificateConsumer(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	if _, err := m.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "fixture", Domains: []string{"root.example.test"},
 		CA: fastcert.CASelfSigned, KeyType: fastcert.KeyTypeEC256, Enabled: true,
 	}); err != nil {

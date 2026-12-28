@@ -93,18 +93,18 @@ func (run *flight) beginIssue(ctx context.Context, certID string, opts IssueOpti
 	if m.now().Year() < 2024 {
 		return nil, nil, ErrSystemClockInvalid
 	}
-	runID, err := cryptox.RandomID("run_")
+	operationID, err := cryptox.RandomID("run_")
 	if err != nil {
 		return nil, nil, err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, operationTTL)
-	if err := m.broker.registerRun(certID, runID, cancel); err != nil {
+	if err := m.broker.registerOperation(certID, operationID, cancel); err != nil {
 		cancel()
 		return nil, nil, err
 	}
 	done := func() {
 		cancel()
-		m.broker.unregisterRun(certID, runID)
+		m.broker.unregisterOperation(certID, operationID)
 	}
 
 	err = m.withTx(runCtx, func(tx *storeTx) error {
@@ -113,14 +113,14 @@ func (run *flight) beginIssue(ctx context.Context, certID string, opts IssueOpti
 		if err != nil {
 			return err
 		}
-		return run.accept(runCtx, tx, certID, runID, opts)
+		return run.accept(runCtx, tx, certID, operationID, opts)
 	})
 	if err != nil {
 		// A durable store can report an uncertain commit after deciding it.
 		// Only a fenced reread of the exact accepted operation permits launch.
-		if run.op.OperationID != runID || run.assertOwnership(runCtx) != nil {
+		if run.op.OperationID != operationID || run.assertOwnership(runCtx) != nil {
 			done()
-			if run.op.OperationID == runID {
+			if run.op.OperationID == operationID {
 				run.op = Operation{}
 			}
 			return nil, nil, err
@@ -130,7 +130,7 @@ func (run *flight) beginIssue(ctx context.Context, certID string, opts IssueOpti
 	return runCtx, done, nil
 }
 
-func (run *flight) accept(ctx context.Context, tx *storeTx, certID, runID string, opts IssueOptions) error {
+func (run *flight) accept(ctx context.Context, tx *storeTx, certID, operationID string, opts IssueOptions) error {
 	// Read the previous run under the same fence that installs its successor.
 	if err := tx.Fence(ctx, "cert:"+certID); err != nil {
 		return err
@@ -154,8 +154,8 @@ func (run *flight) accept(ctx context.Context, tx *storeTx, certID, runID string
 	}
 	now := run.manager.now()
 	var prev Operation
-	if rec.LastRunID != "" {
-		err := readStoredOperation(ctx, tx, rec.LastRunID, &prev)
+	if rec.LastOperationID != "" {
+		err := readStoredOperation(ctx, tx, rec.LastOperationID, &prev)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return fmt.Errorf("%w: latest operation unavailable; reconcile ledger", ErrConflict)
@@ -170,7 +170,7 @@ func (run *flight) accept(ctx context.Context, tx *storeTx, certID, runID string
 		}
 		if prev.hasUnresolvedOrder() || rec.Status == StateUnknown {
 			run.op = prev
-			return ErrOrderUnconfirmed // explicit ResetRun, not Force, acknowledges unknown outcome
+			return ErrOrderUnconfirmed // explicit ResetOperation, not Force, acknowledges unknown outcome
 		}
 		if now.Before(prev.RetryAt) {
 			return fmt.Errorf("%w: CA retry backoff is active", ErrConflict)
@@ -211,9 +211,9 @@ func (run *flight) accept(ctx context.Context, tx *storeTx, certID, runID string
 		run.ipStrs = append(run.ipStrs, ip.String())
 	}
 	op := Operation{
-		OperationID:   runID,
+		OperationID:   operationID,
 		CertID:        rec.ID,
-		Owner:         runID,
+		Owner:         operationID,
 		Dispatch:      prev.Dispatch + 1,
 		Deadline:      now.Add(operationTTL),
 		Trigger:       trigger,
@@ -250,16 +250,16 @@ func (run *flight) accept(ctx context.Context, tx *storeTx, certID, runID string
 		op.ReconcileRequired = prev.ReconcileRequired
 		// Transfer, not duplicate, recovery material. The original failed
 		// outcome is unchanged; the new operation owns the surviving candidate.
-		prev.releaseMaterial(runID)
+		prev.releaseMaterial(operationID)
 		prev.ReconcileRequired = false
 		if err := putJSON(ctx, tx, CollOperations, prev.OperationID, prev); err != nil {
 			return err
 		}
 	}
-	if err := putJSON(ctx, tx, CollOperations, runID, op); err != nil {
+	if err := putJSON(ctx, tx, CollOperations, operationID, op); err != nil {
 		return err
 	}
-	rec.LastRunID = runID
+	rec.LastOperationID = operationID
 	rec.UpdatedAt = now
 	if err := putJSON(ctx, tx, CollCerts, certID, rec); err != nil {
 		return err
@@ -369,7 +369,7 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		if err := run.assertOwnership(ctx); err != nil {
 			return err
 		}
-		receipt, err := m.deployHook(ctx, newDeployRequest(run.cert, run.op.OperationID, bundle, false))
+		receipt, err := m.deployHook(ctx, newDeployRequest(run.cert, run.op.OperationID, bundle, nil))
 		if err != nil {
 			return run.failDeploy(ctx, "deploy_hook_failed", err)
 		}
@@ -434,8 +434,8 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		CertID:  run.cert.ID,
 		Outcome: "ok",
 		Metadata: map[string]string{
-			"run_id":      run.op.OperationID,
-			"fingerprint": bundle.Info.SHA256Fingerprint,
+			"operation_id": run.op.OperationID,
+			"fingerprint":  bundle.Info.SHA256Fingerprint,
 		},
 	})
 	return nil

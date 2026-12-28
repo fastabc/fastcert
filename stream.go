@@ -8,49 +8,49 @@ import (
 )
 
 const (
-	runRingLimit   = 64
-	runRingMaxRuns = 256
+	operationRingLimit         = 64
+	operationRingMaxOperations = 256
 )
 
-type runStreamKey struct {
-	certID string
-	runID  string
+type operationStreamKey struct {
+	certID      string
+	operationID string
 }
 
-type activeRun struct {
-	runID  string
-	cancel context.CancelFunc
+type activeOperation struct {
+	operationID string
+	cancel      context.CancelFunc
 }
 
-// RunBroker fans out real-time issuance progress events per (certID, runID)
+// OperationBroker fans out real-time issuance progress events per (certID, operationID)
 // and per certID, with a bounded replay ring and cancellation registry.
-type RunBroker struct {
+type OperationBroker struct {
 	mu        sync.Mutex
 	closed    bool
 	nextSub   uint64
-	subs      map[runStreamKey]map[uint64]chan RunEvent
-	certSubs  map[string]map[uint64]chan RunEvent
-	rings     map[runStreamKey][]RunEvent
-	ringOrder []runStreamKey
-	active    map[string]activeRun
+	subs      map[operationStreamKey]map[uint64]chan OperationEvent
+	certSubs  map[string]map[uint64]chan OperationEvent
+	rings     map[operationStreamKey][]OperationEvent
+	ringOrder []operationStreamKey
+	active    map[string]activeOperation
 	runs      sync.WaitGroup
 }
 
-// NewRunBroker creates an in-process RunBroker.
-func NewRunBroker() *RunBroker {
-	return &RunBroker{
-		subs:     make(map[runStreamKey]map[uint64]chan RunEvent),
-		certSubs: make(map[string]map[uint64]chan RunEvent),
-		rings:    make(map[runStreamKey][]RunEvent),
-		active:   make(map[string]activeRun),
+// NewOperationBroker creates an in-process OperationBroker.
+func NewOperationBroker() *OperationBroker {
+	return &OperationBroker{
+		subs:     make(map[operationStreamKey]map[uint64]chan OperationEvent),
+		certSubs: make(map[string]map[uint64]chan OperationEvent),
+		rings:    make(map[operationStreamKey][]OperationEvent),
+		active:   make(map[string]activeOperation),
 	}
 }
 
 // SubscribeCert attaches to live events for any run belonging to certID.
-func (b *RunBroker) SubscribeCert(certID string) (<-chan RunEvent, func()) {
+func (b *OperationBroker) SubscribeCert(certID string) (<-chan OperationEvent, func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	ch := make(chan RunEvent, 32)
+	ch := make(chan OperationEvent, 32)
 	if b.closed {
 		close(ch)
 		return ch, func() {}
@@ -58,7 +58,7 @@ func (b *RunBroker) SubscribeCert(certID string) (<-chan RunEvent, func()) {
 	b.nextSub++
 	id := b.nextSub
 	if b.certSubs[certID] == nil {
-		b.certSubs[certID] = make(map[uint64]chan RunEvent)
+		b.certSubs[certID] = make(map[uint64]chan OperationEvent)
 	}
 	b.certSubs[certID][id] = ch
 	var once sync.Once
@@ -79,16 +79,16 @@ func (b *RunBroker) SubscribeCert(certID string) (<-chan RunEvent, func()) {
 	}
 }
 
-// Subscribe attaches to events for (certID, runID), replaying buffered events first.
-func (b *RunBroker) Subscribe(certID, runID string) (<-chan RunEvent, func()) {
+// Subscribe attaches to events for (certID, operationID), replaying buffered events first.
+func (b *OperationBroker) Subscribe(certID, operationID string) (<-chan OperationEvent, func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	ch := make(chan RunEvent, runRingLimit)
+	ch := make(chan OperationEvent, operationRingLimit)
 	if b.closed {
 		close(ch)
 		return ch, func() {}
 	}
-	k := runStreamKey{certID: certID, runID: runID}
+	k := operationStreamKey{certID: certID, operationID: operationID}
 	for _, ev := range b.rings[k] {
 		select {
 		case ch <- ev:
@@ -98,7 +98,7 @@ func (b *RunBroker) Subscribe(certID, runID string) (<-chan RunEvent, func()) {
 	b.nextSub++
 	id := b.nextSub
 	if b.subs[k] == nil {
-		b.subs[k] = make(map[uint64]chan RunEvent)
+		b.subs[k] = make(map[uint64]chan OperationEvent)
 	}
 	b.subs[k][id] = ch
 	var once sync.Once
@@ -120,7 +120,7 @@ func (b *RunBroker) Subscribe(certID, runID string) (<-chan RunEvent, func()) {
 }
 
 // Publish records ev in the bounded ring and sends non-blockingly to active subscribers.
-func (b *RunBroker) Publish(ev RunEvent) {
+func (b *OperationBroker) Publish(ev OperationEvent) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
@@ -129,11 +129,11 @@ func (b *RunBroker) Publish(ev RunEvent) {
 	if b.closed {
 		return
 	}
-	k := runStreamKey{certID: ev.CertID, runID: ev.RunID}
+	k := operationStreamKey{certID: ev.CertID, operationID: ev.OperationID}
 	ring, exists := b.rings[k]
 	ring = append(ring, ev)
-	if len(ring) > runRingLimit {
-		ring = append([]RunEvent(nil), ring[len(ring)-runRingLimit:]...)
+	if len(ring) > operationRingLimit {
+		ring = append([]OperationEvent(nil), ring[len(ring)-operationRingLimit:]...)
 	}
 	b.rings[k] = ring
 	if !exists {
@@ -154,11 +154,11 @@ func (b *RunBroker) Publish(ev RunEvent) {
 	}
 }
 
-func (b *RunBroker) evictRingsLocked() {
-	for len(b.ringOrder) > runRingMaxRuns {
-		i := slices.IndexFunc(b.ringOrder, func(k runStreamKey) bool {
+func (b *OperationBroker) evictRingsLocked() {
+	for len(b.ringOrder) > operationRingMaxOperations {
+		i := slices.IndexFunc(b.ringOrder, func(k operationStreamKey) bool {
 			run, ok := b.active[k.certID]
-			return !ok || run.runID != k.runID
+			return !ok || run.operationID != k.operationID
 		})
 		if i < 0 {
 			return // All retained runs are still active.
@@ -168,7 +168,7 @@ func (b *RunBroker) evictRingsLocked() {
 	}
 }
 
-func (b *RunBroker) registerRun(certID, runID string, cancel context.CancelFunc) error {
+func (b *OperationBroker) registerOperation(certID, operationID string, cancel context.CancelFunc) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, busy := b.active[certID]; b.closed || busy {
@@ -176,26 +176,26 @@ func (b *RunBroker) registerRun(certID, runID string, cancel context.CancelFunc)
 	}
 	// Close takes the same lock before Shutdown waits for registered runs.
 	b.runs.Add(1)
-	b.active[certID] = activeRun{runID: runID, cancel: cancel}
+	b.active[certID] = activeOperation{operationID: operationID, cancel: cancel}
 	return nil
 }
 
-func (b *RunBroker) unregisterRun(certID, runID string) {
+func (b *OperationBroker) unregisterOperation(certID, operationID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if run, ok := b.active[certID]; ok && run.runID == runID {
+	if run, ok := b.active[certID]; ok && run.operationID == operationID {
 		delete(b.active, certID)
 		b.evictRingsLocked()
 		b.runs.Done()
 	}
 }
 
-// Cancel cancels an active run matching (certID, runID).
-func (b *RunBroker) Cancel(certID, runID string) bool {
+// Cancel cancels an active run matching (certID, operationID).
+func (b *OperationBroker) Cancel(certID, operationID string) bool {
 	b.mu.Lock()
 	run, ok := b.active[certID]
 	b.mu.Unlock()
-	if ok && run.runID == runID && run.cancel != nil {
+	if ok && run.operationID == operationID && run.cancel != nil {
 		run.cancel()
 		return true
 	}
@@ -203,7 +203,7 @@ func (b *RunBroker) Cancel(certID, runID string) bool {
 }
 
 // Close closes all active subscriber channels and cancels active runs.
-func (b *RunBroker) Close() {
+func (b *OperationBroker) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {

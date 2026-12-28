@@ -1,4 +1,4 @@
-package webapi_test
+package httpapi_test
 
 import (
 	"encoding/json"
@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastcert/httpapi"
 )
 
 func TestCertificateLabelContract(t *testing.T) {
@@ -15,7 +15,7 @@ func TestCertificateLabelContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	const path = "/certificates/app"
 	create := request(h, "POST", "/certificates", `{"id":"app","domains":["app.example.test"],"ca":"selfsigned","labels":{"tenant":"default","empty":""},"eab":{"action":"replace","kid":"id","hmac_key":"private-marker"}}`, "")
 	version := create.Header().Get("ETag")
@@ -49,7 +49,7 @@ func TestCertificateLabelContract(t *testing.T) {
 			t.Error("invalid label filter", q, w.Code)
 		}
 	}
-	deny := webapi.NewHandler(webapi.Config{Manager: m, AuthHook: func(*http.Request, string) error { return fastcert.ErrForbidden }})
+	deny := httpapi.NewHandler(httpapi.Config{Manager: m, AuthHook: func(*http.Request, string) error { return fastcert.ErrForbidden }})
 	if w := request(deny, "GET", "/certificates?label=tenant:default", "", ""); w.Code != 403 {
 		t.Fatal("filter bypassed authorization")
 	}

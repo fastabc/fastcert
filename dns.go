@@ -73,23 +73,23 @@ func normalizeProviderName(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }
 
-// RegisterDNSProvider registers a DNS-01 provider factory on m.
-func (m *Manager) RegisterDNSProvider(name string, factory DNSProviderFactory) error {
+// RegisterDNSProviderFactory registers a DNS-01 provider factory on m.
+func (m *Manager) RegisterDNSProviderFactory(name string, factory DNSProviderFactory) error {
 	return m.dnsRegistry.RegisterProvider(name, factory)
 }
 
-// RegisterDNSDescriptor registers metadata describing a DNS-01 provider.
-func (m *Manager) RegisterDNSDescriptor(desc DNSProviderDescriptor) error {
+// RegisterDNSProviderDescriptor registers metadata describing a DNS-01 provider.
+func (m *Manager) RegisterDNSProviderDescriptor(desc DNSProviderDescriptor) error {
 	return m.dnsRegistry.RegisterDescriptor(desc)
 }
 
-// RegisterDNSDefinition atomically registers provider metadata and factory.
-func (m *Manager) RegisterDNSDefinition(desc DNSProviderDescriptor, factory DNSProviderFactory) error {
+// RegisterDNSProvider atomically registers provider metadata and factory.
+func (m *Manager) RegisterDNSProvider(desc DNSProviderDescriptor, factory DNSProviderFactory) error {
 	return m.dnsRegistry.Register(desc, factory)
 }
 
-// DNSProviders returns all registered provider descriptors sorted by name.
-func (m *Manager) DNSProviders() []DNSProviderDescriptor {
+// DNSProviderDescriptors returns all registered provider descriptors sorted by name.
+func (m *Manager) DNSProviderDescriptors() []DNSProviderDescriptor {
 	return m.dnsRegistry.Descriptors()
 }
 
@@ -146,9 +146,9 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 	return resolvedDNSProvider{provider: prov, name: key, credentialVersion: version, stateful: stateful}, nil
 }
 
-// SaveDNSCredential creates or fully replaces fields in an existing profile.
+// UpsertDNSCredential creates or fully replaces fields in an existing profile.
 // Provider identity is immutable. The server owns timestamps and version.
-func (m *Manager) SaveDNSCredential(ctx context.Context, rec DNSCredentialRecord) (RedactedDNSCredential, error) {
+func (m *Manager) UpsertDNSCredential(ctx context.Context, rec DNSCredentialRecord) (RedactedDNSCredential, error) {
 	return m.writeDNSCredential(ctx, rec, "", false, false)
 }
 
@@ -157,10 +157,10 @@ func (m *Manager) CreateDNSCredential(ctx context.Context, rec DNSCredentialReco
 	return m.writeDNSCredential(ctx, rec, "", true, false)
 }
 
-// UpdateDNSCredential merges only submitted fields into the existing profile,
+// UpdateDNSCredentialIfVersion merges only submitted fields into the existing profile,
 // atomically checks its version and rejects provider changes. Omitted fields
 // retain their prior values; an explicit empty value clears a nonrequired field.
-func (m *Manager) UpdateDNSCredential(ctx context.Context, rec DNSCredentialRecord, expectedVersion string) (RedactedDNSCredential, error) {
+func (m *Manager) UpdateDNSCredentialIfVersion(ctx context.Context, rec DNSCredentialRecord, expectedVersion string) (RedactedDNSCredential, error) {
 	if expectedVersion == "" {
 		return RedactedDNSCredential{}, ErrPreconditionFailed
 	}
@@ -274,9 +274,9 @@ func (m *Manager) DeleteDNSCredential(ctx context.Context, id string) error {
 	return m.deleteDNSCredential(ctx, id, "", false)
 }
 
-// DeleteDNSCredentialVersion rejects stale deletes, including IDs recreated
+// DeleteDNSCredentialIfVersion rejects stale deletes, including IDs recreated
 // with new profile versions.
-func (m *Manager) DeleteDNSCredentialVersion(ctx context.Context, id, expectedVersion string) error {
+func (m *Manager) DeleteDNSCredentialIfVersion(ctx context.Context, id, expectedVersion string) error {
 	if expectedVersion == "" {
 		return ErrPreconditionFailed
 	}

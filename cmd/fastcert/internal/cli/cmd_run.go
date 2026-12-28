@@ -164,7 +164,7 @@ func cmdRun(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 	if rec.EAB.KID != "" || rec.EAB.HMACKey != "" {
 		eab = &rec.EAB
 	}
-	if _, err := mb.mgr.ConfigureWithEAB(ctx, rec, eab); err != nil {
+	if _, err := mb.mgr.UpsertCertificateWithEAB(ctx, rec, eab); err != nil {
 		return fmt.Errorf("configure certificate %q: %w", certID, err)
 	}
 
@@ -179,7 +179,7 @@ func cmdRun(ctx context.Context, lc *loadedConfig, rt Runtime) error {
 		return fmt.Errorf("issue certificate %q (run %s, code %s): %s", certID, op.OperationID, op.ErrorCode, presentation.ErrorDetail(err))
 	}
 
-	saved, err := mb.mgr.Get(ctx, certID)
+	saved, err := mb.mgr.GetCertificateRecord(ctx, certID)
 	if err != nil {
 		return err
 	}
@@ -326,7 +326,7 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) 
 			}
 			continue
 		}
-		saved, err := mb.mgr.Get(ctx, rec.ID)
+		saved, err := mb.mgr.GetCertificateRecord(ctx, rec.ID)
 		if err != nil {
 			results = append(results, runResult{CertID: rec.ID, OperationID: op.OperationID, Error: presentation.ErrorDetail(err)})
 			if firstErr == nil {
@@ -369,7 +369,7 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) 
 
 func selectRenewTargets(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfig, rest []string) ([]fastcert.CertificateRecord, error) {
 	if id := strings.TrimSpace(cfg.ID); id != "" {
-		rec, err := mgr.Get(ctx, id)
+		rec, err := mgr.GetCertificateRecord(ctx, id)
 		if err != nil {
 			return nil, fmt.Errorf("load certificate %q: %w", id, err)
 		}
@@ -378,7 +378,7 @@ func selectRenewTargets(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfi
 	if len(rest) > 0 {
 		out := make([]fastcert.CertificateRecord, 0, len(rest))
 		for _, id := range rest {
-			rec, err := mgr.Get(ctx, id)
+			rec, err := mgr.GetCertificateRecord(ctx, id)
 			if err != nil {
 				return nil, fmt.Errorf("load certificate %q: %w", id, err)
 			}
@@ -389,12 +389,12 @@ func selectRenewTargets(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfi
 	domains, ips := splitDomainsAndIPs(cfg.Domains, cfg.IPs)
 	if len(domains) > 0 || len(ips) > 0 {
 		derived := deriveCertID(domains, ips)
-		if rec, err := mgr.Get(ctx, derived); err == nil {
+		if rec, err := mgr.GetCertificateRecord(ctx, derived); err == nil {
 			return []fastcert.CertificateRecord{rec}, nil
 		} else if !errors.Is(err, fastcert.ErrNotFound) {
 			return nil, err
 		}
-		all, err := mgr.List(ctx)
+		all, err := mgr.ListCertificateRecords(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -411,7 +411,7 @@ func selectRenewTargets(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfi
 		}
 		return nil, fmt.Errorf("no managed certificate found matching %q", derived)
 	}
-	all, err := mgr.List(ctx)
+	all, err := mgr.ListCertificateRecords(ctx)
 	if err != nil {
 		return nil, err
 	}

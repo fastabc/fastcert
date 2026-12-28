@@ -1,10 +1,10 @@
 module github.com/fastabc/fastcert/dns/libdns/netlify
 
-go 1.25.5
+go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.3.0
-	github.com/fastabc/fastcert/dns/libdns v0.3.0
+	github.com/fastabc/fastcert v0.3.5
+	github.com/fastabc/fastcert/dns/libdns v0.3.5
 	github.com/libdns/netlify v1.2.0
 )
 
@@ -12,7 +12,7 @@ require (
 	github.com/PuerkitoBio/purell v1.1.1 // indirect
 	github.com/PuerkitoBio/urlesc v0.0.0-20170810143723-de5bf2ad4578 // indirect
 	github.com/asaskevich/govalidator v0.0.0-20200907205600-7a23bdc65eef // indirect
-	github.com/fastabc/fastkit v0.3.3 // indirect
+	github.com/fastabc/fastkit v0.3.5 // indirect
 	github.com/go-openapi/analysis v0.19.16 // indirect
 	github.com/go-openapi/errors v0.19.9 // indirect
 	github.com/go-openapi/jsonpointer v0.19.5 // indirect
@@ -54,18 +54,16 @@ require (
 	github.com/libdns/volcengine v0.0.1 // indirect
 	github.com/libdns/westcn v1.0.2 // indirect
 	github.com/mailru/easyjson v0.7.6 // indirect
-	github.com/miekg/dns v1.1.64 // indirect
+	github.com/miekg/dns v1.1.74 // indirect
 	github.com/mitchellh/mapstructure v1.4.0 // indirect
 	github.com/mittwald/go-powerdns v0.6.6 // indirect
 	github.com/netlify/open-api/v2 v2.40.0 // indirect
 	github.com/stretchr/testify v1.8.4 // indirect
 	go.mongodb.org/mongo-driver v1.4.4 // indirect
-	golang.org/x/mod v0.38.0 // indirect
-	golang.org/x/net v0.58.0 // indirect
-	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
-	golang.org/x/text v0.41.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	golang.org/x/tools v0.48.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )

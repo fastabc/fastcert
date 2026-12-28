@@ -1,4 +1,4 @@
-package webapi
+package httpapi
 
 import (
 	"encoding/json"
@@ -12,11 +12,8 @@ import (
 	"github.com/fastabc/fastkit/httpx/sse"
 )
 
-func (a *api) listRuns(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesRuns, false) {
-		return
-	}
-	runs, err := a.cfg.Manager.ListRuns(r.Context(), r.PathValue("id"))
+func (a *api) listOperations(w http.ResponseWriter, r *http.Request) {
+	runs, err := a.cfg.Manager.ListOperations(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -25,46 +22,43 @@ func (a *api) listRuns(w http.ResponseWriter, r *http.Request) {
 	// is current when an outer router (rather than AuthHook) grants run access.
 	// Never infer that identity from timestamps or list ordering.
 	certID := r.PathValue("id")
-	rec, certErr := a.cfg.Manager.Get(r.Context(), certID)
+	rec, certErr := a.cfg.Manager.GetCertificateRecord(r.Context(), certID)
 	// History may outlive its deleted certificate. Only a confirmed absence
 	// means there is no current operation; a failed read is not that proof.
 	if certErr != nil && !errors.Is(certErr, fastcert.ErrNotFound) {
 		writeError(w, certErr)
 		return
 	}
-	type runView struct {
-		presentation.Run
+	type operationView struct {
+		presentation.Operation
 		IsCurrentOperation bool `json:"is_current_operation"`
 	}
-	views := make([]runView, 0, len(runs))
+	views := make([]operationView, 0, len(runs))
 	for _, op := range runs {
-		views = append(views, runView{
-			Run: presentation.Operation(op),
+		views = append(views, operationView{
+			Operation: presentation.OperationRecord(op),
 			IsCurrentOperation: certErr == nil && rec.ID == certID && op.CertID == certID &&
-				rec.LastRunID != "" && rec.LastRunID == op.OperationID,
+				rec.LastOperationID != "" && rec.LastOperationID == op.OperationID,
 		})
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, views)
 }
 
-func (a *api) scopedRun(r *http.Request) (fastcert.Operation, error) {
-	op, err := a.cfg.Manager.GetRun(r.Context(), r.PathValue("runId"))
+func (a *api) scopedOperation(r *http.Request) (fastcert.Operation, error) {
+	op, err := a.cfg.Manager.GetOperation(r.Context(), r.PathValue("operationId"))
 	if err == nil && op.CertID != r.PathValue("id") {
 		return fastcert.Operation{}, fastcert.ErrNotFound
 	}
 	return op, err
 }
 
-func (a *api) getRun(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesRuns, false) {
-		return
-	}
-	op, err := a.scopedRun(r)
+func (a *api) getOperation(w http.ResponseWriter, r *http.Request) {
+	op, err := a.scopedOperation(r)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, presentation.Operation(op))
+	_ = httpx.WriteJSON(w, http.StatusOK, presentation.OperationRecord(op))
 }
 
 func terminal(state string) bool {
@@ -76,13 +70,10 @@ func terminal(state string) bool {
 }
 
 func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
-	if !a.authorize(w, r, ActionCertificatesRuns, false) {
-		return
-	}
 	// net/http also matches HEAD to this GET route. Return the same scoped
 	// metadata without opening a subscription or waiting for the run to finish.
 	if r.Method == http.MethodHead {
-		if _, err := a.scopedRun(r); err != nil {
+		if _, err := a.scopedOperation(r); err != nil {
 			writeError(w, err)
 			return
 		}
@@ -91,9 +82,9 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Subscribe before the snapshot to close the race between accepting a run and opening SSE.
-	ch, unsub := a.cfg.Manager.Broker().Subscribe(r.PathValue("id"), r.PathValue("runId"))
+	ch, unsub := a.cfg.Manager.Broker().Subscribe(r.PathValue("id"), r.PathValue("operationId"))
 	defer unsub()
-	op, err := a.scopedRun(r)
+	op, err := a.scopedOperation(r)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -109,13 +100,13 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var lastState, lastStage string
-	write := func(ev fastcert.RunEvent, errorCode string) bool {
-		if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, ActionCertificatesRuns) != nil {
+	write := func(ev fastcert.OperationEvent, errorCode string) bool {
+		if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, ActionCertificatesOperations) != nil {
 			return false
 		}
 		ev.Message = presentation.Diagnostic(ev.Message)
 		data, err := json.Marshal(struct {
-			fastcert.RunEvent
+			fastcert.OperationEvent
 			ErrorCode string `json:"error_code,omitempty"`
 		}{ev, errorCode})
 		if err != nil {
@@ -143,15 +134,15 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 		if message == "" {
 			message = op.State
 		}
-		return write(fastcert.RunEvent{Event: op.State, State: op.State, RunID: op.OperationID, CertID: op.CertID, Stage: op.Stage, Message: message, Timestamp: op.UpdatedAt}, op.ErrorCode)
+		return write(fastcert.OperationEvent{Event: op.State, State: op.State, OperationID: op.OperationID, CertID: op.CertID, Stage: op.Stage, Message: message, Timestamp: op.UpdatedAt}, op.ErrorCode)
 	}
-	consume := func(ev fastcert.RunEvent) bool {
+	consume := func(ev fastcert.OperationEvent) bool {
 		if !terminal(ev.State) {
 			return write(ev, "")
 		}
 		// A broker notification is not proof of a committed outcome (e.g. an old
 		// replay after reset). Use the scoped, durable ledger for the terminal event.
-		latest, err := a.scopedRun(r)
+		latest, err := a.scopedOperation(r)
 		if err != nil {
 			return false
 		}
@@ -179,7 +170,7 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 live:
 	// Initial status can be stale if the replay raced with a new dispatch.
-	op, err = a.scopedRun(r)
+	op, err = a.scopedOperation(r)
 	if err != nil {
 		return
 	}
@@ -195,7 +186,7 @@ live:
 			return
 		case ev, ok := <-ch:
 			if !ok {
-				if latest, err := a.scopedRun(r); err == nil && terminal(latest.State) {
+				if latest, err := a.scopedOperation(r); err == nil && terminal(latest.State) {
 					snapshot(latest)
 				}
 				return
@@ -204,10 +195,10 @@ live:
 				return
 			}
 		case <-ticker.C:
-			if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, ActionCertificatesRuns) != nil {
+			if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, ActionCertificatesOperations) != nil {
 				return
 			}
-			op, err = a.scopedRun(r)
+			op, err = a.scopedOperation(r)
 			if err != nil {
 				return
 			}

@@ -1,4 +1,4 @@
-package webapi_test
+package httpapi_test
 
 import (
 	"context"
@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/httpapi"
 	"github.com/fastabc/fastcert/publisher"
-	"github.com/fastabc/fastcert/webapi"
 )
 
 func request(h http.Handler, method, path, body, etag string) *httptest.ResponseRecorder {
@@ -34,7 +34,7 @@ func TestConditionalWritesThroughRealHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	call := func(method, path, body, etag string) (int, string, string) {
@@ -129,9 +129,9 @@ func TestConditionalWritesThroughRealHTTP(t *testing.T) {
 
 func TestStrictBodyAndHiddenHostSpec(t *testing.T) {
 	m, _ := fastcert.New()
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	original := fastcert.CertificateRecord{ID: "host", CA: fastcert.CACustom, Domains: []string{"host.test"}, CustomDirectoryURL: "https://ca.test/directory?token=fixture-query", Deploy: fastcert.DeployConfig{KeyFile: "/fixture-private-dir/key.pem"}, EAB: fastcert.EABConfig{KID: "fixture", HMACKey: "fixture-key"}, Enabled: true}
-	rec, err := m.Configure(t.Context(), original)
+	rec, err := m.UpsertCertificate(t.Context(), original)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestStrictBodyAndHiddenHostSpec(t *testing.T) {
 	if good := request(h, "PUT", "/certificates/host", `{"name":"changed"}`, tag); good.Code != 200 {
 		t.Fatal(good.Code, good.Body.String())
 	}
-	actual, err := m.Get(t.Context(), rec.ID)
+	actual, err := m.GetCertificateRecord(t.Context(), rec.ID)
 	if err != nil || actual.CustomDirectoryURL != original.CustomDirectoryURL || actual.Deploy != original.Deploy || actual.EAB != original.EAB {
 		t.Fatal("metadata edit discarded hidden host spec", err)
 	}
@@ -169,11 +169,11 @@ func TestResetBoundToLatestFailedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: "broken", CA: fastcert.CASelfSigned, Domains: []string{"broken.test"}, Enabled: true})
+	_, err = m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{ID: "broken", CA: fastcert.CASelfSigned, Domains: []string{"broken.test"}, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	issue := func() string {
 		w := request(h, "POST", "/certificates/broken/issue", "", "")
 		if w.Code != 202 {
@@ -202,11 +202,11 @@ func TestResetBoundToLatestFailedRun(t *testing.T) {
 	if w := reset(first); w.Code != 409 {
 		t.Fatal("historic reset succeeded", w.Code)
 	}
-	current, err := m.GetRun(t.Context(), second)
+	current, err := m.GetOperation(t.Context(), second)
 	if err != nil || current.State != fastcert.StateDeployFailed {
 		t.Fatal("historic reset changed current run", err)
 	}
-	oldStream := request(h, "GET", "/certificates/broken/runs/"+first+"/events", "", "")
+	oldStream := request(h, "GET", "/certificates/broken/operations/"+first+"/events", "", "")
 	if !strings.Contains(oldStream.Body.String(), "event: superseded") || strings.Contains(oldStream.Body.String(), "event: deploy_failed") {
 		t.Fatal("old terminal replay not authoritative")
 	}
@@ -221,14 +221,14 @@ func TestNamedPublishActualFilesAndProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: "leaf", Domains: []string{"leaf.test"}, CA: fastcert.CASelfSigned, Enabled: true})
+	_, err = m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{ID: "leaf", Domains: []string{"leaf.test"}, CA: fastcert.CASelfSigned, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = m.Issue(t.Context(), "leaf", fastcert.IssueOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := m.Get(t.Context(), "leaf")
+	rec, err := m.GetCertificateRecord(t.Context(), "leaf")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,32 +241,32 @@ func TestNamedPublishActualFilesAndProof(t *testing.T) {
 		}
 	}
 	writes := map[string]int{}
-	target := func(id, dir string, key bool) webapi.PublishTarget {
+	target := func(id, dir string, key bool) httpapi.PublishTarget {
 		p, err := publisher.NewVersionedPublisher([]string{dir}, key, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return webapi.PublishTarget{ID: id, Name: id, Node: "local", Layout: "versioned", IncludeKey: key, Authorize: func(*http.Request, string) error {
+		return httpapi.PublishTarget{ID: id, Name: id, Node: "local", Layout: "versioned", IncludeKey: key, Authorize: func(*http.Request, string) error {
 			if id == "denied" {
 				return fastcert.ErrForbidden
 			}
 			return nil
-		}, Publish: func(ctx context.Context, certID string, b fastcert.CertificateBundle) (webapi.PublishedReceipt, error) {
+		}, Publish: func(ctx context.Context, certID string, b fastcert.CertificateBundle) (httpapi.FilePublishReceipt, error) {
 			if (len(b.KeyPEM) > 0) != key {
-				return webapi.PublishedReceipt{}, fastcert.ErrForbidden
+				return httpapi.FilePublishReceipt{}, fastcert.ErrForbidden
 			}
 			writes[id]++
 			if _, err := p.Publish(ctx, dir, certID, b); err != nil {
-				return webapi.PublishedReceipt{}, err
+				return httpapi.FilePublishReceipt{}, err
 			}
 			files := []string{certID + "/current/fullchain.pem"}
 			if key {
 				files = append(files, certID+"/current/privkey.pem")
 			}
-			return webapi.PublishedReceipt{Generation: b.Generation, SHA256Fingerprint: b.Info.SHA256Fingerprint, Files: files}, nil
+			return httpapi.FilePublishReceipt{Generation: b.Generation, SHA256Fingerprint: b.Info.SHA256Fingerprint, Files: files}, nil
 		}}
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m, PublishTargets: []webapi.PublishTarget{target("public", pubdir, false), target("key", keydir, true), target("denied", keydir, false)}, AuthHook: func(r *http.Request, action string) error {
+	h := httpapi.NewHandler(httpapi.Config{Manager: m, PublishTargets: []httpapi.PublishTarget{target("public", pubdir, false), target("key", keydir, true), target("denied", keydir, false)}, AuthHook: func(r *http.Request, action string) error {
 		if r.Header.Get("Deny") == action {
 			return fastcert.ErrForbidden
 		}
@@ -340,7 +340,7 @@ func TestNativePreflightAndPartialRenew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	for _, tc := range []struct {
 		body string
 		ok   bool
@@ -367,7 +367,7 @@ func TestNativePreflightAndPartialRenew(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"good", "bad"} {
-		if _, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: id, CA: fastcert.CASelfSigned, Domains: []string{id + ".test"}, Enabled: true, AutoRenew: true}); err != nil {
+		if _, err = m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{ID: id, CA: fastcert.CASelfSigned, Domains: []string{id + ".test"}, Enabled: true, AutoRenew: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -386,13 +386,13 @@ func TestDNSRegistryDrivesNativeCredentialContract(t *testing.T) {
 		{Key: "timeout", Label: "Timeout", Type: "duration", Default: "30s"},
 	}}
 	var factoryInput map[string]string
-	if err := m.RegisterDNSDefinition(desc, func(fields map[string]string) (fastcert.DNSProvider, error) {
+	if err := m.RegisterDNSProvider(desc, func(fields map[string]string) (fastcert.DNSProvider, error) {
 		factoryInput = fields
 		return dryDNS{}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	w := request(h, "GET", "/dns/providers", "", "")
 	if w.Code != 200 {
 		t.Fatal(w.Code)
@@ -470,7 +470,7 @@ func TestDNSRegistryDrivesNativeCredentialContract(t *testing.T) {
 
 func TestStepUpChallengeIsNotOrdinaryDenial(t *testing.T) {
 	m, _ := fastcert.New()
-	h := webapi.NewHandler(webapi.Config{Manager: m, AuthHook: func(r *http.Request, _ string) error {
+	h := httpapi.NewHandler(httpapi.Config{Manager: m, AuthHook: func(r *http.Request, _ string) error {
 		if r.Header.Get("Test-Deny") == "yes" {
 			return fastcert.ErrForbidden
 		}
@@ -478,9 +478,9 @@ func TestStepUpChallengeIsNotOrdinaryDenial(t *testing.T) {
 	}, StepUpHook: func(r *http.Request, _ string) error {
 		switch r.Header.Get("Test-Proof") {
 		case "":
-			return webapi.ErrStepUpRequired
+			return httpapi.ErrStepUpRequired
 		case "totp":
-			return webapi.ErrStepUpTOTPRequired
+			return httpapi.ErrStepUpTOTPRequired
 		default:
 			return fastcert.ErrForbidden
 		}

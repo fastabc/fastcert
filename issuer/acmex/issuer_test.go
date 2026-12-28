@@ -1,4 +1,4 @@
-package xacme_test
+package acmex_test
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/issuer/xacme"
+	"github.com/fastabc/fastcert/issuer/acmex"
 	"github.com/fastabc/fastkit/netx/ssrf"
 )
 
@@ -19,7 +19,7 @@ func TestIssuerBlocksPlainHTTPByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	iss := xacme.NewIssuer()
+	iss := acmex.NewIssuer()
 	_, err = iss.Open(context.Background(), fastcert.AccountInput{
 		DirectoryURL: "http://127.0.0.1:1234/dir",
 		Key:          key,

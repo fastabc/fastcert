@@ -38,12 +38,12 @@ go -C https run ./examples/server -config examples/server/proxy.json -check
 ### 2. 直接使用证书生命周期内核
 
 ```sh
-go get github.com/fastabc/fastcert@v0.2.0
+go get github.com/fastabc/fastcert@v0.3.0
 ```
 
-上面的安装命令及下方的版本链接指向已发布的 v0.2.0。本分支正准备 v0.3.0，包含 `fastcert/tlsstore` 迁往 `fastkit/tlsstore` 等变化，详见 [SDK 与 CLI 候选发布说明](CHANGELOG.md)。候选源码不代表已发布标签。
+上面的安装命令及下方的版本链接指向已发布的 v0.3.0。本分支准备 v0.3.5，包含 `httpapi`、`issuer/acmex` 和当前证书管理 API；下方示例使用候选源码，v0.3.5 实际发布前不要假定标签可用。详见 [SDK 与 CLI 候选发布说明](CHANGELOG.md)。
 
-根 SDK 及已发布的嵌套源码模块均可使用 `v0.2.0`。例如 `go get github.com/fastabc/fastcert/https@v0.2.0` 安装可选 HTTPS 运行时。详见 [SDK Release](https://github.com/fastabc/fastcert/releases/tag/v0.2.0)、[CLI Release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.2.0) 和[发布验收](CHANGELOG.md#release-qualification)。
+根 SDK 及此前已发布的嵌套源码模块可使用 `v0.3.0`。例如 `go get github.com/fastabc/fastcert/https@v0.3.0` 安装可选 HTTPS 运行时。详见 [SDK Release](https://github.com/fastabc/fastcert/releases/tag/v0.3.0)、[CLI Release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.0) 和[发布验收](CHANGELOG.md#release-qualification)。
 
 以下示例直接使用内存账本，在本地离线签发一张**开发用自签名证书**，不需要外部签发器、DNS 驱动或网络监听，也不会建立公网受信任的证书。
 
@@ -64,7 +64,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	_, err = mgr.Configure(ctx, fastcert.CertificateRecord{
+	_, err = mgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID:      "local",
 		Domains: []string{"localhost"},
 		IPs:     []string{"127.0.0.1"},
@@ -103,7 +103,7 @@ work="$(mktemp -d)"
 ./bin/fastcert run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
 ```
 
-默认 `lego` 布局将 PEM 文件写入 `<path>/certificates/`；也支持 `flat` 和 `versioned`。CLI 使用 FastConf v1.9.0，配置优先级为配置文件 → `.env` → 环境变量 → 显式参数（后者优先），诊断输出自动脱敏。预编译制品、lite 版、公开 ACME 验证、续签命令、配置及输出路径详见 [CLI 指南](cmd/fastcert/README.zh.md)。自签名证书仅适用于开发场景。
+默认 `lego` 布局将 PEM 文件写入 `<path>/certificates/`；也支持 `flat` 和 `versioned`。CLI 使用 FastConf v1.11.0，配置优先级为配置文件 → `.env` → 环境变量 → 显式参数（后者优先），诊断输出自动脱敏。预编译制品、lite 版、公开 ACME 验证、续签命令、配置及输出路径详见 [CLI 指南](cmd/fastcert/README.zh.md)。自签名证书仅适用于开发场景。
 
 ## 自动续签和热加载
 
@@ -121,28 +121,28 @@ work="$(mktemp -d)"
 - 多 DNS SAN、RFC 8738 公网 IP 证书、ACME Profile 与 EAB；标准库实现 HTTP-01 和 TLS-ALPN-01 验证处理，可选 DNS-01 适配器。
 - 基于 [`fastkit/tlsstore`](https://github.com/fastabc/fastkit) 的无锁 SNI 快照、严格证书 Slot（支持 `SlotOptions.TrustRoots`、`VerifyPolicy.AllowAnyServerName`）、mTLS 安全的 `InstallACMEHandshake` 与 PEM 热加载；On-Demand TLS 默认拒绝准入，支持 SSRF 安全 Ask 请求、并发去重、限流与 `Manager.IssueOnDemand`。
 - 无 shell 的原子版本化/扁平发布器（`root` 运行时保持非 root 服务目录的属主/属组）；统一接入 [`fastkit/objstore`](https://github.com/fastabc/fastkit) 存储（`memory`、单机 Snapshot+WAL `file`、分布式 `etcd`、透明 AES-256-GCM `encrypted` 加密、零解密 `ListMeta`、`file.OpenReadOnly` / `objstore.NewReadOnly` 只读诊断、`WithWatchSync` 基于 `objstore.Follow` 的亚秒级推送同步与 `objstore.LeaseStore`），并内置证书历史版本归档（每证书默认保留最近 20 代，支持单调代次回滚）。
-- 可嵌入管理 API（`webapi.AllActions()`）、历史版本查询与单调回滚接口、持久化运行结果、SSE 进度、脱敏诊断，以及统一的宿主授权/二次认证/审计钩子（`WithAuditHook` / `Manager.EmitAudit`）。
+- 可嵌入管理 API（`httpapi.AllActions()`）、历史版本查询与单调回滚接口、持久化运行结果、SSE 进度、脱敏诊断，以及统一的宿主授权/二次认证/审计钩子（`WithAuditHook` / `Manager.EmitAudit`）。
 
 ## 模块布局
 
-根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.3（同时提供 `fastkit/objstore` 与 `fastkit/tlsstore`）外不引入第三方依赖。
+根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.5（同时提供 `fastkit/objstore` 与 `fastkit/tlsstore`）外不引入第三方依赖。
 
 | 核心包 | 职责 |
 | --- | --- |
 | `fastcert` | `Manager`、生命周期、证书历史版本归档/回滚、挑战处理器、Issuer/DNS 接口及 `objstore` 乐观事务引擎 |
 | [`publisher`](publisher) | 版本化与扁平原子文件发布 |
 | [`ondemand`](ondemand) | 安全准入的 On-Demand TLS |
-| [`webapi`](webapi) | `net/http` 管理 API 和 SSE |
+| [`httpapi`](httpapi) | `net/http` 管理 API 和 SSE |
 
 可选子模块按需引入：
 
 | 模块 | 最低 Go 版本 | 用途 / 构建方式 |
 | --- | --- | --- |
 | [`https`](https/README.zh.md) | 1.26.0 | 默认支持反代、文件和外部证书源，`fastcert_acme` 增加自动签发，DNS-01 按需加入 `dns_cloudflare` 和/或 `dns_tencentcloud`。 |
-| [`issuer/xacme`](issuer/xacme)、[`issuer/lego`](issuer/lego) | 1.26.0 | 推荐 x/crypto 签发器及可选 lego 签发器 |
-| [`dns/prop`](dns/prop) | 1.25.5 | 权威、递归或固定等待的 DNS 传播检查 |
-| [`dns/libdns`](dns/README.zh.md) | 1.25.5 | 26 家轻量驱动；`dns_<name>`、`all_dns` 或 `dns/libdns/all` |
-| `dns/libdns/{route53,googleclouddns,azure,oraclecloud,linode,netlify}` | 1.25.5（Azure 1.26.0） | 六个独立隔离的云 SDK 适配器 |
+| [`issuer/acmex`](issuer/acmex)、[`issuer/lego`](issuer/lego) | 1.26.0 | 推荐 x/crypto 签发器及可选 lego 签发器 |
+| [`dns/prop`](dns/prop) | 1.26.0 | 权威、递归或固定等待的 DNS 传播检查 |
+| [`dns/libdns`](dns/README.zh.md) | 1.26.0 | 26 家轻量驱动；`dns_<name>`、`all_dns` 或 `dns/libdns/all` |
+| `dns/libdns/{route53,googleclouddns,azure,oraclecloud,linode,netlify}` | 1.26.0 | 六个独立隔离的云 SDK 适配器 |
 | [`dns/lego`](dns/README.zh.md) | 1.26.0 | 默认仅适配器；`lego_dns_curated`（8 家）或 `lego_dnslight lego_dns_<name>`（252 家） |
 | [`cmd/fastcert`](cmd/fastcert/README.zh.md) | 1.27.5 | 独立 CLI；完整版 32 家 libdns + manual DNS，`fastcert_lite` 为 26 家 + manual |
 
@@ -150,11 +150,11 @@ work="$(mktemp -d)"
 
 ### 添加自定义 / 未内置的 DNS-01 提供商
 
-有相应驱动时优先选轻量 libdns 适配器；长尾厂商可选 lego，私有协议可直接实现核心 `DNSProvider`。使用 `Manager.RegisterDNSDefinition` 同时注册工厂和描述，让服务端校验与管理 UI 使用同一 Schema。[自定义驱动注册示例](dns/README.zh.md#添加自定义--未内置的-dns-01-提供商)同时说明显式 zone 配置与重启清理条件。
+有相应驱动时优先选轻量 libdns 适配器；长尾厂商可选 lego，私有协议可直接实现核心 `DNSProvider`。使用 `Manager.RegisterDNSProvider` 同时注册工厂和描述，让服务端校验与管理 UI 使用同一 Schema。[自定义驱动注册示例](dns/README.zh.md#添加自定义--未内置的-dns-01-提供商)同时说明显式 zone 配置与重启清理条件。
 
 ## 管理 API 和 UI
 
-将 [`webapi`](webapi) 挂载到宿主已完成认证与授权的 HTTP 路由，并使用 FastUI 的 `@fastabc/plugin-cert` 提供管理界面。签发返回持久化操作 ID，配置使用条件写入，DNS 表单来自后端注册描述，发布只能选择宿主授权的命名目标。私钥导出和发布到包含私钥的目标需单独二次授权。
+将 [`httpapi`](httpapi) 挂载到宿主已完成认证与授权的 HTTP 路由，并使用 FastUI 的 `@fastabc/plugin-cert` 提供管理界面。签发返回持久化操作 ID，配置使用条件写入，DNS 表单来自后端注册描述，发布只能选择宿主授权的命名目标。私钥导出和发布到包含私钥的目标需单独二次授权。
 
 具体 API 契约、权限门禁、错误与运行状态见 [管理 API 与 FastUI](docs/cookbook/management.zh.md)。
 

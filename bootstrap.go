@@ -8,7 +8,7 @@ import (
 // ensureBootstrapSelfSigned idempotently creates a short-lived self-signed localhost
 // certificate when WithBootstrapSelfSigned(true) is set and the store has no certificates.
 func (m *Manager) ensureBootstrapSelfSigned(ctx context.Context) error {
-	existing, err := m.List(ctx)
+	existing, err := m.ListCertificateRecords(ctx)
 	if err != nil || len(existing) > 0 {
 		return err
 	}

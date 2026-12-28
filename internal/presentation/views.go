@@ -89,8 +89,8 @@ type Certificate struct {
 	CurrentInfo        fastcert.CertInfo `json:"current_info,omitempty"`
 	Status             string            `json:"status,omitempty"`
 	LastError          string            `json:"last_error,omitempty"`
-	LastRunID          string            `json:"last_run_id,omitempty"`
-	LastRunState       string            `json:"last_run_state,omitempty"`
+	LastOperationID    string            `json:"last_operation_id,omitempty"`
+	LastOperationState string            `json:"last_operation_state,omitempty"`
 	OperationActivity  string            `json:"operation_activity,omitempty"`
 	CreatedAt          time.Time         `json:"created_at,omitempty"`
 	UpdatedAt          time.Time         `json:"updated_at,omitempty"`
@@ -122,7 +122,7 @@ func CertificateRecord(r fastcert.CertificateRecord) Certificate {
 		CurrentInfo:        r.CurrentInfo,
 		Status:             r.Status,
 		LastError:          Diagnostic(r.LastError),
-		LastRunID:          r.LastRunID,
+		LastOperationID:    r.LastOperationID,
 		CreatedAt:          r.CreatedAt,
 		UpdatedAt:          r.UpdatedAt,
 	}
@@ -198,7 +198,7 @@ func cleanupSummary(records []fastcert.PendingDNSRecord) *DNSCleanup {
 	return &out
 }
 
-type Run struct {
+type Operation struct {
 	DNSCleanup        *DNSCleanup `json:"dns_cleanup,omitempty"`
 	ReconcileRequired bool        `json:"reconcile_required,omitempty"`
 	OperationID       string      `json:"operation_id"`
@@ -221,8 +221,8 @@ type Run struct {
 	FinishedAt        time.Time   `json:"finished_at,omitempty"`
 }
 
-func Operation(r fastcert.Operation) Run {
-	return Run{
+func OperationRecord(r fastcert.Operation) Operation {
+	return Operation{
 		DNSCleanup: cleanupSummary(r.DNSRecords), ReconcileRequired: r.ReconcileRequired,
 		OperationID:   r.OperationID,
 		CertID:        r.CertID,

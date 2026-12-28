@@ -10,14 +10,14 @@ import (
 // CertificateActivity is a read-only observation, not authority to start,
 // reset or cancel a run. Activity is independent of the serving generation.
 type CertificateActivity struct {
-	Activity string // idle, active, attention or unavailable
-	RunState string // empty if no run or its identity could not be verified
-	RenewAt  time.Time
+	Activity       string // idle, active, attention or unavailable
+	OperationState string // empty if no run or its identity could not be verified
+	RenewAt        time.Time
 }
 
 // Decode only inputs to policy and status; do not materialize order keys,
 // challenge tokens, candidate chains or logs to draw a list row.
-type observedRun struct {
+type observedOperation struct {
 	OperationID string    `json:"operation_id"`
 	CertID      string    `json:"cert_id"`
 	State       string    `json:"state"`
@@ -31,10 +31,10 @@ type observedRun struct {
 	} `json:"order"`
 }
 
-func (m *Manager) observeCertificate(rec CertificateRecord, prev observedRun, now time.Time) CertificateActivity {
+func (m *Manager) observeCertificate(rec CertificateRecord, prev observedOperation, now time.Time) CertificateActivity {
 	result := CertificateActivity{Activity: ActivityIdle}
-	if rec.LastRunID != "" {
-		if rec.LastRunID != prev.OperationID || prev.CertID != rec.ID {
+	if rec.LastOperationID != "" {
+		if rec.LastOperationID != prev.OperationID || prev.CertID != rec.ID {
 			return CertificateActivity{Activity: ActivityUnavailable}
 		}
 		switch prev.State {
@@ -46,7 +46,7 @@ func (m *Manager) observeCertificate(rec CertificateRecord, prev observedRun, no
 		default:
 			return CertificateActivity{Activity: ActivityUnavailable}
 		}
-		result.RunState = prev.State
+		result.OperationState = prev.State
 	}
 	// Reuse the authoritative renewal policy, including the actual serving
 	// chain lifetime. This reduced operation never escapes the read model.
@@ -75,12 +75,12 @@ func (m *Manager) LatestActivities(ctx context.Context, certs []CertificateRecor
 		ids := make([]string, 0, len(chunk))
 		seen := make(map[string]bool, len(chunk))
 		for _, rec := range chunk {
-			if rec.LastRunID != "" && !seen[rec.LastRunID] {
-				seen[rec.LastRunID] = true
-				ids = append(ids, rec.LastRunID)
+			if rec.LastOperationID != "" && !seen[rec.LastOperationID] {
+				seen[rec.LastOperationID] = true
+				ids = append(ids, rec.LastOperationID)
 			}
 		}
-		found := make(map[string]observedRun, len(ids))
+		found := make(map[string]observedOperation, len(ids))
 		if len(ids) != 0 {
 			adapter := storeAdapter{store: m.storeFor(ctx), scope: m.storeScope}
 			for _, id := range ids {
@@ -97,14 +97,14 @@ func (m *Manager) LatestActivities(ctx context.Context, certs []CertificateRecor
 				if row.Key.Normalized().Scope != m.storeScope || row.Key.Kind != CollOperations || row.Key.Name != id {
 					return nil, ErrConflict
 				}
-				var op observedRun
+				var op observedOperation
 				if unmarshalJSON(row.Data, &op) == nil && op.OperationID == id {
 					found[id] = op
 				}
 			}
 		}
 		for _, rec := range chunk {
-			out = append(out, m.observeCertificate(rec, found[rec.LastRunID], now))
+			out = append(out, m.observeCertificate(rec, found[rec.LastOperationID], now))
 		}
 	}
 	return out, nil

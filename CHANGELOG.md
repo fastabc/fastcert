@@ -2,16 +2,24 @@
 
 [Release qualification](#release-qualification)
 
-## [v0.3.1] — unreleased
+## [v0.3.5] — unreleased
 
 ### SDK
 
+- The optional x/crypto ACME issuer is now `github.com/fastabc/fastcert/issuer/acmex` (package `acmex`); the new module path requires its own SDK tag. No alias or historical tag is moved.
+- Hosts can atomically seed settings with `Manager.InitializeSettings` and resolve rollback sources explicitly via `DeployRequest.RollbackSource`. `httpapi.Routes()` exposes the management handler's actual registry and baseline actions without granting access or enabling private forwarding.
+
 - Added validated public certificate labels, conditional label replacement and exact list filtering. Deployment hooks receive current labels, a lifecycle trigger and an explicit rollback flag. Routing changes follow the existing deployment conflict and reconciliation rules.
 - Added `https.ModeExternal` and `https.NewManagerSource` for strict multi-origin serving from an existing Manager. The host membership method is now `Origins.AllowsHost` (previously `HasHost`). Host-trusted hostname-to-record bindings use the exact adopted certificate, never another record with an overlapping SAN. Default HTTPS builds exclude the FastCert root, ACME issuers and DNS drivers.
-- Updated all 15 module manifests to FastKit v0.3.3. Go minimums are unchanged.
+- Updated the FastKit dependency to v0.3.5 and refreshed DNS and ACME dependencies. The root stays at Go 1.25.5; DNS propagation and libdns adapters (including the cloud drivers) now require Go 1.26.0 because the latest miekg/dns and Oracle Cloud adapter require it. External SDKs remain isolated from the root.
+
+- Certificate management now lives in `fastcert/httpapi`. History and SSE share `/certificates/{id}/operations/{operationId}` and `operation_id`; details use `last_operation_id` and `last_operation_state`. The existing `certificates.runs` authorization grant is unchanged. Stored records retain their operation identity and retention policy on upgrade.
+- The Manager distinguishes `UpsertCertificate`, `GetCertificateRecord`, `ListCertificateRecords` and version-conditional mutations. TLS `GetCertificate` is unchanged. Register descriptor and factory together with `RegisterDNSProvider`, or register either explicitly.
 
 ### CLI
 
+- Updated the configuration dependency to FastConf v1.11.0, alongside FastKit v0.3.5.
+- Certificate inspection JSON uses `operations` for its history list; the `fastcert run` verb is unchanged.
 - With the same-version SDK, JSON certificate views include public labels and updates preserve them. Labels are managed through the SDK or Web API.
 
 ## [v0.3.0] — release candidate (not yet published)

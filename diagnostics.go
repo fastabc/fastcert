@@ -144,7 +144,7 @@ func FailureDetail(err error) string {
 		return "system clock appears invalid (before 2024)"
 	case errors.Is(err, ErrOrderUnconfirmed):
 		return "previous ACME order outcome is unconfirmed; reset or reconcile before retrying"
-	case errors.Is(err, objstore.ErrNotFenced):
+	case errors.Is(err, objstore.ErrFenceRejected):
 		return "storage lease fence rejected"
 	case errors.Is(err, objstore.ErrReadOnly):
 		return "storage is read-only"

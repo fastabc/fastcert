@@ -11,9 +11,9 @@
 | 模块 / 层级 | Go 版本 | 支持范围 | 实测净增量 | 依赖规模 |
 | --- | :--- | :--- | :--- | :--- |
 | `fastcert`（根 SPI） | `go 1.25.5` | `DNSProvider`、`DNSPropagator`、`DNSProviderDescriptor`、`BuildDNSTarget`、`DNS01Value` | **`+0 KB`** | 零第三方 DNS 依赖 |
-| `dns/prop` | `go 1.25.5` | 引擎无关 TXT 传播探测（`authoritative_only`、`authoritative_and_recursive`、`delay_only`） | **`+845.5 KB`**（`+0.83 MiB`） | 13 个模块（[`miekg/dns`](https://github.com/miekg/dns)） |
-| `dns/libdns` | `go 1.25.5` | **26 家轻量提供商**（`-tags all_dns` 或 `-tags dns_<name>`） | 单家：**`+0.5 KB ~ +711.2 KB`**<br>全部 26 家：**`+1.82 MiB`** | 20/26 为**零**三方运行包（合计 51 模块，[`libdns`](https://github.com/libdns)） |
-| `dns/libdns/<cloud>` | `go 1.25.5` / `1.26.0` | **6 个独立重型子模块**（`oraclecloud`、`linode`、`netlify`、`azure`、`route53`、`googleclouddns`） | 单家：**`+1.46 MiB ~ +8.46 MiB`** | 独立 `go.mod` 物理隔离 |
+| `dns/prop` | `go 1.26.0` | 引擎无关 TXT 传播探测（`authoritative_only`、`authoritative_and_recursive`、`delay_only`） | **`+845.5 KB`**（`+0.83 MiB`） | 13 个模块（[`miekg/dns`](https://github.com/miekg/dns)） |
+| `dns/libdns` | `go 1.26.0` | **26 家轻量提供商**（`-tags all_dns` 或 `-tags dns_<name>`） | 单家：**`+0.5 KB ~ +711.2 KB`**<br>全部 26 家：**`+1.82 MiB`** | 20/26 为**零**三方运行包（合计 51 模块，[`libdns`](https://github.com/libdns)） |
+| `dns/libdns/<cloud>` | `go 1.26.0` | **6 个独立重型子模块**（`oraclecloud`、`linode`、`netlify`、`azure`、`route53`、`googleclouddns`） | 单家：**`+1.46 MiB ~ +8.46 MiB`** | 独立 `go.mod` 物理隔离 |
 | `dns/lego` | `go 1.26.0` | 默认仅适配器（零厂商 SDK）；**8 家精选**（`-tags lego_dns_curated`）+ **252 家扩展**（`-tags "lego_dnslight lego_dns_<name>"`） | 单驱动隔离：**`+0.84 MiB ~ +2.70 MiB`**<br>精选 8 家合计：**`+5.04 MiB`** | [`lego/v5`](https://github.com/go-acme/lego) 依赖图共 539 模块 |
 
 ## 同名提供商体积直比（`dns/libdns` vs `dns/lego`）
@@ -27,7 +27,7 @@
 | `namecheap` | **`+168.6 KB`** | `+1.40 MiB`（`+1,437.4 KB`） | 约 **8.5×** 更小 |
 | 默认合集 | 26 家合计 **`+1.82 MiB`** | 精选 8 家合计 **`+5.04 MiB`** | 超 3 倍厂商数，体积仅约 36% |
 
-以下体积、导入数量为历史单驱动隔离测量，用于选型对比，并非 v0.2.0 实际二进制大小承诺。
+以下体积、导入数量为历史单驱动隔离测量，用于选型对比，并非 v0.2.0 实际二进制大小承诺。 v0.3.5 候选依赖更新至 miekg/dns v1.1.74、OracleCloud v1.2.0；版本/体积列保留原始测量值，当前 Go floor 以 go.mod 为准。
 
 ---
 
@@ -37,7 +37,7 @@
 
 - `fastcert.DNSProvider`（`Present`、`CleanUp`）
 - 可选扩展接口：`DNSCleanupProvider`、`DNSStatefulProvider`、`DNSPropagationProvider`、`DNSPropagator`
-- 注册与工具：`Manager.RegisterDNSProvider`、`Manager.RegisterDNSDescriptor`、`BuildDNSTarget`、`DNS01Value`
+- 注册与工具：`Manager.RegisterDNSProviderFactory`、`Manager.RegisterDNSProviderDescriptor`、`BuildDNSTarget`、`DNS01Value`
 
 适合已有自研 HTTP DNS 客户端、追求极致二进制体积与零外部依赖的场景。
 
@@ -47,7 +47,7 @@
 
 ## 2. `dns/libdns` — 26 家内置轻量提供商
 
-模块路径：`github.com/fastabc/fastcert/dns/libdns`（`go 1.25.5`）。  
+模块路径：`github.com/fastabc/fastcert/dns/libdns`（`go 1.26.0`）。
 构建标签：`-tags dns_<name>` 按需编译单家，或 `-tags all_dns` 启用全部 26 家（合并净增 **`+1.82 MiB`**）。  
 适配器使用 `RecordAppender` / `RecordDeleter`，操作单个确切 TXT 值而非整个记录组。必须明确真实权威 DNS zone（`dns_zone` / CLI `--dns.zone` 或 adapter `WithZone`），不猜测末两级。目前仅 RFC 2136 构造器显式启用跨进程精确清理：固定版本驱动在本地 TSIG 权威 DNS 夹具中验证了按 TXT 值删除且保留同名其他值。Cloudflare、腾讯云等不能因实现相同接口而获得这项资格；宿主核实驱动真正精确、幂等删除和正确报错后方可显式 `WithExactCleanup()`。
 
@@ -92,18 +92,18 @@
 
 | 子模块 | 上游版本 | Go 版本 | 净增量 | 3p 运行包 | 别名 | 主要重依赖 |
 | :--- | :--- | :--- | ---: | ---: | :--- | :--- |
-| [`dns/libdns/oraclecloud`](libdns/oraclecloud) | [`libdns/oraclecloud`](https://github.com/libdns/oraclecloud) `v1.1.2` | `go 1.25.5` | **`+1.46 MiB`**（`+1,492.3 KB`） | 9 | `oci`, `oci_dns`, `oracle_cloud` | `oci-go-sdk/v65` |
-| [`dns/libdns/linode`](libdns/linode) | [`libdns/linode`](https://github.com/libdns/linode) `v0.5.0` | `go 1.25.5` | **`+1.49 MiB`**（`+1,524.0 KB`） | 23 | `akamai_linode` | `linodego` + `resty/v2` |
-| [`dns/libdns/netlify`](libdns/netlify) | [`libdns/netlify`](https://github.com/libdns/netlify) `v1.2.0` | `go 1.25.5` | **`+1.52 MiB`**（`+1,561.4 KB`） | 35 | — | `netlify/open-api/v2`（237 模块） |
+| [`dns/libdns/oraclecloud`](libdns/oraclecloud) | [`libdns/oraclecloud`](https://github.com/libdns/oraclecloud) `v1.1.2` | `go 1.26.0` | **`+1.46 MiB`**（`+1,492.3 KB`） | 9 | `oci`, `oci_dns`, `oracle_cloud` | `oci-go-sdk/v65` |
+| [`dns/libdns/linode`](libdns/linode) | [`libdns/linode`](https://github.com/libdns/linode) `v0.5.0` | `go 1.26.0` | **`+1.49 MiB`**（`+1,524.0 KB`） | 23 | `akamai_linode` | `linodego` + `resty/v2` |
+| [`dns/libdns/netlify`](libdns/netlify) | [`libdns/netlify`](https://github.com/libdns/netlify) `v1.2.0` | `go 1.26.0` | **`+1.52 MiB`**（`+1,561.4 KB`） | 35 | — | `netlify/open-api/v2`（237 模块） |
 | [`dns/libdns/azure`](libdns/azure) | [`libdns/azure`](https://github.com/libdns/azure) `v0.6.0` | `go 1.26.0` | **`+1.71 MiB`**（`+1,748.6 KB`） | 74 | `azure_dns`, `azuredns` | `azure-sdk-for-go`（`armdns`/`azidentity`） |
-| [`dns/libdns/route53`](libdns/route53) | [`libdns/route53`](https://github.com/libdns/route53) `v1.6.3` | `go 1.25.5` | **`+3.41 MiB`**（`+3,488.5 KB`） | 103 | `aws_route53` | `aws-sdk-go-v2` |
-| [`dns/libdns/googleclouddns`](libdns/googleclouddns) | [`libdns/googleclouddns`](https://github.com/libdns/googleclouddns) `v1.2.0` | `go 1.25.5` | **`+8.46 MiB`**（`+8,662.3 KB`） | 210 | `google_cloud_dns`, `gcloud` | `google.golang.org/api` + gRPC/OAuth2 |
+| [`dns/libdns/route53`](libdns/route53) | [`libdns/route53`](https://github.com/libdns/route53) `v1.6.3` | `go 1.26.0` | **`+3.41 MiB`**（`+3,488.5 KB`） | 103 | `aws_route53` | `aws-sdk-go-v2` |
+| [`dns/libdns/googleclouddns`](libdns/googleclouddns) | [`libdns/googleclouddns`](https://github.com/libdns/googleclouddns) `v1.2.0` | `go 1.26.0` | **`+8.46 MiB`**（`+8,662.3 KB`） | 210 | `google_cloud_dns`, `gcloud` | `google.golang.org/api` + gRPC/OAuth2 |
 
 ---
 
 ## 4. `dns/lego` — 兼容层（`lego/v5 v5.10.3`）
 
-模块路径：`github.com/fastabc/fastcert/dns/lego`（`go 1.26.0`）。  
+模块路径：`github.com/fastabc/fastcert/dns/lego`（`go 1.26.0`）。
 上游 [`lego/v5`](https://github.com/go-acme/lego) `github.com/go-acme/lego/v5/providers/dns/*` 共包含 [**252 个 DNS 驱动包**](https://github.com/go-acme/lego/tree/master/providers/dns)。注意 `lego/v5` 全仓共用单一根 `go.mod`（依赖图共 539 个模块），即使只编译单个驱动仍会拉取该模块清单。
 
 FastCert 提供三种构建模式：
@@ -136,7 +136,7 @@ FastCert 提供三种构建模式：
 
 未内置提供商的自定义注册示例见下文。
 
-原生管理 `GET /dns/providers` 返回已注册定义、available/schema_known 及安全表单元数据；新增自定义定义无需前端改硬编码厂商列表。 `RegisterDNSDefinition` 同时注册工厂及描述，凭据服务端验证使用同一 schema。仅注册工厂时显式使用通用键值输入，无真实凭据出现在描述中。轻量聚合定义与带标签定义单一来源，`go -C dns/libdns run ./internal/genall -check` 校验生成一致性；`dns/libdns/all.Register()`、`RegisterAll(mgr)` 的错误须处理。lego wrapper 一律按原进程绑定恢复清理，不因上游声称无状态就假定安全。
+原生管理 `GET /dns/providers` 返回已注册定义、available/schema_known 及安全表单元数据；新增自定义定义无需前端改硬编码厂商列表。 `RegisterDNSProvider` 同时注册工厂及描述，凭据服务端验证使用同一 schema。仅注册工厂时显式使用通用键值输入，无真实凭据出现在描述中。轻量聚合定义与带标签定义单一来源，`go -C dns/libdns run ./internal/genall -check` 校验生成一致性；`dns/libdns/all.Register()`、`RegisterAll(mgr)` 的错误须处理。lego wrapper 一律按原进程绑定恢复清理，不因上游声称无状态就假定安全。
 
 ---
 
@@ -176,7 +176,7 @@ func registerOVH(mgr *fastcert.Manager) error {
 			ConsumerKey:       creds["consumer_key"],
 		})
 	}
-	return mgr.RegisterDNSDefinition(desc, factory)
+	return mgr.RegisterDNSProvider(desc, factory)
 }
 ```
 
@@ -226,7 +226,7 @@ func registerDNSMadeEasy(mgr *fastcert.Manager) error {
 		}
 		return dnslego.WrapChallengeProvider(p)
 	}
-	return mgr.RegisterDNSDefinition(desc, factory)
+	return mgr.RegisterDNSProvider(desc, factory)
 }
 ```
 
@@ -234,4 +234,4 @@ func registerDNSMadeEasy(mgr *fastcert.Manager) error {
 
 ### 方式三：零依赖直接实现 `fastcert.DNSProvider`
 
-若不想引入任何外部 DNS 依赖，直接实现 `Present(ctx context.Context, target fastcert.DNSTarget) error` 与 `CleanUp(ctx context.Context, target fastcert.DNSTarget) error`，并通过 `mgr.RegisterDNSProvider` 注册工厂即可。
+若不想引入任何外部 DNS 依赖，直接实现 `Present(ctx context.Context, target fastcert.DNSTarget) error` 与 `CleanUp(ctx context.Context, target fastcert.DNSTarget) error`，并通过 `mgr.RegisterDNSProviderFactory` 注册工厂即可。

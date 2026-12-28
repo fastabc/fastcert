@@ -98,7 +98,7 @@ func (m *Manager) runMaintenanceLeader(ctx context.Context) (retErr error) {
 						if ctx.Err() == nil {
 							stop()
 							if renewErr == nil {
-								renewErr = objstore.ErrNotFenced
+								renewErr = objstore.ErrFenceRejected
 							}
 							m.logger.Warn("fastcert: maintenance lease lost", "lease", leaseName, "err", FailureDetail(translateStoreErr(renewErr)))
 						}
@@ -132,7 +132,7 @@ func (m *Manager) runMaintenanceLeader(ctx context.Context) (retErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := errors.Join(m.pruneHTTP01Tokens(ctx), m.pruneTLSALPNChallenges(ctx), m.pruneRuns(ctx), m.pruneBundleVersions(ctx)); err != nil {
+	if err := errors.Join(m.pruneHTTP01Tokens(ctx), m.pruneTLSALPNChallenges(ctx), m.pruneOperations(ctx), m.pruneBundleVersions(ctx)); err != nil {
 		return err
 	}
 	_, err := m.RenewDue(ctx)

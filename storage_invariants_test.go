@@ -43,7 +43,7 @@ func TestDeleteAndPruneRespectTransactionLimiterAndCleanFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Configure(ctx, CertificateRecord{
+	if _, err := m.UpsertCertificate(ctx, CertificateRecord{
 		ID: "big", Domains: []string{"big.example.test"}, CA: CASelfSigned, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestDeleteAndPruneRespectTransactionLimiterAndCleanFence(t *testing.T) {
 	if err := m.pruneBundleVersions(ctx); err != nil {
 		t.Fatalf("pruneBundleVersions under limiter: %v", err)
 	}
-	if err := m.Delete(ctx, "big"); err != nil {
+	if err := m.DeleteCertificate(ctx, "big"); err != nil {
 		t.Fatalf("Delete under limiter: %v", err)
 	}
 	if got := int(limited.maxObserved.Load()); got > 10 {
@@ -114,11 +114,11 @@ func TestAssertOwnershipEnforcesAtomicReadSet(t *testing.T) {
 	beforeApplies := st.applyCnt.Load()
 	// Between CollCerts Get and CollOperations Get, mutate CollCerts to a newer config & run.
 	st.onCertGet = func() {
-		rec, err := m.Get(ctx, "own")
+		rec, err := m.GetCertificateRecord(ctx, "own")
 		if err != nil {
 			return
 		}
-		rec.LastRunID = "hijacked"
+		rec.LastOperationID = "hijacked"
 		rec.CurrentGeneration = 2
 		_ = putJSON(ctx, storeAdapter{store: base, scope: objstore.DefaultScope}, CollCerts, "own", rec)
 	}
@@ -182,7 +182,7 @@ func TestMaintenanceLeaseIsolatedByStoreScopeAndFenced(t *testing.T) {
 	}
 	close(releaseA)
 	if err := <-doneA; err == nil {
-		// Stale adoption must be fenced by Store.Fenced and rejected with ErrConflict/ErrNotFenced.
+		// Stale adoption must be fenced by Store.Fenced and rejected with ErrConflict/ErrFenceRejected.
 		t.Fatal("expected stale leader maintenance to fail when lease was hijacked")
 	}
 }
@@ -274,7 +274,7 @@ func TestWithdrawalIsNotBlockedByStalledRefresh(t *testing.T) {
 	if _, err := m.Issue(ctx, "withdrawing", IssueOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := m.Get(ctx, "withdrawing")
+	rec, err := m.GetCertificateRecord(ctx, "withdrawing")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestWithdrawalIsNotBlockedByStalledRefresh(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	st.fail.Store(true)
-	if err := m.DeleteCertificate(ctx, rec.ID, rec.ConfigVersion); err != nil {
+	if err := m.DeleteCertificateIfVersion(ctx, rec.ID, rec.ConfigVersion); err != nil {
 		t.Fatal(err)
 	}
 	certs := objstore.Range{Scope: m.storeScope, Kind: CollCerts}
@@ -321,7 +321,7 @@ func TestWithPublishedBundleWorksOnReadOnlyStore(t *testing.T) {
 	if _, err := rw.Issue(ctx, "pub", IssueOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := rw.Get(ctx, "pub")
+	rec, err := rw.GetCertificateRecord(ctx, "pub")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,19 +451,19 @@ func TestConfigureRetainsLatestLabelsAfterContention(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := CertificateRecord{ID: "app", CA: CASelfSigned, Domains: []string{"app.example.test"}, Labels: map[string]string{"tenant": "before"}}
-	if _, err := m.Configure(ctx, spec); err != nil {
+	if _, err := m.UpsertCertificate(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
 	store.onCertGet = func() {
 		update := spec
 		update.Labels = map[string]string{"tenant": "after"}
-		if _, err := m.Configure(ctx, update); err != nil {
+		if _, err := m.UpsertCertificate(ctx, update); err != nil {
 			t.Fatal(err)
 		}
 	}
 	spec.Labels = nil
 	spec.Name = "new name"
-	saved, err := m.Configure(ctx, spec)
+	saved, err := m.UpsertCertificate(ctx, spec)
 	if err != nil || saved.Labels["tenant"] != "after" || saved.Name != spec.Name {
 		t.Fatal("retry overwrote a concurrent routing change", err)
 	}

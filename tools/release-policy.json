@@ -14,7 +14,7 @@
     "dns/prop": "sdk",
     "https": "sdk",
     "issuer/lego": "sdk",
-    "issuer/xacme": "sdk",
+    "issuer/acmex": "sdk",
     "test/pebble": "test"
   },
   "root_requires": [
@@ -41,6 +41,6 @@
     "dns/prop",
     "https",
     "issuer/lego",
-    "issuer/xacme"
+    "issuer/acmex"
   ]
 }

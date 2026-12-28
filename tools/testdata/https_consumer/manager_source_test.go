@@ -68,7 +68,7 @@ func TestManagerSourcePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer src.Close()
-	if _, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "ip", IPs: []string{"127.0.0.1"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "ip", IPs: []string{"127.0.0.1"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Issue(ctx, "ip", fastcert.IssueOptions{}); err != nil {
@@ -117,14 +117,14 @@ func TestSharedManagerHTTPS(t *testing.T) {
 		return pair.Leaf
 	}
 	for _, host := range []string{app, ops, edge} {
-		if _, err := m.Configure(ctx, fastcert.CertificateRecord{ID: host, Domains: []string{host}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+		if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: host, Domains: []string{host}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// A valid alternate record covers both management names. It must never
 	// satisfy an unissued/disabled bound ID or get selected over the bound record.
 	const other = "zz-edge-wildcard"
-	if _, err := m.Configure(ctx, fastcert.CertificateRecord{ID: other, Domains: []string{"*.example.test"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: other, Domains: []string{"*.example.test"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Issue(ctx, other, fastcert.IssueOptions{}); err != nil {
@@ -214,12 +214,12 @@ func TestSharedManagerHTTPS(t *testing.T) {
 			t.Fatalf("HTTP/2 authority %s: %s %d", host, resp.Proto, resp.StatusCode)
 		}
 	}
-	rec, err := m.Get(ctx, app)
+	rec, err := m.GetCertificateRecord(ctx, app)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rec.Enabled = false
-	if _, err := m.UpdateCertificate(ctx, rec, nil, rec.ConfigVersion); err != nil {
+	if _, err := m.UpdateCertificateIfVersion(ctx, rec, nil, rec.ConfigVersion); err != nil {
 		t.Fatal(err)
 	}
 	if src.ReadyFor(app) || !src.ReadyFor(ops) {

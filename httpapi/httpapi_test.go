@@ -1,4 +1,4 @@
-package webapi_test
+package httpapi_test
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastcert/httpapi"
 )
 
 func TestWebAPILifecycleAndStepUp(t *testing.T) {
@@ -19,7 +19,7 @@ func TestWebAPILifecycleAndStepUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{
+	h := httpapi.NewHandler(httpapi.Config{
 		Manager: mgr,
 		StepUpHook: func(r *http.Request, _ string) error {
 			if r.Header.Get("X-Step-Up") != "ok" {
@@ -84,7 +84,7 @@ func TestWebAPILifecycleAndStepUp(t *testing.T) {
 	}
 
 	// Verify SSE stream replays buffered events without premature cancel flake.
-	runs, err := mgr.ListRuns(context.Background(), "api-cert")
+	runs, err := mgr.ListOperations(context.Background(), "api-cert")
 	if err != nil || len(runs) == 0 {
 		t.Fatalf("expected recorded run, err=%v", err)
 	}
@@ -92,7 +92,7 @@ func TestWebAPILifecycleAndStepUp(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	sseReq, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/certificates/api-cert/runs/"+runs[0].OperationID+"/events", nil)
+	sseReq, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/certificates/api-cert/operations/"+runs[0].OperationID+"/events", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,9 +122,9 @@ func TestPrivateKeyRequiresStepUp(t *testing.T) {
 		}
 		return fastcert.DeployReceipt{OperationID: req.OperationID, Generation: req.Generation, SHA256Fingerprint: req.Bundle.Info.SHA256Fingerprint}, nil
 	}))
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	for _, id := range []string{"issued", "failed"} {
-		if _, err := m.Configure(t.Context(), fastcert.CertificateRecord{
+		if _, err := m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{
 			ID: id, CA: fastcert.CASelfSigned, Domains: []string{id + ".example.test"}, Enabled: true,
 		}); err != nil {
 			t.Fatal(err)
@@ -163,7 +163,7 @@ func waitRun(t *testing.T, m *fastcert.Manager, id, state string) {
 	t.Helper()
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
-		op, err := m.GetRun(t.Context(), id)
+		op, err := m.GetOperation(t.Context(), id)
 		if err != nil {
 			t.Fatal(err)
 		}

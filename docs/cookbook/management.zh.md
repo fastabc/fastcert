@@ -2,9 +2,9 @@
 
 [English](management.md) · 中文 · [Cookbook 索引](README.zh.md)
 
-将 [`webapi`](../../webapi) 挂载到宿主已授权的 HTTP 路由。管理 UI 由 FastUI 的 `@fastabc/plugin-cert` 提供。身份认证、逐证书授权、二次授权和审计由宿主负责，FastCert 不替代身份平台。
+将 [`httpapi`](../../httpapi) 挂载到宿主已授权的 HTTP 路由。管理 UI 由 FastUI 的 `@fastabc/plugin-cert` 提供。身份认证、逐证书授权、二次授权和审计由宿主负责，FastCert 不替代身份平台。
 
-通过 `webapi.NewHandler(webapi.Config{...})` 创建 `http.Handler`，由宿主挂载到现有 API。必须提供与管理路由对应的认证与授权；未注入 AuthHook 时，普通管理路径依赖宿主外层路由检查，并不自动启用鉴权。若使用 AuthHook，逐资源判断证书范围（可通过 `webapi.AllActions()` 枚举全部动作常量）；仅有写权限或二次授权不等于拥有其他证书的管理权限。敏感操作需配置 Manager 审计钩子（`WithAuditHook`，`webapi` 统一经 `Manager.EmitAudit` 上报审计事件）及所需的 `StepUpHook`（需 TOTP 验证时返回 `webapi.ErrStepUpTOTPRequired`）。Cookie/CSRF、会话身份和跨租户隔离由宿主实现。
+通过 `httpapi.NewHandler(httpapi.Config{...})` 创建 `http.Handler`，由宿主挂载到现有 API。必须提供与管理路由对应的认证与授权；未注入 AuthHook 时，普通管理路径依赖宿主外层路由检查，并不自动启用鉴权。若使用 AuthHook，逐资源判断证书范围（可通过 `httpapi.AllActions()` 枚举全部动作常量）；仅有写权限或二次授权不等于拥有其他证书的管理权限。敏感操作需配置 Manager 审计钩子（`WithAuditHook`，`httpapi` 统一经 `Manager.EmitAudit` 上报审计事件）及所需的 `StepUpHook`（需 TOTP 验证时返回 `httpapi.ErrStepUpTOTPRequired`）。Cookie/CSRF、会话身份和跨租户隔离由宿主实现。
 
 ## 客户端契约
 
@@ -28,11 +28,11 @@ POST 只创建（重复 ID 返回 409）；GET/list 返回 `version`，单条 GE
 
 ### 签发
 
-`POST /certificates/{id}/issue` 返回 202 和持久化的 `operation_id`，不代表证书已签发完成。通过 `GET /certificates/{id}/runs/{runId}` 或其 `/events` 流确认结果，断流不算成功。涉及已有操作的 409 仅在对应证书获得独立 runs 读取授权时披露操作 ID 和状态；本次新受理的 202 仍返回自己的操作回执。重置必须指定确切可重置的 `operation_id`，取消必须指定对应的活动 `operation_id`。`Manager.Issue` 是同步接口。`RunBroker` 每次运行最多回放 64 条事件，超过 256 个运行时优先淘汰最早的非活动运行；持久化历史用 `ListRuns` 查询。
+`POST /certificates/{id}/issue` 返回 202 和持久化的 `operation_id`，不代表证书已签发完成。通过 `GET /certificates/{id}/operations/{operationId}` 或其 `/events` 流确认结果，断流不算成功。涉及已有操作的 409 仅在对应证书获得独立的操作历史读取授权时披露操作 ID 和状态；本次新受理的 202 仍返回自己的操作回执。重置必须指定确切可重置的 `operation_id`，取消必须指定对应的活动 `operation_id`。`Manager.Issue` 是同步接口。`OperationBroker` 每次运行最多回放 64 条事件，超过 256 个运行时优先淘汰最早的非活动运行；持久化历史用 `ListOperations` 查询。
 
 ### 读模型
 
-粗粒度 `operation_activity`（`idle`、`active`、`attention`、`unavailable`）与服役代次独立；详细 `last_run_state`、`last_run_id` 与 `last_error` 需 AuthHook 明确授予对应证书的 `certificates.runs`。独立授权的 `/runs` 用 `is_current_operation` 标识准确的当前操作，适用于外层路由授权的宿主。`CertInfo` 展示名称使用 `issuer_display_name` / `subject_display_name`。
+粗粒度 `operation_activity`（`idle`、`active`、`attention`、`unavailable`）与服役代次独立；详细 `last_operation_state`、`last_operation_id` 与 `last_error` 需 AuthHook 明确授予对应证书的 `certificates.runs`。独立授权的 `/operations` 用 `is_current_operation` 标识准确的当前操作，适用于外层路由授权的宿主。`CertInfo` 展示名称使用 `issuer_display_name` / `subject_display_name`。
 
 ### 凭据与设置
 

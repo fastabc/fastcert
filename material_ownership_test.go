@@ -100,7 +100,7 @@ func TestACMERecoveryMaterialHasOneOwner(t *testing.T) {
 					oldFP = r.Bundle.Info.SHA256Fingerprint // Simulate installed material; the receipt was lost.
 					return fc.DeployReceipt{}, errors.New("receipt unavailable")
 				})
-				rec, e := m.Configure(ctx, fc.CertificateRecord{ID: "owner", CA: fc.CALetsEncrypt, Domains: []string{"owner.example.test"}, Enabled: true})
+				rec, e := m.UpsertCertificate(ctx, fc.CertificateRecord{ID: "owner", CA: fc.CALetsEncrypt, Domains: []string{"owner.example.test"}, Enabled: true})
 				if e != nil {
 					closeStore()
 					t.Fatal(e)
@@ -138,7 +138,7 @@ func TestACMERecoveryMaterialHasOneOwner(t *testing.T) {
 					}
 					return fc.DeployReceipt{Generation: r.Generation, OperationID: r.OperationID, SHA256Fingerprint: oldFP}, nil
 				})
-				if public, e := m.GetRun(ctx, first.OperationID); e != nil || public.Candidate == nil || len(public.Candidate.KeyPEM) != 0 || len(public.Order.KeyPEM) != 0 || len(public.Order.CSRDER) != 0 {
+				if public, e := m.GetOperation(ctx, first.OperationID); e != nil || public.Candidate == nil || len(public.Candidate.KeyPEM) != 0 || len(public.Order.KeyPEM) != 0 || len(public.Order.CSRDER) != 0 {
 					t.Fatal("unsafe public run", e)
 				}
 				var release string
@@ -157,12 +157,12 @@ func TestACMERecoveryMaterialHasOneOwner(t *testing.T) {
 					}
 					release = next.OperationID
 				case "reset":
-					if e = m.ResetRun(ctx, rec.ID, first.OperationID); e != nil {
+					if e = m.ResetOperation(ctx, rec.ID, first.OperationID); e != nil {
 						t.Fatal(e)
 					}
 					release = "reset"
 				case "delete":
-					if e = m.DeleteCertificate(ctx, rec.ID, rec.ConfigVersion); e != nil {
+					if e = m.DeleteCertificateIfVersion(ctx, rec.ID, rec.ConfigVersion); e != nil {
 						t.Fatal(e)
 					}
 					release = "delete"
@@ -244,7 +244,7 @@ func TestIssueClosesOwnedIdleConnection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rec, err := m.Configure(t.Context(), fc.CertificateRecord{ID: "x", CA: fc.CACustom, CustomDirectoryURL: srv.URL + "/dir", Enabled: true, Domains: []string{"test.example"}})
+			rec, err := m.UpsertCertificate(t.Context(), fc.CertificateRecord{ID: "x", CA: fc.CACustom, CustomDirectoryURL: srv.URL + "/dir", Enabled: true, Domains: []string{"test.example"}})
 			if err != nil {
 				t.Fatal(err)
 			}

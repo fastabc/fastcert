@@ -1,4 +1,4 @@
-package webapi_test
+package httpapi_test
 
 import (
 	"bufio"
@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastcert/httpapi"
 	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/memory"
 )
@@ -22,7 +22,7 @@ func TestWriteOnlyEAB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	call := func(method, path, body string, status int) string {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -36,7 +36,7 @@ func TestWriteOnlyEAB(t *testing.T) {
 				}
 				version = settings.ConfigVersion
 			} else {
-				rec, err := m.Get(t.Context(), "item")
+				rec, err := m.GetCertificateRecord(t.Context(), "item")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -77,7 +77,7 @@ func TestWriteOnlyEAB(t *testing.T) {
 				}
 				return s.DefaultEAB
 			}
-			r, err := m.Get(t.Context(), "item")
+			r, err := m.GetCertificateRecord(t.Context(), "item")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,11 +130,11 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: "leaf", CA: fastcert.CASelfSigned, Domains: []string{"offline.example"}, Enabled: true})
+	_, err = m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{ID: "leaf", CA: fastcert.CASelfSigned, Domains: []string{"offline.example"}, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m, AuthHook: func(r *http.Request, action string) error {
+	h := httpapi.NewHandler(httpapi.Config{Manager: m, AuthHook: func(r *http.Request, action string) error {
 		for _, grant := range strings.Split(r.Header.Get("Test-Permission"), ",") {
 			if grant == action {
 				return nil
@@ -167,14 +167,19 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("run did not start")
 	}
-	path := "/certificates/leaf/runs/" + a.ID
-	if w.Header().Get("Location") != "./runs/"+a.ID {
+	path := "/certificates/leaf/operations/" + a.ID
+	if req("GET", "/certificates/leaf/runs/"+a.ID, "certificates.runs", "").Code != http.StatusNotFound {
+		t.Fatal("obsolete HTTP route must not be registered")
+	}
+	if w.Header().Get("Location") != "./operations/"+a.ID {
 		t.Fatal("missing scoped operation location")
 	}
-	if req("GET", path, "certificates.runs", "").Code != 200 {
-		t.Fatal("operation not durable")
+	detail := req("GET", path, "certificates.runs", "")
+	var body map[string]any
+	if detail.Code != 200 || json.Unmarshal(detail.Body.Bytes(), &body) != nil || body["operation_id"] != a.ID || body["run_id"] != nil {
+		t.Fatal("operation identity must survive the issue/read boundary")
 	}
-	if req("GET", "/certificates/other/runs/"+a.ID+"/events", "certificates.runs", "").Code != 404 {
+	if req("GET", "/certificates/other/operations/"+a.ID+"/events", "certificates.runs", "").Code != 404 {
 		t.Fatal("run must belong to certificate")
 	}
 	// Issue-only permission accepts new operations but does not disclose
@@ -182,14 +187,14 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 	// coarse result when no object-specific AuthHook is configured.
 	denied := req("POST", "/certificates/leaf/issue", "certificates.issue", "")
 	outer := httptest.NewRecorder()
-	webapi.NewHandler(webapi.Config{Manager: m}).ServeHTTP(outer, httptest.NewRequest(http.MethodPost, "/certificates/leaf/issue", nil))
+	httpapi.NewHandler(httpapi.Config{Manager: m}).ServeHTTP(outer, httptest.NewRequest(http.MethodPost, "/certificates/leaf/issue", nil))
 	for _, w := range []*httptest.ResponseRecorder{denied, outer} {
 		var body map[string]any
 		if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["operation_id"] != nil || body["state"] != nil || w.Header().Get("Location") != "" {
 			t.Fatal("conflict must expose no ungranted run metadata")
 		}
 	}
-	if conflict := req("POST", "/certificates/leaf/issue", "certificates.issue,certificates.runs", ""); conflict.Code != 409 || !strings.Contains(conflict.Body.String(), a.ID) || conflict.Header().Get("Location") != "./runs/"+a.ID {
+	if conflict := req("POST", "/certificates/leaf/issue", "certificates.issue,certificates.runs", ""); conflict.Code != 409 || !strings.Contains(conflict.Body.String(), a.ID) || conflict.Header().Get("Location") != "./operations/"+a.ID {
 		t.Fatal("authorized run read must preserve conflict navigation")
 	}
 	if req("POST", "/certificates/leaf/cancel", "certificates.cancel", `{"run_id":"`+a.ID+`"}`).Code != 400 {
@@ -200,8 +205,9 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 	}
 	waitRun(t, m, a.ID, fastcert.StateDeployFailed)
 	w = req("GET", path+"/events", "certificates.runs", "")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "event: deploy_failed") {
-		t.Fatal("terminal not replayed")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "event: deploy_failed") ||
+		!strings.Contains(w.Body.String(), `"operation_id":"`+a.ID+`"`) || strings.Contains(w.Body.String(), `"run_id"`) {
+		t.Fatal("terminal event must replay with the accepted operation ID")
 	}
 }
 
@@ -210,7 +216,7 @@ func TestEABMutationHasIndependentAuthority(t *testing.T) {
 	audited := 0
 	m, err := fastcert.New(fastcert.WithAuditHook(func(_ context.Context, event fastcert.AuditEvent) error {
 		audited++
-		if event.Action != webapi.ActionSettingsEABWrite || event.Metadata["change"] != "replace" || len(event.Metadata) != 1 {
+		if event.Action != httpapi.ActionSettingsEABWrite || event.Metadata["change"] != "replace" || len(event.Metadata) != 1 {
 			t.Fatalf("unexpected audit metadata: %+v", event)
 		}
 		return fmt.Errorf("audit unavailable")
@@ -218,8 +224,8 @@ func TestEABMutationHasIndependentAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m, AuthHook: func(_ *http.Request, action string) error {
-		if action == webapi.ActionSettingsEABWrite && !allow {
+	h := httpapi.NewHandler(httpapi.Config{Manager: m, AuthHook: func(_ *http.Request, action string) error {
+		if action == httpapi.ActionSettingsEABWrite && !allow {
 			return fastcert.ErrForbidden
 		}
 		return nil
@@ -271,11 +277,11 @@ func TestCancellationAfterDeployReceiptEndsSSEWithDurableFailure(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	_, err = m.Configure(t.Context(), fastcert.CertificateRecord{ID: "leaf", Domains: []string{"fixture.example"}, CA: fastcert.CASelfSigned, Enabled: true})
+	_, err = m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{ID: "leaf", Domains: []string{"fixture.example"}, CA: fastcert.CASelfSigned, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	r := httptest.NewRequest("POST", "/certificates/leaf/issue", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -290,13 +296,13 @@ func TestCancellationAfterDeployReceiptEndsSSEWithDurableFailure(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	r = httptest.NewRequestWithContext(ctx, "GET", "/certificates/leaf/runs/"+accepted.ID+"/events", nil)
+	r = httptest.NewRequestWithContext(ctx, "GET", "/certificates/leaf/operations/"+accepted.ID+"/events", nil)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "event: deploy_failed") || strings.Contains(w.Body.String(), "event: adopted") {
 		t.Fatal("stream did not report durable deploy failure", w.Body.String())
 	}
-	op, err := m.GetRun(t.Context(), accepted.ID)
+	op, err := m.GetOperation(t.Context(), accepted.ID)
 	if err != nil || op.State != fastcert.StateDeployFailed || op.Candidate == nil {
 		t.Fatal("no persisted failed candidate", err)
 	}
@@ -310,7 +316,7 @@ func TestRemoteDurableSSEProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(webapi.NewHandler(webapi.Config{Manager: reader}))
+	srv := httptest.NewServer(httpapi.NewHandler(httpapi.Config{Manager: reader}))
 	defer srv.Close()
 	set := func(state, stage string) {
 		t.Helper()
@@ -325,7 +331,7 @@ func TestRemoteDurableSSEProgress(t *testing.T) {
 	set(fastcert.StateAccepted, "accepted")
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/certificates/remote-cert/runs/remote-run/events", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/certificates/remote-cert/operations/remote-run/events", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,11 +348,11 @@ func TestRemoteDurableSSEProgress(t *testing.T) {
 			if !ok {
 				continue
 			}
-			var e fastcert.RunEvent
+			var e fastcert.OperationEvent
 			if err := json.Unmarshal([]byte(raw), &e); err != nil {
 				t.Fatal(err)
 			}
-			if e.RunID != "remote-run" || e.CertID != "remote-cert" || e.State != state || e.Stage != stage {
+			if e.OperationID != "remote-run" || e.CertID != "remote-cert" || e.State != state || e.Stage != stage {
 				t.Fatalf("unexpected remote phase %s/%s", e.State, e.Stage)
 			}
 			return
@@ -368,13 +374,13 @@ func TestRemoteDurableSSEProgress(t *testing.T) {
 	}
 }
 
-func TestRunShowsCleanupSummaryWithoutRecordMaterial(t *testing.T) {
+func TestOperationShowsCleanupSummaryWithoutRecordMaterial(t *testing.T) {
 	store := memory.New()
 	m, err := fastcert.New(fastcert.WithStore(store))
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	due := time.Date(2026, 12, 24, 13, 45, 0, 0, time.UTC)
 	rec := fastcert.Operation{OperationID: "cleanup", CertID: "leaf", State: fastcert.StateAdopted, ReconcileRequired: true,
 		DNSRecords: []fastcert.PendingDNSRecord{
@@ -390,13 +396,13 @@ func TestRunShowsCleanupSummaryWithoutRecordMaterial(t *testing.T) {
 	if _, err := store.Put(t.Context(), objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: rec.OperationID}, Data: raw}); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/certificates/leaf/runs", "/certificates/leaf/runs/cleanup"} {
+	for _, path := range []string{"/certificates/leaf/operations", "/certificates/leaf/operations/cleanup"} {
 		w := request(h, "GET", path, "", "")
 		if w.Code != 200 || strings.Contains(w.Body.String(), "safe-fixture-hidden") {
 			t.Fatal("unsafe or unreadable run summary", w.Code)
 		}
 		data := w.Body.Bytes()
-		if path == "/certificates/leaf/runs" {
+		if path == "/certificates/leaf/operations" {
 			var items []json.RawMessage
 			if err := json.Unmarshal(data, &items); err != nil || len(items) != 1 {
 				t.Fatal("invalid history")
@@ -431,11 +437,11 @@ func TestPreflightNamedRecordUsesIndependentReadRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Shutdown(context.Background())
-	if _, err := m.Configure(t.Context(), fastcert.CertificateRecord{ID: "fixture", Domains: []string{"fixture.example"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+	if _, err := m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{ID: "fixture", Domains: []string{"fixture.example"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	var reads int
-	handler := webapi.NewHandler(webapi.Config{Manager: m, AuthHook: func(r *http.Request, action string) error {
+	handler := httpapi.NewHandler(httpapi.Config{Manager: m, AuthHook: func(r *http.Request, action string) error {
 		switch action {
 		case "certificates.preflight":
 			return nil
@@ -491,7 +497,7 @@ func TestPreflightNamedRecordUsesIndependentReadRoute(t *testing.T) {
 		}
 	}
 	// Existing outer-router deployment can grant the entire preflight route.
-	if w := call(webapi.NewHandler(webapi.Config{Manager: m}), "fixture", false); w.Code != 200 {
+	if w := call(httpapi.NewHandler(httpapi.Config{Manager: m}), "fixture", false); w.Code != 200 {
 		t.Fatalf("outer route preflight: %d", w.Code)
 	}
 }

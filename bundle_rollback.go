@@ -168,7 +168,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 			StartedAt:         now,
 			UpdatedAt:         now,
 		}
-		rec.LastRunID = opID
+		rec.LastOperationID = opID
 		rec.UpdatedAt = now
 		if err := putJSON(ctx, tx, CollOperations, opID, op); err != nil {
 			return err
@@ -177,7 +177,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 			return err
 		}
 		archived, bundle = arch, candidate
-		request = newDeployRequest(rec, opID, bundle, true)
+		request = newDeployRequest(rec, opID, bundle, &BundleVersionRef{CertID: arch.CertID, Generation: arch.Generation})
 		return nil
 	}); err != nil {
 		return CertificateRecord{}, err
@@ -208,7 +208,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 				return err
 			}
 			var latest CertificateRecord
-			if err := readStoredCertificate(failCtx, tx, certID, &latest); err == nil && latest.LastRunID == opID {
+			if err := readStoredCertificate(failCtx, tx, certID, &latest); err == nil && latest.LastOperationID == opID {
 				if detail != "" {
 					latest.LastError = detail
 				} else {
@@ -249,7 +249,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 		if err := readStoredOperation(ctx, tx, opID, &saved); err != nil {
 			return err
 		}
-		if rec.LastRunID != opID || saved.Owner != opID || saved.State != StateDeploying || rec.CurrentGeneration+1 != bundle.Generation {
+		if rec.LastOperationID != opID || saved.Owner != opID || saved.State != StateDeploying || rec.CurrentGeneration+1 != bundle.Generation {
 			return ErrConflict
 		}
 		now := m.now()

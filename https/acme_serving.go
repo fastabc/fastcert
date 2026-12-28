@@ -156,7 +156,7 @@ func (a *acmeSource) matchesIssuer(rec fastcert.CertificateRecord) bool {
 	return (rec.CA == fastcert.CALetsEncrypt && a.issuer == fastcert.LetsEncryptProductionURL) || (rec.CA == fastcert.CACustom && rec.CustomDirectoryURL == a.issuer)
 }
 func (a *acmeSource) adopt(ctx context.Context, slot *acmeSlot) error {
-	rec, e := a.m.Get(ctx, slot.id)
+	rec, e := a.m.GetCertificateRecord(ctx, slot.id)
 	if e != nil || rec.CurrentGeneration == 0 || !rec.Enabled || !slices.Equal(rec.Domains, []string{slot.host}) || len(rec.IPs) != 0 || !a.matchesIssuer(rec) {
 		return errors.New("https: ACME certificate has not been adopted")
 	}

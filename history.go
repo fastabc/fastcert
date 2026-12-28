@@ -12,7 +12,7 @@ import (
 // HistoryConfig bounds retained operation history and bundle versions per certificate.
 type HistoryConfig struct {
 	RetainDays        int `json:"retain_days,omitempty" yaml:"retain_days,omitempty"`
-	MaxRuns           int `json:"max_runs_per_cert,omitempty" yaml:"max_runs_per_cert,omitempty"`
+	MaxOperations     int `json:"max_operations_per_cert,omitempty" yaml:"max_operations_per_cert,omitempty"`
 	MaxBundleVersions int `json:"max_bundle_versions,omitempty" yaml:"max_bundle_versions,omitempty"`
 }
 
@@ -39,8 +39,8 @@ func readStoredOperation(ctx context.Context, store ledgerReader, id string, op 
 	return decodeStoredOperation(row.Data, id, op)
 }
 
-// ListRuns returns persisted operations for certID sorted newest-first.
-func (m *Manager) ListRuns(ctx context.Context, certID string) ([]Operation, error) {
+// ListOperations returns persisted operations for certID sorted newest-first.
+func (m *Manager) ListOperations(ctx context.Context, certID string) ([]Operation, error) {
 	rows, err := m.ledgerFor(ctx).List(ctx, CollOperations)
 	if err != nil {
 		return nil, err
@@ -64,10 +64,10 @@ func (m *Manager) ListRuns(ctx context.Context, certID string) ([]Operation, err
 	return out, nil
 }
 
-// GetRun returns one persisted operation by its operation ID.
-func (m *Manager) GetRun(ctx context.Context, runID string) (Operation, error) {
+// GetOperation returns one persisted operation by its operation ID.
+func (m *Manager) GetOperation(ctx context.Context, operationID string) (Operation, error) {
 	var op Operation
-	if err := readStoredOperation(ctx, m.ledger(), runID, &op); err != nil {
+	if err := readStoredOperation(ctx, m.ledger(), operationID, &op); err != nil {
 		return Operation{}, err
 	}
 	return sanitizeOperationForRead(op), nil
@@ -90,7 +90,7 @@ func sanitizeOperationForRead(op Operation) Operation {
 	return op
 }
 
-func (m *Manager) pruneRuns(ctx context.Context) error {
+func (m *Manager) pruneOperations(ctx context.Context) error {
 	settings, err := m.GetSettings(ctx)
 	if err != nil {
 		return err
@@ -99,7 +99,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 		return ErrValidation
 	}
 	retain := time.Duration(settings.History.RetainDays) * 24 * time.Hour
-	maxRuns := settings.History.MaxRuns
+	maxOperations := settings.History.MaxOperations
 	rows, err := m.ledgerFor(ctx).List(ctx, CollOperations)
 	if err != nil {
 		return err
@@ -120,7 +120,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 	for _, ops := range byCert {
 		sort.Slice(ops, func(i, j int) bool { return ops[i].StartedAt.After(ops[j].StartedAt) })
 		for i, op := range ops {
-			if (maxRuns > 0 && i >= maxRuns) || (retain > 0 && !op.FinishedAt.IsZero() && op.FinishedAt.Before(cutoff)) {
+			if (maxOperations > 0 && i >= maxOperations) || (retain > 0 && !op.FinishedAt.IsZero() && op.FinishedAt.Before(cutoff)) {
 				if err := m.withTx(ctx, func(tx *storeTx) error {
 					if err := tx.Fence(ctx, "cert:"+op.CertID); err != nil {
 						return err
@@ -141,7 +141,7 @@ func (m *Manager) pruneRuns(ctx context.Context) error {
 					if err != nil && !errors.Is(err, ErrNotFound) {
 						return err
 					}
-					if err == nil && rec.LastRunID == op.OperationID {
+					if err == nil && rec.LastOperationID == op.OperationID {
 						return nil
 					}
 					return tx.Delete(ctx, CollOperations, op.OperationID)

@@ -1,7 +1,7 @@
-// Package xacme implements fastcert.Issuer and fastcert.Session atop
+// Package acmex implements fastcert.Issuer and fastcert.Session atop
 // golang.org/x/crypto/acme with support for multi-SAN orders, RFC 8738 IP SANs,
 // ACME issuance profiles, and EAB.
-package xacme
+package acmex
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastkit/netx/ssrf"
-	xacme "golang.org/x/crypto/acme"
+	"golang.org/x/crypto/acme"
 )
 
 // Option configures an Issuer.
@@ -38,7 +38,7 @@ var _ fastcert.Issuer = (*Issuer)(nil)
 
 // NewIssuer constructs a lightweight ACME v2 issuer backed by x/crypto/acme.
 func NewIssuer(opts ...Option) *Issuer {
-	iss := &Issuer{userAgent: "fastcert/xacme"}
+	iss := &Issuer{userAgent: "fastcert/acmex"}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(iss)
@@ -54,23 +54,23 @@ func (i *Issuer) Open(ctx context.Context, in fastcert.AccountInput, httpClient 
 	}
 	signer, ok := in.Key.(crypto.Signer)
 	if !ok || signer == nil {
-		return nil, errors.New("xacme: account crypto.Signer key is required")
+		return nil, errors.New("acmex: account crypto.Signer key is required")
 	}
 	dirURL := strings.TrimSpace(in.DirectoryURL)
 	if dirURL == "" {
-		return nil, errors.New("xacme: directory URL is required")
+		return nil, errors.New("acmex: directory URL is required")
 	}
 	if !i.allowHTTP && !strings.HasPrefix(dirURL, "https://") {
 		return nil, ssrf.ErrBlockedDestination
 	}
-	client := &xacme.Client{
+	client := &acme.Client{
 		Key:          signer,
 		HTTPClient:   httpClient,
 		DirectoryURL: dirURL,
 		UserAgent:    i.userAgent,
 	}
 	if in.AccountID != "" {
-		client.KID = xacme.KeyID(in.AccountID)
+		client.KID = acme.KeyID(in.AccountID)
 	}
 	dir, err := client.Discover(ctx)
 	if err != nil {

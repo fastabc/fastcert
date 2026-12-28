@@ -53,7 +53,7 @@ func ProviderNames() []string {
 func RegisterAll(mgr *fastcert.Manager) error {
 	for _, d := range Descriptors() {
 		_, f, _ := registry.Resolve(d.Name)
-		if err := mgr.RegisterDNSDefinition(d, f); err != nil {
+		if err := mgr.RegisterDNSProvider(d, f); err != nil {
 			return err
 		}
 	}

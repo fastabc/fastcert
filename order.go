@@ -183,7 +183,7 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		if err := run.assertOwnership(ctx); err != nil {
 			return CertificateBundle{}, err
 		}
-		// xacme may poll internally during FinalizeOrder; its network calls and
+		// acmex may poll internally during FinalizeOrder; its network calls and
 		// any subsequent explicit polling share one deadline.
 		pollCtx, stop := context.WithTimeoutCause(ctx, acmePollBudget, errOrderPollBudget)
 		defer stop()

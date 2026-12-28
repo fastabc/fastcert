@@ -42,7 +42,7 @@ class DependencyGates(unittest.TestCase):
     def https_paths(self, tags):
         paths = {BASE + "/https", BASE + "/https.test", KIT + "/tlsstore", KIT + "/fsx"}
         if tags:
-            paths.update({BASE, BASE + "/issuer/xacme", "golang.org/x/crypto/acme", "golang.org/x/sys/unix"})
+            paths.update({BASE, BASE + "/issuer/acmex", "golang.org/x/crypto/acme", "golang.org/x/sys/unix"})
         if "dns_" in tags:
             paths.update({BASE + "/dns/libdns", BASE + "/dns/prop", "github.com/libdns/libdns",
                           "github.com/miekg/dns", *checks.X_NET_DNS})
@@ -66,7 +66,7 @@ class DependencyGates(unittest.TestCase):
         paths = self.https_paths("")
         with self.assertRaises(ValueError):
             checks.assert_https_packages(paths | {BASE}, "")
-        for dep in (BASE + "/webapi", BASE + "/issuer/xacme", BASE + "/dns/prop",
+        for dep in (BASE + "/httpapi", BASE + "/issuer/acmex", BASE + "/dns/prop",
                     BASE + "/dns/libdns", "golang.org/x/crypto/acme"):
             with self.subTest(dep=dep), self.assertRaises(ValueError):
                 checks.assert_https_packages(paths | {dep}, "")
@@ -216,14 +216,14 @@ class Consumers(unittest.TestCase):
     def setUp(self):
         self.records = {
             ".": record("."),
-            "https": record("https", (BASE, BASE + "/issuer/xacme"), floor="1.26.0"),
-            "issuer/xacme": record("issuer/xacme", (BASE,), floor="1.26.0"),
+            "https": record("https", (BASE, BASE + "/issuer/acmex"), floor="1.26.0"),
+            "issuer/acmex": record("issuer/acmex", (BASE,), floor="1.26.0"),
             "cmd/fastcert": record("cmd/fastcert", (BASE,), role="cli", floor="1.27.5"),
         }
 
     def test_exact_consumer_graph_and_no_replace(self):
         graph = [{"Path": "example.test/fastcert-https"}, {"Path": KIT},
-                 *[{"Path": self.records[d]["path"], "Version": VERSION} for d in (".", "https", "issuer/xacme")]]
+                 *[{"Path": self.records[d]["path"], "Version": VERSION} for d in (".", "https", "issuer/acmex")]]
         checks.assert_consumer_graph(graph, self.records, VERSION, published=True)
         for bad in ({"Path": BASE, "Version": "v0.2.0"},
                     {"Path": BASE, "Version": VERSION, "Replace": {"Path": "../.."}}):

@@ -1,4 +1,4 @@
-package webapi_test
+package httpapi_test
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/webapi"
+	"github.com/fastabc/fastcert/httpapi"
 	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/memory"
 )
@@ -27,7 +27,7 @@ func TestEventStreamTransportLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := webapi.NewHandler(webapi.Config{Manager: m})
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
 	put := func(state string) {
 		t.Helper()
 		b, err := json.Marshal(fastcert.Operation{OperationID: "run", CertID: "cert", State: state})
@@ -38,7 +38,7 @@ func TestEventStreamTransportLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	path := "/certificates/cert/runs/run/events"
+	path := "/certificates/cert/operations/run/events"
 	t.Run("host middleware", func(t *testing.T) {
 		put(fastcert.StateAdopted)
 		w := httptest.NewRecorder()
@@ -56,7 +56,7 @@ func TestEventStreamTransportLifecycle(t *testing.T) {
 		if ctx.Err() != nil || w.Code != 200 || w.Body.Len() != 0 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream") {
 			t.Fatalf("HEAD: err=%v status=%d body=%q", ctx.Err(), w.Code, w.Body.String())
 		}
-		if miss := request(h, http.MethodHead, "/certificates/other/runs/run/events", "", ""); miss.Code != 404 {
+		if miss := request(h, http.MethodHead, "/certificates/other/operations/run/events", "", ""); miss.Code != 404 {
 			t.Fatalf("unscoped HEAD = %d", miss.Code)
 		}
 	})
@@ -107,7 +107,7 @@ func TestRunHistoryDistinguishesMissingCertificateFromReadFailure(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer m.Shutdown(context.Background())
-			w := request(webapi.NewHandler(webapi.Config{Manager: m}), http.MethodGet, "/certificates/cert/runs", "", "")
+			w := request(httpapi.NewHandler(httpapi.Config{Manager: m}), http.MethodGet, "/certificates/cert/operations", "", "")
 			if w.Code != tc.want {
 				t.Fatalf("unexpected %d: %s", w.Code, w.Body.String())
 			}

@@ -1,6 +1,6 @@
-// Package webapi provides an embeddable pure net/http certificate management
+// Package httpapi provides an embeddable pure net/http certificate management
 // API and SSE run stream handler with pluggable authentication, step-up, and audit hooks.
-package webapi
+package httpapi
 
 import (
 	"errors"
@@ -21,8 +21,8 @@ const maxRequestBytes int64 = 128 << 10
 // A bad proof, ordinary permission denial, or nil hook must return ErrForbidden
 // instead and never advertise a usable challenge.
 var (
-	ErrStepUpRequired     = errors.New("fastcert webapi: fresh step-up proof required")
-	ErrStepUpTOTPRequired = errors.New("fastcert webapi: fresh TOTP step-up proof required")
+	ErrStepUpRequired     = errors.New("fastcert httpapi: fresh step-up proof required")
+	ErrStepUpTOTPRequired = errors.New("fastcert httpapi: fresh TOTP step-up proof required")
 )
 
 // Config wires Manager and optional security hooks into the HTTP handler.
@@ -49,35 +49,13 @@ func NewHandler(cfg Config) http.Handler {
 	a := &api{cfg: cfg, targets: normalizePublishTargets(cfg.PublishTargets)}
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /certificates", a.listCertificates)
-	mux.HandleFunc("POST /certificates", a.createCertificate)
-	mux.HandleFunc("POST /certificates/renew-due", a.renewDue)
-	mux.HandleFunc("POST /certificates/preflight", a.preflight)
-	mux.HandleFunc("GET /certificates/{id}", a.getCertificate)
-	mux.HandleFunc("PUT /certificates/{id}", a.updateCertificate)
-	mux.HandleFunc("DELETE /certificates/{id}", a.deleteCertificate)
-	mux.HandleFunc("POST /certificates/{id}/issue", a.startRun)
-	mux.HandleFunc("POST /certificates/{id}/cancel", a.cancelRun)
-	mux.HandleFunc("POST /certificates/{id}/reset", a.resetCertificate)
-	mux.HandleFunc("GET /certificates/{id}/bundle", a.getBundle)
-	mux.HandleFunc("GET /certificates/{id}/versions", a.listBundleVersions)
-	mux.HandleFunc("GET /certificates/{id}/versions/{generation}/bundle", a.getBundleVersion)
-	mux.HandleFunc("POST /certificates/{id}/versions/{generation}/rollback", a.rollbackBundleVersion)
-	mux.HandleFunc("POST /certificates/{id}/export-key", a.exportKey)
-	mux.HandleFunc("GET /certificates/{id}/publish-targets", a.listPublishTargets)
-	mux.HandleFunc("POST /certificates/{id}/publish", a.publish)
-	mux.HandleFunc("GET /certificates/{id}/runs/{runId}", a.getRun)
-	mux.HandleFunc("GET /certificates/{id}/runs", a.listRuns)
-	mux.HandleFunc("GET /certificates/{id}/runs/{runId}/events", a.streamEvents)
-
-	mux.HandleFunc("GET /dns/providers", a.listDNSProviders)
-	mux.HandleFunc("GET /dns/credentials", a.listDNSCredentials)
-	mux.HandleFunc("POST /dns/credentials", a.createDNSCredential)
-	mux.HandleFunc("PUT /dns/credentials/{id}", a.updateDNSCredential)
-	mux.HandleFunc("DELETE /dns/credentials/{id}", a.deleteDNSCredential)
-
-	mux.HandleFunc("GET /settings", a.getSettings)
-	mux.HandleFunc("PUT /settings", a.updateSettings)
+	for _, route := range registry {
+		mux.HandleFunc(route.Method+" "+route.Path, func(w http.ResponseWriter, r *http.Request) {
+			if a.authorize(w, r, route.Action, route.RequiresStepUp) {
+				route.serve(a, w, r)
+			}
+		})
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Auth-dependent metadata, errors and downloads must not be cached.

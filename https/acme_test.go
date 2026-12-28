@@ -288,7 +288,7 @@ func TestACMERejectForeignStateBeforeIssuance(t *testing.T) {
 	c, _ := localACMEFixture(t)
 	src, err := newACME(c, acmeTestOrigins(t, testDNS), true)
 	tlsOK(t, err)
-	_, err = src.m.Configure(t.Context(), fastcert.CertificateRecord{
+	_, err = src.m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{
 		ID: "another-certificate", Domains: []string{"other.example.test"},
 		CA: fastcert.CACustom, CustomDirectoryURL: c.ACME.DirectoryURL, Enabled: true,
 	})
@@ -304,7 +304,7 @@ func TestACMERejectForeignStateBeforeIssuance(t *testing.T) {
 	src, err = newACME(c, acmeTestOrigins(t, testDNS), true)
 	tlsOK(t, err)
 	defer src.Close()
-	rows, err := src.m.List(t.Context())
+	rows, err := src.m.ListCertificateRecords(t.Context())
 	tlsOK(t, err)
 	if len(rows) != 1 || rows[0].ID != "another-certificate" {
 		t.Fatal("failed startup changed existing certificate identity")
@@ -466,14 +466,14 @@ func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 	rows, err = src.resolveState(t.Context())
 	tlsOK(t, err)
 	tlsOK(t, src.configureState(t.Context(), *c.ACME, rows))
-	removed, err := src.m.Get(t.Context(), acmeCertID(second))
+	removed, err := src.m.GetCertificateRecord(t.Context(), acmeCertID(second))
 	tlsOK(t, err)
 	if removed.Enabled || removed.AutoRenew || removed.CurrentGeneration != 2 {
 		t.Fatal("removed domain was destroyed or still renewable")
 	}
 	// Disable is persisted before Manager.Start or any RenewDue call;
 	// FastCert's renewal scheduler explicitly skips non-enabled records.
-	first, err := src.m.Get(t.Context(), acmeCertID(testDNS))
+	first, err := src.m.GetCertificateRecord(t.Context(), acmeCertID(testDNS))
 	tlsOK(t, err)
 	if !first.Enabled || !first.AutoRenew || first.CurrentInfo.SHA256Fingerprint != b1.Info.SHA256Fingerprint {
 		t.Fatal("remaining cert was changed")
@@ -523,7 +523,7 @@ func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 	if !src.Ready() || src.slots[testDNS].id != acmeCertID(testDNS) || src.slots[second].id != acmeCertID(second) || src.slots[second].current.Load().generation != 2 {
 		t.Fatal("reordering/readding changed stored identifiers")
 	}
-	rows, err = src.m.List(t.Context())
+	rows, err = src.m.ListCertificateRecords(t.Context())
 	tlsOK(t, err)
 	if len(rows) != 2 || !slices.ContainsFunc(rows, func(r fastcert.CertificateRecord) bool { return r.ID == acmeCertID(second) && r.Enabled && r.AutoRenew }) {
 		t.Fatal("restoration duplicated or failed to enable domain")
@@ -621,16 +621,16 @@ func TestACMERejectForeignIdentityAndIssuer(t *testing.T) {
 			defer src.Close()
 			want := 1
 			if tc.withCurrent {
-				_, err = src.m.Configure(t.Context(), fastcert.CertificateRecord{ID: acmeCertID(testDNS), Domains: []string{testDNS}, CA: fastcert.CACustom, CustomDirectoryURL: cfg.DirectoryURL, Enabled: true})
+				_, err = src.m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{ID: acmeCertID(testDNS), Domains: []string{testDNS}, CA: fastcert.CACustom, CustomDirectoryURL: cfg.DirectoryURL, Enabled: true})
 				tlsOK(t, err)
 				want++
 			}
-			_, err = src.m.Configure(t.Context(), fastcert.CertificateRecord{ID: tc.id, Domains: []string{tc.host}, CA: fastcert.CACustom, CustomDirectoryURL: tc.url, Enabled: true})
+			_, err = src.m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{ID: tc.id, Domains: []string{tc.host}, CA: fastcert.CACustom, CustomDirectoryURL: tc.url, Enabled: true})
 			tlsOK(t, err)
 			if _, err := src.resolveState(t.Context()); err == nil {
 				t.Fatal("foreign identity or issuer state accepted")
 			}
-			rows, err := src.m.List(t.Context())
+			rows, err := src.m.ListCertificateRecords(t.Context())
 			tlsOK(t, err)
 			if len(rows) != want {
 				t.Fatal("rejected state changed row count")

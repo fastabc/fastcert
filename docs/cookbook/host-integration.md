@@ -18,7 +18,7 @@ All addresses and domain names below are examples. Replace them with operator-au
 
 Choose `https` for an ordinary Go HTTPS service with a finite origin allowlist; directly embed `Manager` for wildcard/multi-SAN/IP orders, custom CA/DNS providers, management API, publication or shared distributed `objstore` coordination. Choose `files` (or `proxy` if the gateway terminates TLS) for replicas consuming centrally managed certificates.
 
-The root module requires Go 1.25.5; the `https` and `issuer/xacme` modules require Go 1.26 or newer. Optional modules have their own release tags. To use a published version, select the actual reachable release of each required module; a root tag alone does not publish nested modules. See [release qualification](../../CHANGELOG.md#release-qualification).
+The root module requires Go 1.25.5; all optional SDK modules require Go 1.26.0 or newer. Optional modules have their own release tags. To use a published version, select the actual reachable release of each required module; a root tag alone does not publish nested modules. See [release qualification](../../CHANGELOG.md#release-qualification).
 
 ## 2. Embed the HTTPS runtime
 
@@ -185,7 +185,7 @@ import (
 	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/issuer/xacme"
+	"github.com/fastabc/fastcert/issuer/acmex"
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/objstore/encrypted"
 	"github.com/fastabc/fastkit/objstore/file"
@@ -221,13 +221,13 @@ func prepareManager(ctx context.Context, stateDir, domain, email string, key32 [
 	}()
 	mgr, err := fastcert.New(
 		fastcert.WithStore(enc),
-		fastcert.WithIssuer(xacme.NewIssuer()),
+		fastcert.WithIssuer(acmex.NewIssuer()),
 		fastcert.WithRenewInterval(15*time.Minute),
 	)
 	if err != nil {
 		return nil, nil, err
 	}
-	_, err = mgr.Configure(ctx, fastcert.CertificateRecord{
+	_, err = mgr.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "app", Domains: []string{domain}, Email: email,
 		CA: fastcert.CALetsEncrypt, ChallengeType: fastcert.ChallengeHTTP01,
 		KeyType: fastcert.KeyTypeEC256, Enabled: true, AutoRenew: true,
@@ -268,6 +268,12 @@ For other challenge types:
 - TLS-ALPN-01: additionally enable `WithTLSALPNEnabled(true)`; the host must route **only** an exclusive `fastcert.ACMEProtocol` handshake into an isolated challenge TLS configuration using `mgr.ACMEChallenge`. Keep ordinary application TLS and allowed-SNI routing separate. Simply enabling the flag, or adding ALPN to an ordinary app TLS profile, is insufficient. The [HTTPS runtime](../../https/README.md) already handles this separation.
 - Public IP certificates require an issuer/CA profile that supports the requested IP SAN and HTTP-01 or TLS-ALPN-01; wildcards require DNS-01. IP clients can omit SNI; use an explicit listener policy. For dynamic SNI, `ondemand.New(ondemand.Config{...})` requires an issuance callback and at least one valid admission guard (allowlist, trusted ask service or decider). Apply host ownership/tenant authorization to both existing and new certificates; an issuance guard is not HTTP authorization. Do not issue for arbitrary client-supplied names.
 
-If exposing `webapi.NewHandler` or FastUI's certificate plugin, mount it behind authenticated, resource-scoped host authorization and audit; do not expose an unauthenticated management API. Configure `AuthHook`, actor/audit and private-key export `StepUpHook` where required. The host owns the publication allowlist and credential boundaries.
+If exposing `httpapi.NewHandler` or FastUI's certificate plugin, mount it behind authenticated, resource-scoped host authorization and audit; do not expose an unauthenticated management API. Configure `AuthHook`, actor/audit and private-key export `StepUpHook` where required. The host owns the publication allowlist and credential boundaries.
 
 Next: [renewal scheduling, PEM publication, replicas and troubleshooting](renewal.md).
+
+### Host bootstrap, rollback, and WebAPI admission
+
+- Call `Manager.InitializeSettings(ctx, seed)` once on startup instead of comparing a default CA returned by `GetSettings`. Each replica may call it. Exactly one inserts the settings row; later calls return the effective stored settings without replacing an operator's changes. Keep the returned settings private, as they may contain EAB credentials.
+- On deployment, `DeployRequest.Generation` names the new candidate. On rollback only, `RollbackSource` identifies the verified historical certificate ID and generation. Bind that reference to the authorized publication target and retained manifest; do not derive it from a fingerprint, label, or the rollback flag. A distribution receipt does not prove a running listener adopted the certificate.
+- `httpapi.Routes()` describes the handlers actually registered by `NewHandler`. A host can match explicit operation IDs to its own authorization and forwarding policy. The unconditional route action is a floor, not the whole policy: preserve certificate/target checks, EAB-specific authorization and private-key step-up inside the handler. Unknown operations should not be granted or forwarded automatically.

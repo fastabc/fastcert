@@ -1,4 +1,4 @@
-package webapi
+package httpapi
 
 import "slices"
 
@@ -6,16 +6,17 @@ import "slices"
 // register AllActions() into their policy engine (such as fastiam/policy) as
 // the single source of truth for certificate management permissions.
 const (
-	ActionCertificatesList           = "certificates.list"
-	ActionCertificatesRead           = "certificates.read"
-	ActionCertificatesWrite          = "certificates.write"
-	ActionCertificatesDelete         = "certificates.delete"
-	ActionCertificatesIssue          = "certificates.issue"
-	ActionCertificatesCancel         = "certificates.cancel"
-	ActionCertificatesReset          = "certificates.reset"
-	ActionCertificatesRollback       = "certificates.rollback"
-	ActionCertificatesPreflight      = "certificates.preflight"
-	ActionCertificatesRuns           = "certificates.runs"
+	ActionCertificatesList      = "certificates.list"
+	ActionCertificatesRead      = "certificates.read"
+	ActionCertificatesWrite     = "certificates.write"
+	ActionCertificatesDelete    = "certificates.delete"
+	ActionCertificatesIssue     = "certificates.issue"
+	ActionCertificatesCancel    = "certificates.cancel"
+	ActionCertificatesReset     = "certificates.reset"
+	ActionCertificatesRollback  = "certificates.rollback"
+	ActionCertificatesPreflight = "certificates.preflight"
+	// Keep the existing grant identity: renaming a resource must not change access.
+	ActionCertificatesOperations     = "certificates.runs"
 	ActionCertificatesExportKey      = "certificates.export_key"
 	ActionCertificatesEABWrite       = "certificates.eab.write"
 	ActionCertificatesPublishTargets = "certificates.publish_targets"
@@ -39,7 +40,7 @@ var allActions = []string{
 	ActionCertificatesReset,
 	ActionCertificatesRollback,
 	ActionCertificatesPreflight,
-	ActionCertificatesRuns,
+	ActionCertificatesOperations,
 	ActionCertificatesExportKey,
 	ActionCertificatesEABWrite,
 	ActionCertificatesPublishTargets,
@@ -53,7 +54,7 @@ var allActions = []string{
 	ActionSettingsEABWrite,
 }
 
-// AllActions returns a copy of all permission action identifiers enforced by webapi.
+// AllActions returns a copy of all permission action identifiers enforced by httpapi.
 func AllActions() []string {
 	return slices.Clone(allActions)
 }

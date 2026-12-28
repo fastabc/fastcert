@@ -70,7 +70,7 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 		}
 		return nil
 	})
-	if _, err := m.Configure(ctx, fastcert.CertificateRecord{
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID:      "web",
 		Domains: []string{"web.example.test"},
 		CA:      fastcert.CASelfSigned,
@@ -88,7 +88,7 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 			closeMgr()
 			t.Fatalf("issue gen %d: state=%s gen=%d err=%v", gen, op.State, op.Generation, err)
 		}
-		rec, err := m.Get(ctx, "web")
+		rec, err := m.GetCertificateRecord(ctx, "web")
 		if err != nil {
 			closeMgr()
 			t.Fatal(err)
@@ -159,7 +159,7 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 	}
 
 	// Deleting the certificate removes all archived bundle versions cleanly.
-	if err := m2.Delete(ctx, "web"); err != nil {
+	if err := m2.DeleteCertificate(ctx, "web"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	remaining, err := m2.ListBundleVersions(ctx, "web")
@@ -181,7 +181,7 @@ func TestBundleVersionArchivingOptionAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := disabled.Configure(ctx, fastcert.CertificateRecord{ID: "off", Domains: []string{"off.test"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+	if _, err := disabled.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "off", Domains: []string{"off.test"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := disabled.Issue(ctx, "off", fastcert.IssueOptions{}); err != nil {
@@ -204,7 +204,7 @@ func TestBundleVersionArchivingOptionAndSettings(t *testing.T) {
 	if _, err := m.UpdateSettings(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Configure(ctx, fastcert.CertificateRecord{ID: "cfg", Domains: []string{"cfg.test"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{ID: "cfg", Domains: []string{"cfg.test"}, CA: fastcert.CASelfSigned, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	for range 5 {
@@ -232,6 +232,13 @@ func TestRollbackEnforcesAuditDeployReceiptAndExpectedConfigVersion(t *testing.T
 		}),
 		fastcert.WithDeployHook(func(_ context.Context, req fastcert.DeployRequest) (fastcert.DeployReceipt, error) {
 			deployedGens = append(deployedGens, req.Generation)
+			if req.IsRollback {
+				if req.RollbackSource == nil || *req.RollbackSource != (fastcert.BundleVersionRef{CertID: "rb", Generation: 1}) || req.Generation != 3 {
+					t.Errorf("unexpected rollback source %v -> %d", req.RollbackSource, req.Generation)
+				}
+			} else if req.RollbackSource != nil {
+				t.Errorf("normal issuance has rollback source: %v", req.RollbackSource)
+			}
 			if badReceipt {
 				return fastcert.DeployReceipt{OperationID: req.OperationID, Generation: req.Generation, SHA256Fingerprint: "WRONG"}, nil
 			}
@@ -245,7 +252,7 @@ func TestRollbackEnforcesAuditDeployReceiptAndExpectedConfigVersion(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := m.Configure(ctx, fastcert.CertificateRecord{
+	rec, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID: "rb", Domains: []string{"rb.example.test"}, CA: fastcert.CASelfSigned, Enabled: true,
 	})
 	if err != nil {
@@ -284,7 +291,7 @@ func TestRollbackEnforcesAuditDeployReceiptAndExpectedConfigVersion(t *testing.T
 	if _, err := m.RollbackBundleVersion(ctx, "rb", 1, fastcert.RollbackOptions{Actor: "alice", ExpectedConfigVersion: rec.ConfigVersion}); err == nil {
 		t.Fatal("expected rollback failure on bad DeployReceipt")
 	}
-	cur, err := m.Get(ctx, "rb")
+	cur, err := m.GetCertificateRecord(ctx, "rb")
 	if err != nil || cur.CurrentGeneration != 2 {
 		t.Fatalf("failed rollback mutated active generation: gen=%d err=%v", cur.CurrentGeneration, err)
 	}

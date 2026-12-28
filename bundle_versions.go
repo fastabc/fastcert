@@ -108,7 +108,7 @@ func (m *Manager) ListBundleVersions(ctx context.Context, certID string) ([]Bund
 		return nil, fmt.Errorf("%w: invalid certificate id", ErrValidation)
 	}
 	var currentGen uint64
-	if rec, err := m.Get(ctx, certID); err == nil {
+	if rec, err := m.GetCertificateRecord(ctx, certID); err == nil {
 		currentGen = rec.CurrentGeneration
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
