@@ -298,3 +298,138 @@ func TestDNSFactoryRejectsNilProvider(t *testing.T) {
 		t.Fatalf("typed nil factory result = %v", err)
 	}
 }
+
+type plainDNSFixture struct{}
+
+func (plainDNSFixture) Present(context.Context, DNSTarget) error { return nil }
+func (plainDNSFixture) CleanUp(context.Context, DNSTarget) error { return nil }
+
+type preflightZoneFixture struct {
+	prepare func(DNSTarget) (DNSTarget, error)
+}
+
+func (preflightZoneFixture) Present(context.Context, DNSTarget) error { return nil }
+func (preflightZoneFixture) CleanUp(context.Context, DNSTarget) error { return nil }
+func (f preflightZoneFixture) PrepareTarget(t DNSTarget) (DNSTarget, error) {
+	return f.prepare(t)
+}
+func (preflightZoneFixture) ExactCleanup() bool { return false }
+
+func TestPreflightChecksDNSZoneViaPrepareTarget(t *testing.T) {
+	m, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if err := m.RegisterDNSProvider(DNSProviderDescriptor{
+		Name:         "zoned",
+		RequiresZone: true,
+	}, func(map[string]string) (DNSProvider, error) {
+		return preflightZoneFixture{prepare: func(target DNSTarget) (DNSTarget, error) {
+			if target.Zone == "" {
+				return DNSTarget{}, &DiagnosticError{Detail: "zoned: explicit DNS zone is required", Err: ErrValidation}
+			}
+			zone := strings.TrimSuffix(target.Zone, ".") + "."
+			if target.EffectiveFQDN != zone && !strings.HasSuffix(target.EffectiveFQDN, "."+zone) {
+				return DNSTarget{}, &DiagnosticError{Detail: "zoned: challenge owner is outside configured DNS zone", Err: ErrValidation}
+			}
+			return target, nil
+		}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RegisterDNSProviderFactory("opaque-zoned", func(map[string]string) (DNSProvider, error) {
+		return preflightZoneFixture{prepare: func(DNSTarget) (DNSTarget, error) {
+			return DNSTarget{}, errors.New("raw internal secret=should-not-leak")
+		}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RegisterDNSProviderFactory("plain", func(map[string]string) (DNSProvider, error) {
+		return plainDNSFixture{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	findCheck := func(items []PreflightItem, name string) (PreflightItem, bool) {
+		for _, it := range items {
+			if it.Check == name {
+				return it, true
+			}
+		}
+		return PreflightItem{}, false
+	}
+
+	// Missing explicit zone is caught in preflight with vetted diagnostic detail.
+	items, err := m.Preflight(ctx, CertificateRecord{
+		CA: CALetsEncrypt, Domains: []string{"*.example.test", "example.test"},
+		ChallengeType: ChallengeDNS01, DNSProvider: "zoned",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it, ok := findCheck(items, "dns_zone"); !ok || it.Status != PreflightStatusError || !strings.Contains(it.Detail, "explicit DNS zone is required") {
+		t.Fatalf("missing zone check = %+v (all=%+v)", it, items)
+	}
+
+	// Second domain outside zone is caught even when first domain matches.
+	items, err = m.Preflight(ctx, CertificateRecord{
+		CA: CALetsEncrypt, Domains: []string{"*.example.test", "other.test"},
+		ChallengeType: ChallengeDNS01, DNSProvider: "zoned", DNSZone: "example.test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it, ok := findCheck(items, "dns_zone"); !ok || it.Status != PreflightStatusError || !strings.Contains(it.Detail, "outside configured DNS zone") {
+		t.Fatalf("mismatched zone check = %+v", it)
+	}
+
+	// Matching zone passes for apex + wildcard + subdomains.
+	items, err = m.Preflight(ctx, CertificateRecord{
+		CA: CALetsEncrypt, Domains: []string{"*.example.test", "*.sub.example.test", "example.test"},
+		ChallengeType: ChallengeDNS01, DNSProvider: "zoned", DNSZone: "example.test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it, ok := findCheck(items, "dns_zone"); !ok || it.Status != PreflightStatusOK {
+		t.Fatalf("matching zone check = %+v", it)
+	}
+
+	// CNAME delegation checks EffectiveFQDN against DNSZone.
+	items, err = m.Preflight(ctx, CertificateRecord{
+		CA: CALetsEncrypt, Domains: []string{"app.customer.test"},
+		ChallengeType: ChallengeDNS01, DNSProvider: "zoned",
+		DNSZone: "auth.example.test", DNSCNAMETarget: "_acme-challenge.app.auth.example.test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it, ok := findCheck(items, "dns_zone"); !ok || it.Status != PreflightStatusOK {
+		t.Fatalf("cname delegated zone check = %+v", it)
+	}
+
+	// Untrusted raw error from custom PrepareTarget never leaks raw strings.
+	items, err = m.Preflight(ctx, CertificateRecord{
+		CA: CALetsEncrypt, Domains: []string{"example.test"},
+		ChallengeType: ChallengeDNS01, DNSProvider: "opaque-zoned",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it, ok := findCheck(items, "dns_zone"); !ok || it.Status != PreflightStatusError || strings.Contains(it.Detail, "should-not-leak") || it.Detail == "" {
+		t.Fatalf("opaque PrepareTarget error leaked or empty: %+v", it)
+	}
+
+	// Non-DNSCleanupProvider does not emit dns_zone errors.
+	items, err = m.Preflight(ctx, CertificateRecord{
+		CA: CALetsEncrypt, Domains: []string{"example.test"},
+		ChallengeType: ChallengeDNS01, DNSProvider: "plain",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := findCheck(items, "dns_zone"); ok {
+		t.Fatalf("unexpected dns_zone check for plain provider: %+v", items)
+	}
+}

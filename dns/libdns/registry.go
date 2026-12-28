@@ -10,7 +10,10 @@ import (
 var registry fastcert.DNSRegistry
 
 // Register adds a descriptor and factory atomically, rejecting alias conflicts.
+// Built-in libdns adapters require an explicit authoritative DNS zone unless
+// constructed with WithZone, so RequiresZone is advertised automatically.
 func Register(desc fastcert.DNSProviderDescriptor, factory fastcert.DNSProviderFactory) error {
+	desc.RequiresZone = true
 	return registry.Register(desc, factory)
 }
 

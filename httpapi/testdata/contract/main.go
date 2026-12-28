@@ -51,6 +51,16 @@ func main() {
 	}}); err != nil {
 		log.Fatal(err)
 	}
+	if err = m.RegisterDNSProvider(fastcert.DNSProviderDescriptor{
+		Name:         "offline-zoned",
+		DisplayName:  "Offline zoned fixture",
+		RequiresZone: true,
+		Fields: []fastcert.DNSCredentialField{
+			{Key: "token", Label: "Token", Secret: true, Required: true, Description: "Offline zoned synthetic credential"},
+		},
+	}, func(map[string]string) (fastcert.DNSProvider, error) { return offlineZonedDNS{}, nil }); err != nil {
+		log.Fatal(err)
+	}
 	_, err = m.UpsertCertificate(context.Background(), fastcert.CertificateRecord{ID: "contract-failed", CA: fastcert.CASelfSigned, Domains: []string{"failed.example"}, Enabled: true})
 	if err != nil {
 		log.Fatal(err)
@@ -151,6 +161,32 @@ func (offlineDNS) Present(context.Context, fastcert.DNSTarget) error {
 }
 func (offlineDNS) CleanUp(context.Context, fastcert.DNSTarget) error {
 	return fastcert.ErrDNSUnavailable
+}
+
+type offlineZonedDNS struct{ offlineDNS }
+
+func (offlineZonedDNS) ExactCleanup() bool { return false }
+
+func (offlineZonedDNS) PrepareTarget(target fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+	zone := strings.ToLower(strings.TrimSpace(target.Zone))
+	if zone == "" {
+		return fastcert.DNSTarget{}, &fastcert.DiagnosticError{Detail: "libdns: explicit DNS zone is required", Err: fastcert.ErrValidation}
+	}
+	if !strings.HasSuffix(zone, ".") {
+		zone += "."
+	}
+	fqdn := strings.ToLower(strings.TrimSpace(target.EffectiveFQDN))
+	if fqdn == "" {
+		fqdn = strings.ToLower(strings.TrimSpace(target.FQDN))
+	}
+	if !strings.HasSuffix(fqdn, ".") {
+		fqdn += "."
+	}
+	if fqdn != zone && !strings.HasSuffix(fqdn, "."+zone) {
+		return fastcert.DNSTarget{}, &fastcert.DiagnosticError{Detail: "libdns: challenge owner is outside configured DNS zone", Err: fastcert.ErrValidation}
+	}
+	target.Zone = strings.TrimSuffix(zone, ".")
+	return target, nil
 }
 
 // Preflight can verify the issuer is wired; accidental issue attempts stay offline.

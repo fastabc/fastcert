@@ -20,7 +20,7 @@ const (
 
 // PreflightItem describes a single pre-issuance readiness check result.
 // Check is one of: clock, configuration, targets, directory, domain_proof,
-// issuer, eab, dns_credentials, challenge.
+// issuer, eab, dns_credentials, dns_zone, challenge.
 type PreflightItem struct {
 	Check  string `json:"check"`
 	Status string `json:"status"` // ok | warning | error
@@ -212,10 +212,22 @@ func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]Prefl
 	}
 	switch rec.ChallengeType {
 	case ChallengeDNS01:
-		if _, err := m.resolveDNSProviderDetails(ctx, rec.DNSProvider, rec.DNSCredentialID); err != nil {
+		resolved, err := m.resolveDNSProviderDetails(ctx, rec.DNSProvider, rec.DNSCredentialID)
+		if err != nil {
 			items = append(items, PreflightItem{Check: "dns_credentials", Status: PreflightStatusError, Detail: "DNS-01 provider or credentials unavailable"})
 		} else {
 			items = append(items, PreflightItem{Check: "dns_credentials", Status: PreflightStatusOK})
+			if prep, ok := resolved.provider.(DNSCleanupProvider); ok {
+				if err := checkDNSTargets(prep, domains, rec.DNSZone, rec.DNSCNAMETarget); err != nil {
+					detail := FailureDetail(err)
+					if detail == "" {
+						detail = "DNS-01 target zone validation failed"
+					}
+					items = append(items, PreflightItem{Check: "dns_zone", Status: PreflightStatusError, Detail: detail})
+				} else {
+					items = append(items, PreflightItem{Check: "dns_zone", Status: PreflightStatusOK})
+				}
+			}
 		}
 	case ChallengeTLSALPN01:
 		if !m.tlsALPNEnabled {
@@ -241,6 +253,16 @@ func (m *Manager) SupportedChallenges() []string {
 		types = append(types, ChallengeTLSALPN01)
 	}
 	return types
+}
+
+func checkDNSTargets(prep DNSCleanupProvider, domains []string, zone, cnameTarget string) error {
+	for _, domain := range domains {
+		target := BuildDNSTarget(domain, "preflight.check", zone, cnameTarget, 60)
+		if _, err := prep.PrepareTarget(target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func containsWildcard(domains []string) bool {

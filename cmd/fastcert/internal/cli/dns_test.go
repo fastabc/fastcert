@@ -26,7 +26,7 @@ func TestDNSCommandsCredentialsAndPreflight(t *testing.T) {
 
 	// dns info works with alias ("cf" -> cloudflare) and cloud providers ("route53")
 	code, infoOut, errOut := runCLI(t, []string{"dns", "info", "cf", "--no-dotenv"}, cli.Runtime{})
-	if code != 0 || !strings.Contains(infoOut, "CLOUDFLARE_DNS_API_TOKEN") {
+	if code != 0 || !strings.Contains(infoOut, "CLOUDFLARE_DNS_API_TOKEN") || !strings.Contains(infoOut, "DNS Zone:     required (--dns.zone)") {
 		t.Fatalf("dns info cf failed (%d): out=%s err=%s", code, infoOut, errOut)
 	}
 	code, r53Out, errOut := runCLI(t, []string{"dns", "info", "route53", "--no-dotenv"}, cli.Runtime{})
@@ -48,12 +48,21 @@ func TestDNSCommandsCredentialsAndPreflight(t *testing.T) {
 	if code != 0 || !strings.Contains(credList, "cf-main") {
 		t.Fatalf("dns cred list failed (%d): out=%s err=%s", code, credList, errOut)
 	}
-	code, preOut, errOut := runCLI(t, []string{
+	// Preflight fails cleanly when libdns explicit --dns.zone is omitted.
+	code, missingZoneOut, _ := runCLI(t, []string{
 		"preflight", "--no-dotenv", "--path", stateRoot,
 		"-d", "example.com", "-d", "*.example.com",
 		"--dns", "cloudflare", "--dns.cred-id", "cf-main",
 	}, cli.Runtime{})
-	if code != 0 || !strings.Contains(preOut, "dns_credentials") {
+	if code == 0 || !strings.Contains(missingZoneOut, "dns_zone") || !strings.Contains(missingZoneOut, "explicit DNS zone is required") {
+		t.Fatalf("expected preflight to fail without --dns.zone (%d): out=%s", code, missingZoneOut)
+	}
+	code, preOut, errOut := runCLI(t, []string{
+		"preflight", "--no-dotenv", "--path", stateRoot,
+		"-d", "example.com", "-d", "*.example.com",
+		"--dns", "cloudflare", "--dns.cred-id", "cf-main", "--dns.zone", "example.com",
+	}, cli.Runtime{})
+	if code != 0 || !strings.Contains(preOut, "dns_credentials") || !strings.Contains(preOut, "dns_zone") {
 		t.Fatalf("preflight failed (%d): out=%s err=%s", code, preOut, errOut)
 	}
 
@@ -94,9 +103,9 @@ func TestGoogleCloudDNSFileCredentialFromDotEnv(t *testing.T) {
 		"--path", filepath.Join(dir, "state"),
 		"--env-file", envPath,
 		"-d", "*.gcp.example.com",
-		"--dns", "googleclouddns",
+		"--dns", "googleclouddns", "--dns.zone", "example.com",
 	}, cli.Runtime{})
-	if code != 0 || !strings.Contains(out, "dns_credentials") {
+	if code != 0 || !strings.Contains(out, "dns_credentials") || !strings.Contains(out, "dns_zone") {
 		t.Fatalf("gcp preflight from .env failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	// Saving via the CLI materializes operator-provided JSON before persisting.

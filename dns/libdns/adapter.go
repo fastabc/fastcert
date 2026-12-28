@@ -169,7 +169,7 @@ func splitZoneAndName(target fastcert.DNSTarget, defaultZone string) (zone, relN
 		fqdn = strings.ToLower(strings.TrimSpace(target.FQDN))
 	}
 	if fqdn == "" {
-		return "", "", errors.New("libdns: target FQDN is empty")
+		return "", "", &fastcert.DiagnosticError{Detail: "libdns: target FQDN is empty", Err: fastcert.ErrValidation}
 	}
 	if !strings.HasSuffix(fqdn, ".") {
 		fqdn += "."
@@ -179,10 +179,10 @@ func splitZoneAndName(target fastcert.DNSTarget, defaultZone string) (zone, relN
 		zone = defaultZone
 	}
 	if zone == "" {
-		return "", "", errors.New("libdns: explicit DNS zone is required")
+		return "", "", &fastcert.DiagnosticError{Detail: "libdns: explicit DNS zone is required", Err: fastcert.ErrValidation}
 	}
 	if fqdn != zone && !strings.HasSuffix(fqdn, "."+zone) {
-		return "", "", errors.New("libdns: challenge owner is outside configured DNS zone")
+		return "", "", &fastcert.DiagnosticError{Detail: "libdns: challenge owner is outside configured DNS zone", Err: fastcert.ErrValidation}
 	}
 	relName = libdns.RelativeName(fqdn, zone)
 	if relName == "" {

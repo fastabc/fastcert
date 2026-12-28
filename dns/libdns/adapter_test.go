@@ -134,3 +134,73 @@ func TestAdapterRejectsCanceledOperations(t *testing.T) {
 		t.Fatalf("canceled operations changed records: %v", drv.records)
 	}
 }
+
+func TestAdapterZoneValidationErrorsAndPreflight(t *testing.T) {
+	drv := &memZoneDriver{}
+	prov, err := clibdns.NewProvider(drv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prov.PrepareTarget(fastcert.BuildDNSTarget("app.example.test", "tok.thumb", "", "", 60)); !errors.Is(err, fastcert.ErrValidation) || fastcert.FailureDetail(err) != "libdns: explicit DNS zone is required" {
+		t.Fatalf("missing zone err = %v, detail = %q", err, fastcert.FailureDetail(err))
+	}
+	if _, err := prov.PrepareTarget(fastcert.BuildDNSTarget("app.other.test", "tok.thumb", "example.test", "", 60)); !errors.Is(err, fastcert.ErrValidation) || fastcert.FailureDetail(err) != "libdns: challenge owner is outside configured DNS zone" {
+		t.Fatalf("outside zone err = %v, detail = %q", err, fastcert.FailureDetail(err))
+	}
+
+	m, err := fastcert.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RegisterDNSProviderFactory("mem-libdns", func(map[string]string) (fastcert.DNSProvider, error) {
+		return clibdns.NewProvider(drv)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RegisterDNSProviderFactory("mem-libdns-default", func(map[string]string) (fastcert.DNSProvider, error) {
+		return clibdns.NewProvider(drv, clibdns.WithZone("example.test"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := t.Context()
+	items, err := m.Preflight(ctx, fastcert.CertificateRecord{
+		CA: fastcert.CALetsEncrypt, Domains: []string{"*.example.test", "example.test"},
+		ChallengeType: fastcert.ChallengeDNS01, DNSProvider: "mem-libdns",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(items, func(it fastcert.PreflightItem) bool {
+		return it.Check == "dns_zone" && it.Status == fastcert.PreflightStatusError && it.Detail == "libdns: explicit DNS zone is required"
+	}) {
+		t.Fatalf("expected dns_zone error in preflight: %+v", items)
+	}
+
+	items, err = m.Preflight(ctx, fastcert.CertificateRecord{
+		CA: fastcert.CALetsEncrypt, Domains: []string{"*.example.test", "example.test"},
+		ChallengeType: fastcert.ChallengeDNS01, DNSProvider: "mem-libdns", DNSZone: "example.test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(items, func(it fastcert.PreflightItem) bool {
+		return it.Check == "dns_zone" && it.Status == fastcert.PreflightStatusOK
+	}) {
+		t.Fatalf("expected dns_zone ok in preflight: %+v", items)
+	}
+
+	// Provider constructed with WithZone satisfies preflight even without per-cert DNSZone.
+	items, err = m.Preflight(ctx, fastcert.CertificateRecord{
+		CA: fastcert.CALetsEncrypt, Domains: []string{"*.example.test"},
+		ChallengeType: fastcert.ChallengeDNS01, DNSProvider: "mem-libdns-default",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(items, func(it fastcert.PreflightItem) bool {
+		return it.Check == "dns_zone" && it.Status == fastcert.PreflightStatusOK
+	}) {
+		t.Fatalf("expected WithZone provider dns_zone ok in preflight: %+v", items)
+	}
+}

@@ -38,6 +38,9 @@ func TestRegisterAllLightweightProviders(t *testing.T) {
 		}
 	}
 	for _, desc := range clibdns.Descriptors() {
+		if !desc.RequiresZone {
+			t.Errorf("provider %q is missing RequiresZone=true", desc.Name)
+		}
 		for _, f := range desc.Fields {
 			if f.EnvFallback == "" {
 				t.Errorf("provider %q field %q is missing EnvFallback", desc.Name, f.Key)

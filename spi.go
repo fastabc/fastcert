@@ -81,13 +81,14 @@ type DNSCredentialField struct {
 
 // DNSProviderDescriptor carries metadata for dynamic UI forms and validation.
 type DNSProviderDescriptor struct {
-	Name        string               `json:"name"`
-	DisplayName string               `json:"display_name,omitempty"`
-	Aliases     []string             `json:"aliases,omitempty"`
-	Fields      []DNSCredentialField `json:"fields,omitempty"`
-	Stateful    bool                 `json:"stateful,omitempty"`
-	SchemaKnown bool                 `json:"schema_known"`
-	Available   bool                 `json:"available"`
+	Name         string               `json:"name"`
+	DisplayName  string               `json:"display_name,omitempty"`
+	Aliases      []string             `json:"aliases,omitempty"`
+	Fields       []DNSCredentialField `json:"fields,omitempty"`
+	Stateful     bool                 `json:"stateful,omitempty"`
+	RequiresZone bool                 `json:"requires_zone,omitempty"`
+	SchemaKnown  bool                 `json:"schema_known"`
+	Available    bool                 `json:"available"`
 }
 
 // DNSPropagator waits for DNS-01 TXT records to propagate before CA validation.

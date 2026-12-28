@@ -86,6 +86,9 @@ func cmdDNSInfo(lc *loadedConfig, provider string, rt Runtime) error {
 	if len(desc.Aliases) > 0 {
 		fmt.Fprintf(rt.Stdout, "Aliases:      %s\n", strings.Join(desc.Aliases, ", "))
 	}
+	if desc.RequiresZone {
+		fmt.Fprintln(rt.Stdout, "DNS Zone:     required (--dns.zone)")
+	}
 	if len(desc.Fields) == 0 {
 		fmt.Fprintln(rt.Stdout, "Credentials:  none (interactive)")
 		return nil
