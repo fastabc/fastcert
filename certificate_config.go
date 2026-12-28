@@ -262,11 +262,13 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 	if !isSafeID(certID) {
 		return fmt.Errorf("%w: invalid certificate id", ErrValidation)
 	}
-	// Reserve slots for fence, cert, lastRun check, bundle, and current archived version.
+	// Reserve slots for fence, cert, latest operation check, bundle, and current archived version.
 	batchLimit := m.maxBatchDeletes(6)
 	for {
 		var done bool
 		err := m.withTx(ctx, func(tx *storeTx) error {
+			// A retry may need more batches than the conflicting attempt.
+			done = false
 			if err := tx.Fence(ctx, "cert:"+certID); err != nil {
 				return err
 			}

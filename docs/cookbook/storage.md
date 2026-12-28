@@ -45,7 +45,8 @@ Implemented in [`bundle_versions.go`](../../bundle_versions.go) and [`bundle_rol
 - Every adopted certificate generation is archived atomically alongside the active bundle in `CollBundleVersions` under `<certID>/<20-digit-generation>`.
 - By default (`DefaultMaxBundleVersions = 20`), the 20 most recent generations per certificate are retained and older generations are pruned automatically. Tune per manager via `WithMaxBundleVersions(n)` (pass `0` to disable) or globally via `Settings.History.MaxBundleVersions`.
 - `ListBundleVersions(ctx, certID)` returns summaries newest-first without private keys; `GetBundleVersion(ctx, certID, gen)` returns public certificate material only (use `ExportBundleVersionKey(ctx, certID, gen, actor)` for audited private-key retrieval); `RollbackBundleVersion(ctx, certID, gen, opts)` enforces fail-closed auditing, atomic `ExpectedConfigVersion` precondition checks, and lock-before-deploy `DeployHook`/`DeployReceipt` verification before promoting the historical bundle monotonically as `CurrentGeneration + 1`, updating SNI serving, and emitting a `certificate.rollback` audit event.
-- Deleting a certificate removes all of its archived bundle versions in the same fenced transaction.
+- With a deploy hook, the Manager checks ownership and expiry before the call and again before adoption. `Shutdown` cancels the rollback and waits for the hook and ledger cleanup. Hooks should honor cancellation. A lost commit response prompts a durable reread without another deployment. If deployment remains uncertain, the previous generation stays active. Reconcile the destination and history before using `ResetOperation` to abandon that operation.
+- Deletion removes older archives in bounded transactions. The final transaction removes the current archive, certificate record and active bundle together. Background retention checks the scanned revision so a reused certificate ID cannot cause it to prune a replacement archive.
 
 ---
 

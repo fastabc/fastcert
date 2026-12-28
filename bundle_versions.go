@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fastabc/fastkit/objstore"
 )
 
 // BundleVersion summarizes one archived adopted certificate bundle generation.
@@ -206,24 +208,24 @@ func (m *Manager) pruneBundleVersions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	byCert := make(map[string][]string)
+	byCert := make(map[string][]objstore.ObjectMeta)
 	for _, meta := range metas {
 		certID, _, ok := parseBundleVersionKey(meta.Key.Name)
 		if !ok {
 			continue
 		}
-		byCert[certID] = append(byCert[certID], meta.Key.Name)
+		byCert[certID] = append(byCert[certID], meta)
 	}
 	chunkSize := m.maxBatchDeletes(4)
-	for certID, names := range byCert {
-		if len(names) <= maxVersions {
+	for certID, versions := range byCert {
+		if len(versions) <= maxVersions {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		sort.Strings(names)
-		excess := names[:len(names)-maxVersions]
+		objstore.SortObjectMeta(versions)
+		excess := versions[:len(versions)-maxVersions]
 		for lo := 0; lo < len(excess); lo += chunkSize {
 			chunk := excess[lo:min(lo+chunkSize, len(excess))]
 			if err := m.withTx(ctx, func(tx *storeTx) error {
@@ -232,11 +234,31 @@ func (m *Manager) pruneBundleVersions(ctx context.Context) error {
 				}
 				var currentKey string
 				var rec CertificateRecord
-				if err := readStoredCertificate(ctx, tx, certID, &rec); err == nil && rec.CurrentGeneration > 0 {
+				if err := readStoredCertificate(ctx, tx, certID, &rec); err != nil {
+					if errors.Is(err, ErrNotFound) {
+						return nil
+					}
+					return err
+				}
+				if rec.CurrentGeneration > 0 {
 					currentKey = bundleVersionKey(certID, rec.CurrentGeneration)
 				}
-				for _, name := range chunk {
+				for _, meta := range chunk {
+					name := meta.Key.Name
 					if name == currentKey {
+						continue
+					}
+					// Recreating an ID reuses its generation keys. Bind the
+					// delete to the exact row selected before taking the fence,
+					// including on a transaction retry.
+					row, err := tx.Get(ctx, CollBundleVersions, name)
+					if errors.Is(err, ErrNotFound) {
+						continue
+					}
+					if err != nil {
+						return err
+					}
+					if row.Revision != meta.Revision {
 						continue
 					}
 					if err := tx.Delete(ctx, CollBundleVersions, name); err != nil {

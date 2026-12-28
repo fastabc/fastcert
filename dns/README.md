@@ -16,7 +16,9 @@ Certificate [labels](../docs/cookbook/management.md#certificate-labels) are publ
 | `dns/libdns/<cloud>` | `go 1.26.0` | **6 isolated heavy submodules** (`oraclecloud`, `linode`, `netlify`, `azure`, `route53`, `googleclouddns`) | **`+1.46 MiB ~ +8.46 MiB`** each | Physically isolated per `go.mod` |
 | `dns/lego` | `go 1.26.0` | Adapter-only by default (zero vendor SDKs); **8 curated** (`-tags lego_dns_curated`) + **252 extended** (`-tags "lego_dnslight lego_dns_<name>"`) | Single isolated: **`+0.84 MiB ~ +2.70 MiB`**<br>All 8 curated: **`+5.04 MiB`** | 539 modules in [`lego/v5`](https://github.com/go-acme/lego) graph |
 
-The binary-size and import-count tables below are historical isolated-provider measurements; they compare the dependency families, not an exact v0.2.0 binary size guarantee. The v0.3.5 candidate uses miekg/dns v1.1.74 and OracleCloud v1.2.0. Version and size measurements below retain their historical provenance; current Go floors follow go.mod.
+The binary-size and import-count tables below are historical isolated-provider measurements; actual sizes depend on the selected modules and build flags. The v0.3.5 candidate uses miekg/dns v1.1.74 and OracleCloud v1.2.0. Version and size measurements below retain their historical provenance; current Go floors follow go.mod.
+
+For Tencent Cloud DNSPod (`tencentcloud`, aliases `tencent_cloud` and `dnspod`), the built-in adapter applies a minimum TXT TTL of 600 seconds during target preparation and record creation. Higher TTLs are preserved. The propagation timeout is configured separately.
 
 Google Cloud DNS requires **service-account JSON content**, not an arbitrary host path, or an empty credential for Application Default Credentials (ADC). The isolated adapter bridges the upstream file-only interface with an owner-only temporary file during each synchronous operation and removes it on return. Abrupt process termination can leave a temporary file; use a protected runtime temp location and normal host credential hygiene. The upstream driver still cannot guarantee cancellation of its background zone discovery.
 
@@ -43,7 +45,7 @@ The root module (`github.com/fastabc/fastcert`) ships **no** built-in DNS vendor
 
 Use this directly when you already maintain a custom DNS HTTP client and want zero external DNS dependencies.
 
-`Manager.Recover` skips active local runs and unexpired remote operations to protect TXT records during propagation. The ledger writes pending before Present and records `cleanup_pending` or `cleaned` afterward. Only an explicitly verified exact, idempotent deleter can retry across restarts, with an unchanged provider/credential revision and identity, the saved effective FQDN/zone/value, a conditional claim and bounded retry backoff. Process-bound, legacy, incomplete or replaced credential records remain visible for manual cleanup. Challenge token/key authorization is not persisted merely to reconstruct provider calls. No built-in vendor earns restart-cleanup authorization solely by implementing a standard RecordDeleter.
+`Manager.Recover` skips unexpired operations on every node. Expired local operations also lose ownership before cleanup. If cleanup transactions conflict, only the worker that committed its claim may call the driver. The ledger writes pending before Present and records `cleanup_pending` or `cleaned` afterward. Only an explicitly verified exact, idempotent deleter can retry across restarts, with an unchanged provider/credential revision and identity, the saved effective FQDN/zone/value, a conditional claim and bounded retry backoff. Process-bound, legacy, incomplete or replaced credential records remain visible for manual cleanup. Challenge token/key authorization is not persisted merely to reconstruct provider calls. No built-in vendor earns restart-cleanup authorization solely by implementing a standard RecordDeleter.
 
 ---
 

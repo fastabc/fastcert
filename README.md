@@ -16,6 +16,7 @@ FastCert is not a CA server, a reverse proxy, an identity platform or a backgrou
 | --- | --- | --- |
 | An existing gateway or reverse proxy terminates TLS | [`https` proxy mode](https/README.md) | The gateway owns TLS; the app listens on loopback HTTP. |
 | Your Go service consumes centrally issued PEM files | [`https` files mode](https/README.md) | The issuer/publisher runs elsewhere; FastCert validates and reloads the files. |
+| Your host already owns a shared `Manager` | [`https` external mode](https/README.md#shared-manager) | Bind each host to a trusted record ID and serve its adopted certificate. |
 | Your Go service needs its own public HTTPS certificate | [`https` acme mode](https/README.md) | FastCert issues and renews exact, configured DNS names in-process. |
 | Your host needs a certificate management platform, wildcard/IP SANs, custom providers, signing policies or shared storage | [Core `Manager`](docs/cookbook/host-integration.md) | You assemble the issuer, store, challenge handling and serving/publishing. |
 | You need certificates from a terminal or scheduled job | [Standalone CLI](cmd/fastcert/README.md) | Issue, inspect, renew and export files; a one-shot command is not a scheduler. |
@@ -26,10 +27,10 @@ Start with the [Cookbook](docs/cookbook/README.md) for working host integration,
 
 ### 1. Embed HTTPS in an existing Go service
 
-Run the included [public-API example](https/examples/server/main.go) from this checkout. This only checks a local proxy-mode configuration, without opening a port or contacting a CA or DNS provider:
+Run the included [public-API example](https/examples/server/main.go) from the repository root with Python 3.11+, Git and Go 1.27.5+. This only checks a local proxy-mode configuration, without opening a port or contacting a CA or DNS provider:
 
 ```sh
-go -C https run ./examples/server -config examples/server/proxy.json -check
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C https run ./examples/server -config examples/server/proxy.json -check
 # valid TLS mode: proxy; origins=2
 ```
 
@@ -37,13 +38,16 @@ Omit `-check` to start the example on loopback `127.0.0.1:8089`. It is a diagnos
 
 ### 2. Use the certificate lifecycle directly
 
+The examples use the **v0.3.5 candidate** API. When upgrading from v0.3.0, update the `webapi` and `issuer/xacme` imports to `httpapi` and `issuer/acmex`, and migrate history and SSE clients. See the [upgrade notes](CHANGELOG.md).
+
+Run the Go example below from this checkout. For a separate application, run these commands in its module **once the corresponding tags are published**. Only the first command is needed for the core.
+
 ```sh
-go get github.com/fastabc/fastcert@v0.3.0
+go get github.com/fastabc/fastcert@v0.3.5
+go get github.com/fastabc/fastcert/https@v0.3.5
 ```
 
-**Source checkout vs. published SDK:** this checkout prepares v0.3.5, including `httpapi`, `issuer/acmex`, and the current certificate management API. Examples below use the candidate source; the published install commands still target v0.3.0 until v0.3.5 is verified and released. See the [candidate SDK and CLI changes](CHANGELOG.md).
-
-The root SDK and previously published nested modules are available at `v0.3.0`. For example, `go get github.com/fastabc/fastcert/https@v0.3.0` installs the optional HTTPS runtime. See the [SDK release](https://github.com/fastabc/fastcert/releases/tag/v0.3.0), [CLI release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.0), and [release qualification](CHANGELOG.md#release-qualification).
+For the previous release see the [v0.3.0 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.3.0) and [v0.3.0 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.0).
 
 The following example issues a temporary **self-signed development certificate** entirely offline, using the in-memory ledger and no issuer or DNS driver. It does not establish public trust or start a network listener.
 
@@ -95,12 +99,12 @@ It prints `adopted: generation 1, [localhost]`. For production, replace the ephe
 
 ### 3. Use the CLI
 
-From the checkout (Go 1.27.5+), build the standalone binary and try it in a new temporary directory:
+From the repository root, use Go 1.27.5+ and Python 3.11+ to build the candidate CLI and issue a local self-signed certificate. The candidate tool assembles the matching modules from this checkout before tags are available.
 
 ```sh
-make build-cli
 work="$(mktemp -d)"
-./bin/fastcert run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -o "$work/fastcert" .
+"$work/fastcert" run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
 ```
 
 The default `lego` layout writes PEM files under `<path>/certificates/`; `flat` and `versioned` layouts are also supported. The CLI uses FastConf v1.11.0 with configuration file → `.env` → environment → explicit flags (later layers win); it masks secrets in diagnostics. See the [CLI guide](cmd/fastcert/README.md) for prebuilt archives, lite builds, public ACME challenges, renewal commands, configuration and output paths. A local self-signed certificate is for development only.
@@ -146,7 +150,7 @@ Use only the optional modules you need:
 | [`dns/lego`](dns/README.md) | 1.26.0 | Adapter-only by default; `lego_dns_curated` (8 providers) or `lego_dnslight lego_dns_<name>` (252 providers) |
 | [`cmd/fastcert`](cmd/fastcert/README.md) | 1.27.5 | Standalone CLI; full (32 libdns providers + manual DNS) or `fastcert_lite` (26 + manual) |
 
-The Go minimum of the final application is determined by its selected module closure. Go build tags isolate imports and the actual binary, not necessarily every transitive entry in the module graph. The [module-role policy](tools/release-policy.json) includes the separate integration-test modules. The [DNS guide](dns/README.md) lists all providers and measured binary size differences.
+The Go minimum of the final application is determined by its selected module closure. Go build tags isolate imports and the actual binary, not necessarily every transitive entry in the module graph. The [module-role policy](tools/release-policy.json) includes one integration-only module (`test/pebble`). The [DNS guide](dns/README.md) lists all providers and measured binary size differences.
 
 ### Adding Custom / Unbundled DNS-01 Providers
 
@@ -177,7 +181,7 @@ See [management API and FastUI](docs/cookbook/management.md) for API contracts, 
 
 ```sh
 make fastrelease-check fastrelease-plan
-make test-all           # local validation suites
+make test-candidate VERSION=v0.3.5  # isolated modules, features and consumers
 make test-tools         # tooling regression tests
 make bench
 ```

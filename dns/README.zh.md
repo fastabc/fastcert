@@ -27,9 +27,11 @@
 | `namecheap` | **`+168.6 KB`** | `+1.40 MiB`（`+1,437.4 KB`） | 约 **8.5×** 更小 |
 | 默认合集 | 26 家合计 **`+1.82 MiB`** | 精选 8 家合计 **`+5.04 MiB`** | 超 3 倍厂商数，体积仅约 36% |
 
-以下体积、导入数量为历史单驱动隔离测量，用于选型对比，并非 v0.2.0 实际二进制大小承诺。 v0.3.5 候选依赖更新至 miekg/dns v1.1.74、OracleCloud v1.2.0；版本/体积列保留原始测量值，当前 Go floor 以 go.mod 为准。
+以下体积、导入数量为历史单驱动隔离测量，用于选型对比，实际体积取决于所选模块和编译参数。v0.3.5 候选依赖更新至 miekg/dns v1.1.74、OracleCloud v1.2.0；版本/体积列保留原始测量值，当前 Go floor 以 go.mod 为准。
 
 ---
+
+使用腾讯云 DNSPod（`tencentcloud`，别名 `tencent_cloud`、`dnspod`）时，内置适配器在准备目标和写入 TXT 时将 TTL 下限设为 600 秒。更大的 TTL 保持不变。TTL 与传播探测的超时时间相互独立。
 
 Google Cloud DNS 只接受**服务账号 JSON 内容**（不接受任意宿主文件路径），或空凭据以使用 Application Default Credentials（ADC）。隔离驱动在每次同步操作期间用仅所有者可读写的短期文件桥接上游接口，返回时清理。进程被强制终止仍可能留下临时文件，应使用受保护的运行时临时目录。上游的后台 zone discovery 暂不能保证取消。
 
@@ -43,7 +45,7 @@ Google Cloud DNS 只接受**服务账号 JSON 内容**（不接受任意宿主�
 
 适合已有自研 HTTP DNS 客户端、追求极致二进制体积与零外部依赖的场景。
 
-`Manager.Recover` 跳过本机活动运行与未到截止的远端签发，避免传播期间误删 TXT。Present 前持久化 pending，随后成功为 cleaned、失败为 cleanup_pending。仅经明确验证的精确且幂等删除器可跨进程按退避重试，必须匹配原厂商、凭据 revision/身份与保存的实际 FQDN/zone/value，并持有条件认领。原进程依赖、历史不完整、凭据删除或替换均显式保留为人工清理；不会为此持久化 token/keyAuth，也不会整组删除 TXT。实现 RecordDeleter 不自动等于允许恢复重试。
+`Manager.Recover` 跳过所有节点上尚未到期的活动操作。本机操作到期后也会失去执行权。若多个清理事务发生冲突，只有成功提交认领记录的一方可以调用驱动。Present 前持久化 pending，随后成功为 cleaned、失败为 cleanup_pending。仅经明确验证的精确且幂等删除器可跨进程按退避重试，必须匹配原厂商、凭据 revision/身份与保存的实际 FQDN/zone/value，并持有条件认领。原进程依赖、历史不完整、凭据删除或替换均显式保留为人工清理；不会为此持久化 token/keyAuth，也不会整组删除 TXT。实现 RecordDeleter 不自动等于允许恢复重试。
 
 ---
 

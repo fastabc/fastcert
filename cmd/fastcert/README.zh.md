@@ -35,26 +35,24 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 
 ### 从源码构建
 
+在仓库根目录运行。候选构建需要 Go 1.27.5+、Python 3.11+ 和 Git。工具使用临时模块代理，输出写到指定的绝对路径，构建时无需公开的 v0.3.5 标签。
+
 ```sh
-# 完整版（默认）：内置全部 32 家 libdns 提供商（剥离后约 31 MiB）
-make build-cli
-
-# 或在 cmd/fastcert 目录直接构建
-cd cmd/fastcert && go build -ldflags="-s -w" -o fastcert .
-
-# 轻量版：仅包含 26 家轻量 libdns 提供商，不编入 6 大云 SDK（剥离后约 13 MiB）
-cd cmd/fastcert && go build -ldflags="-s -w" -tags fastcert_lite -o fastcert-lite .
+out="$(mktemp -d)"
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -o "$out/fastcert" .
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
+"$out/fastcert" version
+"$out/fastcert-lite" version
 ```
 
-### 通过 `go install` 安装
+### 安装已发布的源码版本
+
+以下命令需要 SDK 与 CLI 的 v0.3.5 标签均已发布。此前可将版本替换为 `v0.3.0` 安装上一版。标签发布后，也可在对应版本的仓库根目录运行 `make build-cli VERSION=v0.3.5`。
 
 ```sh
-# 已发布的完整版本（Go 1.27.5+）：
-go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.0
-# 或安装 26 家轻量版：
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.0
-# 或从当前源码目录安装：
-cd cmd/fastcert && go install .
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.5
+# 或改用 Lite
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.5
 ```
 
 Release 预编译制品带有版本标记；直接通过 Go 源码安装的 CLI 可能显示 `dev`，用 `go version -m $(command -v fastcert)` 可确认真实模块版本。
@@ -87,7 +85,7 @@ fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudfla
 
 ```sh
 CLOUDFLARE_DNS_API_TOKEN=your_token \
-  fastcert --email ops@example.com --dns cloudflare -d example.com -d '*.example.com' run
+  fastcert --email ops@example.com --dns cloudflare --dns.zone example.com -d example.com -d '*.example.com' run
 ```
 
 ### 2. 独立 HTTP-01 与 TLS-ALPN-01 监听
@@ -194,6 +192,8 @@ fastcert config explain dns_creds.cloudflare.api_token
 ## 输出布局与本地状态存储
 
 内部 ACME 账号、崩溃安全检查点、证书历史版本归档（每证书默认 20 代）、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带排他目录锁的 `fastkit/objstore/file` Snapshot+WAL 存储）。证书文件通过 `DeployHook` + `DeployReceipt` 校验后原子落盘；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。完整的 `objstore` 与发布器磁盘契约见 [docs/cookbook/storage.zh.md](../../docs/cookbook/storage.zh.md)。
+
+v0.3.5 的 `inspect --json` 使用 `operations` 返回操作历史。若回滚部署中断，先核对目标文件、操作状态和当前代次。确认外部结果并决定放弃该操作后，才执行 `fastcert reset <id>`。重置不会撤销已经写入的文件。
 
 配合同版 SDK，`list --json` 和 `inspect --json` 会返回非空[证书标签](../../docs/cookbook/management.zh.md#证书标签)。这些公开路由信息通过 SDK 或 Web API 管理。CLI 保留已有标签，不提供标签参数。
 

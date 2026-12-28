@@ -16,6 +16,7 @@ FastCert 不是 CA 服务、反向代理、身份管理平台或后台任务服�
 | --- | --- | --- |
 | 已有网关或反向代理终止 TLS | [`https` proxy 模式](https/README.zh.md) | 网关负责 TLS，应用仅监听本机 HTTP。 |
 | Go 服务消费统一签发的 PEM 文件 | [`https` files 模式](https/README.zh.md) | 外部签发和发布，FastCert 校验并自动加载文件。 |
+| 宿主已有共享的 `Manager` | [`https` external 模式](https/README.zh.md) | 由宿主将每个主机名绑定到可信证书 ID，运行时读取已采纳证书。 |
 | Go 服务需要自主管理公网 HTTPS 证书 | [`https` acme 模式](https/README.zh.md) | FastCert 在进程内签发和续签明确配置的 DNS 域名。 |
 | 宿主需要证书管理平台、通配符/IP SAN、自定义厂商、签发策略或共享存储 | [核心 `Manager`](docs/cookbook/host-integration.zh.md) | 自行装配签发器、存储、验证方式和服务/发布流程。 |
 | 使用终端或定时任务管理证书 | [独立 CLI](cmd/fastcert/README.zh.md) | 签发、查看、续签、导出文件；单次命令不是调度器。 |
@@ -26,10 +27,10 @@ FastCert 不是 CA 服务、反向代理、身份管理平台或后台任务服�
 
 ### 1. 为现有 Go 服务接入 HTTPS
 
-在当前源码目录运行自带的[公共 API 示例](https/examples/server/main.go)。以下命令仅检查本地 proxy 模式配置，不监听端口、不访问外部 CA 或 DNS：
+在仓库根目录用 Python 3.11+、Git 和 Go 1.27.5+ 运行自带的[公共 API 示例](https/examples/server/main.go)。以下命令仅检查本地 proxy 模式配置，不监听端口、不访问外部 CA 或 DNS：
 
 ```sh
-go -C https run ./examples/server -config examples/server/proxy.json -check
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C https run ./examples/server -config examples/server/proxy.json -check
 # valid TLS mode: proxy; origins=2
 ```
 
@@ -37,13 +38,16 @@ go -C https run ./examples/server -config examples/server/proxy.json -check
 
 ### 2. 直接使用证书生命周期内核
 
+本页示例使用 **v0.3.5 候选版** 的 API。从 v0.3.0 升级时，将 `webapi`、`issuer/xacme` 的导入路径改为 `httpapi`、`issuer/acmex`，并同步更新操作历史和 SSE 客户端。详见[升级说明](CHANGELOG.md)。
+
+在本仓库根目录可直接运行下方 Go 示例。独立应用请等所需模块的标签都已发布后，再在应用模块里执行以下命令。仅使用内核时只需第一条。
+
 ```sh
-go get github.com/fastabc/fastcert@v0.3.0
+go get github.com/fastabc/fastcert@v0.3.5
+go get github.com/fastabc/fastcert/https@v0.3.5
 ```
 
-上面的安装命令及下方的版本链接指向已发布的 v0.3.0。本分支准备 v0.3.5，包含 `httpapi`、`issuer/acmex` 和当前证书管理 API；下方示例使用候选源码，v0.3.5 实际发布前不要假定标签可用。详见 [SDK 与 CLI 候选发布说明](CHANGELOG.md)。
-
-根 SDK 及此前已发布的嵌套源码模块可使用 `v0.3.0`。例如 `go get github.com/fastabc/fastcert/https@v0.3.0` 安装可选 HTTPS 运行时。详见 [SDK Release](https://github.com/fastabc/fastcert/releases/tag/v0.3.0)、[CLI Release](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.0) 和[发布验收](CHANGELOG.md#release-qualification)。
+已发布版本可查阅 [v0.3.0 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.3.0) 与 [v0.3.0 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.0)。
 
 以下示例直接使用内存账本，在本地离线签发一张**开发用自签名证书**，不需要外部签发器、DNS 驱动或网络监听，也不会建立公网受信任的证书。
 
@@ -95,12 +99,12 @@ func main() {
 
 ### 3. 使用独立 CLI
 
-在当前源码目录使用 Go 1.27.5+ 构建二进制，在新的临时目录体验离线签发：
+从仓库根目录使用 Go 1.27.5+ 和 Python 3.11+ 构建候选 CLI，并在临时目录离线自签。候选工具从本地源码装配同版本模块，无需等待 v0.3.5 标签。
 
 ```sh
-make build-cli
 work="$(mktemp -d)"
-./bin/fastcert run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -o "$work/fastcert" .
+"$work/fastcert" run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
 ```
 
 默认 `lego` 布局将 PEM 文件写入 `<path>/certificates/`；也支持 `flat` 和 `versioned`。CLI 使用 FastConf v1.11.0，配置优先级为配置文件 → `.env` → 环境变量 → 显式参数（后者优先），诊断输出自动脱敏。预编译制品、lite 版、公开 ACME 验证、续签命令、配置及输出路径详见 [CLI 指南](cmd/fastcert/README.zh.md)。自签名证书仅适用于开发场景。
@@ -177,7 +181,7 @@ work="$(mktemp -d)"
 
 ```sh
 make fastrelease-check fastrelease-plan
-make test-all           # 本地验证套件
+make test-candidate VERSION=v0.3.5  # 隔离验证同版本模块、特性组合及消费者
 make test-tools         # 工具回归测试
 make bench
 ```

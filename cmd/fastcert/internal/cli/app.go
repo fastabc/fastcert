@@ -350,12 +350,11 @@ Commands:
 
 Quick Examples:
   # 1. DNS-01 wildcard with Cloudflare (env var or .env with 'export ...')
-  CLOUDFLARE_DNS_API_TOKEN=xxx \
-    fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare
+  fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare --dns.zone example.com
 
-  # 2. Generate .env template for any libdns provider, then run seamlessly
+  # 2. Generate a template and fill in the required credentials before running
   fastcert dns env alidns >> .env
-  fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns alidns
+  fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns alidns --dns.zone example.com
 
   # 3. Standalone HTTP-01 or TLS-ALPN-01
   fastcert run -m ops@example.com -d example.com --http
@@ -383,7 +382,8 @@ Key Flags:
   --email, -m <addr>        ACME account email
   --domains, -d <name>      Domain SAN (repeatable or comma-separated)
   --ip <addr>               Public IP SAN (repeatable or comma-separated)
-  --dns <provider>          DNS-01 provider (32 libdns providers + manual)
+  --dns <provider>          DNS-01 provider (%d libdns providers + manual)
+  --dns.zone <zone>         Authoritative zone for libdns challenges
   --dns.cred <k=v>          Inline DNS credential override (repeatable)
   --http [--http.port :80]  Standalone HTTP-01 challenge listener
   --tls  [--tls.port :443]  Standalone TLS-ALPN-01 challenge listener
@@ -398,5 +398,5 @@ Key Flags:
   --export-env              Print 'export FASTCERT_*' variables after run/renew/export
   --json                    JSON output
   --quiet, -q               Suppress live progress output
-`)
+`, len(clibdns.Descriptors()))
 }

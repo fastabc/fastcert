@@ -130,6 +130,8 @@ func (m *Manager) recoverDNSRecords(ctx context.Context, op Operation) error {
 		}
 		var claimed PendingDNSRecord
 		err = m.withTx(ctx, func(tx *storeTx) error {
+			// Only a claim from the committed attempt permits a provider call.
+			claimed = PendingDNSRecord{}
 			if err := tx.Fence(ctx, "cert:"+op.CertID); err != nil {
 				return err
 			}

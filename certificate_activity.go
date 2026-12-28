@@ -64,8 +64,8 @@ func (m *Manager) observeCertificate(rec CertificateRecord, prev observedOperati
 }
 
 // LatestActivities returns one observation per input in the same order using
-// bounded snapshot views of up to 100 operation IDs per chunk. A missing or
-// foreign operation produces ActivityUnavailable, never ActivityIdle.
+// individual lookups deduplicated within chunks of up to 100 records.
+// A missing or foreign operation produces ActivityUnavailable, never ActivityIdle.
 func (m *Manager) LatestActivities(ctx context.Context, certs []CertificateRecord) ([]CertificateActivity, error) {
 	out := make([]CertificateActivity, 0, len(certs))
 	now := m.now()

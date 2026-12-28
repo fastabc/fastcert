@@ -168,6 +168,21 @@ func (b *OperationBroker) evictRingsLocked() {
 	}
 }
 
+// beginOperation keeps deployment and its terminal ledger write inside the
+// same cancellation and shutdown boundary for issuance and rollback.
+func (b *OperationBroker) beginOperation(ctx context.Context, certID, operationID string) (context.Context, func(), error) {
+	runCtx, cancel := context.WithTimeout(ctx, operationTTL)
+	if err := b.registerOperation(certID, operationID, cancel); err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	done := func() {
+		cancel()
+		b.unregisterOperation(certID, operationID)
+	}
+	return runCtx, done, nil
+}
+
 func (b *OperationBroker) registerOperation(certID, operationID string, cancel context.CancelFunc) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

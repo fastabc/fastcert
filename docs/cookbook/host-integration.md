@@ -272,7 +272,7 @@ If exposing `httpapi.NewHandler` or FastUI's certificate plugin, mount it behind
 
 Next: [renewal scheduling, PEM publication, replicas and troubleshooting](renewal.md).
 
-### Host bootstrap, rollback, and WebAPI admission
+### Host bootstrap, rollback, and HTTP API admission
 
 - Call `Manager.InitializeSettings(ctx, seed)` once on startup instead of comparing a default CA returned by `GetSettings`. Each replica may call it. Exactly one inserts the settings row; later calls return the effective stored settings without replacing an operator's changes. Keep the returned settings private, as they may contain EAB credentials.
 - On deployment, `DeployRequest.Generation` names the new candidate. On rollback only, `RollbackSource` identifies the verified historical certificate ID and generation. Bind that reference to the authorized publication target and retained manifest; do not derive it from a fingerprint, label, or the rollback flag. A distribution receipt does not prove a running listener adopted the certificate.

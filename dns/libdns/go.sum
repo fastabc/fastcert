@@ -4,7 +4,6 @@ github.com/fastabc/fastcert v0.2.0 h1:L1YW69MN7SHE61MsUbJrJZEAbN6bG0e92BBGVbbohI
 github.com/fastabc/fastcert v0.2.0/go.mod h1:fOwgK5tevqKn7SqoyWHhmNEA2c/vdOHzljSIjAQDjIY=
 github.com/fastabc/fastcert v0.3.0 h1:mgyZ2Zc2rOUvdCG9sEh9jsEXiEpR9dsuAV7Jpicy32o=
 github.com/fastabc/fastcert v0.3.0/go.mod h1:GIM3nTBgCtZAbos8NLEEoxwyVIFy5GXRCVr/vK9oAEw=
-github.com/fastabc/fastcert v0.3.5 h1:+shqbiL+OSeDzGxdxJq2j5NGG0dTz7sYuUXTLuk/vKY=
 github.com/fastabc/fastcert v0.3.5/go.mod h1:Wz8KZURA/t9oxz/0Dlm9jr+zHKxeqpLP8dBYsSawO+c=
 github.com/fastabc/fastkit v0.2.0 h1:i3pkNS7gCsezY1vpruF4NpZHf4Y66HI92GSJ3WwMdsk=
 github.com/fastabc/fastkit v0.2.0/go.mod h1:F1nXxo0kLKY2A9J5jXUOxckqTHCZkh8J1WG9mSzOkr4=

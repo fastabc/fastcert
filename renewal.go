@@ -228,6 +228,8 @@ func (m *Manager) Recover(ctx context.Context) error {
 		var current Operation
 		var interrupted bool
 		err := m.withTx(ctx, func(tx *storeTx) error {
+			// The previous attempt may have lost to another recovery.
+			current, interrupted = Operation{}, false
 			if err := tx.Fence(ctx, "cert:"+observed.CertID); err != nil {
 				return err
 			}

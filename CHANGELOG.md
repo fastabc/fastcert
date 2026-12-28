@@ -2,32 +2,25 @@
 
 [Release qualification](#release-qualification)
 
-## [v0.3.5] — unreleased
+## [v0.3.5] — 2026-12-28
 
 ### SDK
 
-- The optional x/crypto ACME issuer is now `github.com/fastabc/fastcert/issuer/acmex` (package `acmex`); the new module path requires its own SDK tag. No alias or historical tag is moved.
-- Hosts can atomically seed settings with `Manager.InitializeSettings` and resolve rollback sources explicitly via `DeployRequest.RollbackSource`. `httpapi.Routes()` exposes the management handler's actual registry and baseline actions without granting access or enabling private forwarding.
-
-- Added validated public certificate labels, conditional label replacement and exact list filtering. Deployment hooks receive current labels, a lifecycle trigger and an explicit rollback flag. Routing changes follow the existing deployment conflict and reconciliation rules.
-- Added `https.ModeExternal` and `https.NewManagerSource` for strict multi-origin serving from an existing Manager. The host membership method is now `Origins.AllowsHost` (previously `HasHost`). Host-trusted hostname-to-record bindings use the exact adopted certificate, never another record with an overlapping SAN. Default HTTPS builds exclude the FastCert root, ACME issuers and DNS drivers.
-- Updated the FastKit dependency to v0.3.5 and refreshed DNS and ACME dependencies. The root stays at Go 1.25.5; DNS propagation and libdns adapters (including the cloud drivers) now require Go 1.26.0 because the latest miekg/dns and Oracle Cloud adapter require it. External SDKs remain isolated from the root.
-
-- Certificate management now lives in `fastcert/httpapi`. History and SSE share `/certificates/{id}/operations/{operationId}` and `operation_id`; details use `last_operation_id` and `last_operation_state`. The existing `certificates.runs` authorization grant is unchanged. Stored records retain their operation identity and retention policy on upgrade.
-- The Manager distinguishes `UpsertCertificate`, `GetCertificateRecord`, `ListCertificateRecords` and version-conditional mutations. TLS `GetCertificate` is unchanged. Register descriptor and factory together with `RegisterDNSProvider`, or register either explicitly.
-- **Release review:** require current deployment ownership and a valid receipt before adopting rollback; retain unresolved deployment/order state until explicit reconciliation, validate archived generation identity, isolate deployment hook material, and avoid duplicate IP SANs on transaction retries.
-- **DNS and ACME correctness:** honor propagation cancellation, retry stale authoritative nameservers, reject invalid options, typed-nil providers and ambiguous credentials. Both issuers share a pure issuance-profile resolver, prevalidate orders and propagate account/challenge failures. Environment-only lego factories explicitly reject supplied credential maps.
-- **Cloud DNS:** direct and registered factories share credential validation; Google Cloud DNS accepts service-account JSON or host ADC, bridges the upstream file-only option with a short-lived private file per synchronous operation, and rejects host paths in managed credentials. Route53/OCI reject invalid values rather than silently using defaults.
-- **HTTP contract:** EAB authorization is bound to the actual certificate ID and unset operation timestamps are omitted. FastUI plugin-cert consumes the current API.
-- **Transitive dependency security:** updated x/net v0.65.0, Google API v0.319.0, gRPC v1.86.0 and OpenTelemetry v1.48.0 (HTTP instrumentation v0.73.0) in the isolated dependency closures; root stays Go 1.25.5 with FastKit as its only dependency.
+- **Upgrade from v0.3.0.** Change imports from `webapi` to [`httpapi`](docs/cookbook/management.md) and from `issuer/xacme` to `issuer/acmex`. The latter has a new module path and tag. Use `UpsertCertificate`, `GetCertificateRecord` and `ListCertificateRecords` for records. TLS `GetCertificate` keeps its existing role. Seed defaults once with `Manager.InitializeSettings` and register DNS descriptors and factories together with `RegisterDNSProvider`.
+- **Management clients.** Use `/certificates/{id}/operations/{operationId}` and its `/events` stream. Read `operation_id`, `last_operation_id` and `last_operation_state`. Unset operation timestamps are omitted. The grant remains `certificates.runs`. The ledger reads existing operation identities and retention settings. `httpapi.Routes()` exposes baseline route actions. EAB writes check the actual certificate ID.
+- **Deployment and serving.** Filter by one public label with `GET /certificates?label=tenant:default`. Update labels with `If-Match`. Hooks receive a copy of the current labels, the lifecycle trigger and, for rollbacks, `RollbackSource`. [`https.NewManagerSource`](https/README.md#shared-manager) in `ModeExternal` binds allowed hosts to trusted record IDs, even with overlapping SANs. Use `Origins.AllowsHost` in place of `HasHost`. Default HTTPS builds exclude the root SDK, issuers and DNS drivers.
+- **Recovery.** A rollback checks the archived generation, rebuilds split files from the verified chain and checks deployment ownership before invoking the hook and adopting. Shutdown cancels and drains active rollback hooks. A lost commit response triggers a durable reread. Unconfirmed deployments stay blocked pending reconciliation. Archive cleanup skips replacement records after ID reuse. On transaction conflicts, deletion finishes all batches, only the winning recovery emits an interruption event, and only the committed DNS claim triggers cleanup. Issuance retries preserve IP SANs without duplication.
+- **ACME and DNS.** Both issuers validate the order profile before submission and propagate account and challenge errors. DNS propagation honors cancellation and retries stale authoritative servers. Tencent Cloud DNSPod uses a 600-second minimum TXT TTL. Drivers reject ambiguous credentials, typed-nil providers and invalid options. Environment-only lego factories reject credential maps. Google Cloud DNS accepts service-account JSON or host ADC. See [DNS configuration](dns/README.md) for the temporary-file lifecycle and cloud driver requirements.
+- **Dependencies.** The root requires Go 1.25.5 and only FastKit v0.3.5. All optional SDK modules require Go 1.26.0. Updated isolated dependencies include miekg/dns v1.1.74, libdns/oraclecloud v1.2.0, x/net v0.65.0, Google API v0.319.0, gRPC v1.86.0 and OpenTelemetry v1.48.0.
 
 ### CLI
 
-- Updated the configuration dependency to FastConf v1.11.0, alongside FastKit v0.3.5. Use explicit directory-discovery disablement and reject invalid explicit config/env-file paths. Pending TLS handshakes cancel on shutdown; Google service-account CLI file input is read via protected-file policy and stored as JSON, not a path. Reject unknown commands, extra operands and conflicting renewal identifiers while preserving supported flag ordering and explicit positional renewal targets.
-- Certificate inspection JSON uses `operations` for its history list; the `fastcert run` verb is unchanged.
-- With the same-version SDK, JSON certificate views include public labels and updates preserve them. Labels are managed through the SDK or Web API.
+- **Install.** The [CLI guide](cmd/fastcert/README.md) covers `cmd/fastcert/v0.3.5` and source builds with Go 1.27.5+. Full includes 32 libdns providers and Lite includes 26. Both support manual DNS. The release matrix has 12 archives for Linux, macOS and Windows on amd64 and arm64, plus `SHA256SUMS`.
+- **Configuration.** FastConf v1.11.0 and FastKit v0.3.5 back the CLI. Explicit config and env files must exist. Unknown commands, extra operands and conflicting renewal IDs fail early. Both supported flag orders and positional renewal targets remain available. Shutdown cancels pending TLS handshakes.
+- **DNS.** Help reports the provider count compiled into the binary and shows the required authoritative zone. Google service-account file inputs use protected-file checks. Stored credentials contain JSON, never a local file path.
+- **Automation.** Read `operations` in `inspect --json`. The `run` command is unchanged. Certificate views include public labels and CLI edits preserve them. Use the SDK or HTTP API to change labels. After an interrupted rollback, check the deployed generation and operation history before resetting.
 
-## [v0.3.0] — release candidate (not yet published)
+## [v0.3.0] — 2026-12-26
 
 ### SDK
 

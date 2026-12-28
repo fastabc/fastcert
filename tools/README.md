@@ -108,7 +108,11 @@ candidate and dist builds. Review and commit actual metadata; do not add local
 replaces or manufacture published-module sums. For an explicit same-commit
 release cohort, use `make fastrelease-prepare-checksums VERSION=...` to review
 expected canonical VCS `go.sum` additions, commit approved additions, and rerun
-until `ready: true` before strict checks. After the source tags have actually been published,
+until `ready: true` before strict checks. If source changes invalidate an earlier
+proposal, first confirm the entire version is still untagged locally and remotely.
+Remove only obsolete archive checksums for that unpublished cohort in the next
+reviewed source commit. Keep trusted external and published checksums intact.
+Compare the final commit tree with the proposal’s `proposed_tree`. After the source tags have actually been published,
 the published SDK gate qualifies every tagged SDK at its exact Go floor via
 FastRelease v0.1.5 (acquiring scoped external checksum evidence per Go floor),
 then checks the full HTTPS feature consumer matrix and root
@@ -142,12 +146,16 @@ already covers that CLI proof, so it does not repeat the independent install.
 ## Binary artifacts
 
 ```sh
-python3 tools/fastcert.py dist build --version "$VERSION"
-python3 tools/fastcert.py dist verify --version "$VERSION" --complete
-python3 tools/fastcert.py dist smoke --version "$VERSION" --output dist
+# Before publication, resolve the prospective SDK via the isolated file proxy.
+# Use an absolute output path outside the disposable checkout.
+out="$(mktemp -d)/dist"
+python3 tools/fastcert.py candidate run "$VERSION" -- make dist dist-verify VERSION="$VERSION" DIST_DIR="$out"
+python3 tools/fastcert.py dist verify --version "$VERSION" --complete --output "$out"
+python3 tools/fastcert.py dist smoke --version "$VERSION" --output "$out"
 ```
 
-Default output is `dist/`. Build supports explicit `--output`, repeated
+A direct `make dist` outside the candidate workspace requires resolvable SDK pins.
+Its default output is `dist/`. Build supports explicit `--output`, repeated
 `--platform GOOS/GOARCH`, and repeated `--variant full|lite`; the full release
 matrix is six platforms (Linux, macOS, Windows × amd64, arm64) by two variants,
 12 archives. Environment overrides include `DIST_DIR`, `PLATFORMS`, `VARIANTS`

@@ -45,7 +45,8 @@ FastCert 将持久化、WAL 崩溃恢复、静态加密与分布式选主租约�
 - 每次证书采纳提交时，会在同一围栏事务内将已采纳的 `CertificateBundle` 归档到 `CollBundleVersions`（键格式 `<certID>/<20位零填充代数>`）。
 - 默认每张证书保留最近 **20** 个已采纳版本（`DefaultMaxBundleVersions = 20`），超出上限的旧版本自动清理；可通过 `WithMaxBundleVersions(n)`（传 `0` 关闭）或 `Settings.History.MaxBundleVersions` 调整。
 - `ListBundleVersions(ctx, certID)` 按代数倒序返回摘要（不含私钥）；`GetBundleVersion(ctx, certID, gen)` 仅返回公开证书材料（导出历史版本私钥需调用带审计门禁的 `ExportBundleVersionKey(ctx, certID, gen, actor)`）；`RollbackBundleVersion(ctx, certID, gen, opts)` 执行 fail-closed 审计、`ExpectedConfigVersion` 原子前置校验与持锁后的 `DeployHook`/`DeployReceipt` 校验，随后将历史版本以 `CurrentGeneration + 1`（保持代数严格单调递增）恢复为当前激活版本，立即刷新 SNI 快照并记录 `certificate.rollback` 审计事件。
-- 删除证书时会在同一围栏事务内一并清理该证书全部历史归档版本，不留孤立私钥材料。
+- 配置部署钩子时，Manager 会在调用前及采纳前核对操作归属和有效期。`Shutdown` 会取消回滚并等待钩子退出及账本收尾，钩子应响应上下文取消。若提交回包丢失，Manager 会重读账本确认结果，不会重复调用钩子。外部部署无法确认时，原代次继续服役。先核对目标文件和操作历史，再决定是否用 `ResetOperation` 放弃该操作。
+- 删除操作按存储的事务上限分批清理归档，当前归档、证书记录和活动证书在最后一个事务内删除。后台保留策略会核对扫描时的记录修订号，避免删除同一 ID 重建后的新归档。
 
 ---
 

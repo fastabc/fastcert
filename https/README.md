@@ -15,11 +15,11 @@ Ordinary builds use FastKit’s `github.com/fastabc/fastkit/tlsstore` without a 
 
 ## Embed it
 
-Use the [standalone public-API example](examples/server/main.go). From this directory:
+Use the [standalone public-API example](examples/server/main.go). For the v0.3.5 candidate, run these commands from the repository root with Python 3.11+, Git and Go 1.27.5+. The candidate tool resolves unpublished modules locally. The HTTPS module itself requires Go 1.26.0.
 
 ```sh
-go run ./examples/server -config examples/server/proxy.json -check
-go run ./examples/server -config examples/server/proxy.json
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C https run ./examples/server -config examples/server/proxy.json -check
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C https run ./examples/server -config examples/server/proxy.json
 # Diagnostic two-origin HTTP backend at 127.0.0.1:8089 only.
 ```
 

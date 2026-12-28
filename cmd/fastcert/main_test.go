@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -34,5 +35,16 @@ func TestRegisteredLibdnsProviders(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "CLOUDFLARE_DNS_API_TOKEN") {
 		t.Fatalf("expected CLOUDFLARE_DNS_API_TOKEN in dns list output:\n%s", stdout.String())
+	}
+
+	stdout.Reset()
+	code = cli.Execute(t.Context(), []string{"help"}, cli.Runtime{Stdout: &stdout, Stderr: &stderr})
+	if code != 0 || !strings.Contains(stdout.String(), fmt.Sprintf("(%d libdns providers + manual)", len(names))) {
+		t.Fatalf("help must report the compiled provider count (%d)", len(names))
+	}
+	for _, provider := range []string{"cloudflare", "alidns"} {
+		if !strings.Contains(stdout.String(), "--dns "+provider+" --dns.zone example.com") {
+			t.Errorf("missing authoritative zone in %s example", provider)
+		}
 	}
 }

@@ -152,11 +152,17 @@ func TestSynchronousCancelAfterReceiptPreservesCandidate(t *testing.T) {
 
 type uncertainCommitStore struct {
 	objstore.Store
-	lost atomic.Bool
+	lost   atomic.Bool
+	target string // defaults to adoption
+	onLost func()
 }
 
 func (s *uncertainCommitStore) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
-	adopted := false
+	target := s.target
+	if target == "" {
+		target = StateAdopted
+	}
+	matched := false
 	for _, ch := range changes {
 		if ch.Delete || ch.CheckOnly || ch.Object.Key.Kind != CollOperations {
 			continue
@@ -165,12 +171,15 @@ func (s *uncertainCommitStore) Apply(ctx context.Context, changes []objstore.Cha
 		if err := unmarshalJSON(ch.Object.Data, &op); err != nil {
 			return 0, err
 		}
-		if op.State == StateAdopted {
-			adopted = true
+		if op.State == target {
+			matched = true
 		}
 	}
 	rev, err := s.Store.Apply(ctx, changes)
-	if err == nil && adopted && s.lost.CompareAndSwap(false, true) {
+	if err == nil && matched && s.lost.CompareAndSwap(false, true) {
+		if s.onLost != nil {
+			s.onLost()
+		}
 		return 0, objstore.ErrCommitUncertain
 	}
 	return rev, err

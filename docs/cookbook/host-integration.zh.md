@@ -272,7 +272,7 @@ func tlsForName(mgr *fastcert.Manager, authorizedDNSName string) *tls.Config {
 
 下一步：[自动续签、PEM 发布、多副本及故障处理](renewal.zh.md)。
 
-### 宿主初始化、回滚来源与 WebAPI 授权
+### 宿主初始化、回滚来源与 HTTP API 授权
 
 - 启动时调用 `Manager.InitializeSettings(ctx, seed)`，不要用 `GetSettings` 返回的默认 CA 判断是否为空库。多个副本可同时初始化，只有一个会创建设置记录。后续调用只返回已生效的设置，不覆盖管理员修改；返回值可能包含 EAB 凭据，不能写入日志或直接展示。
 - `DeployRequest.Generation` 是本次候选代际；仅回滚时，`RollbackSource` 给出已核验的历史证书 ID 与源代际。宿主仍须验证该来源绑定的目标与保留清单，不得用指纹、标签或回滚标记代替授权。分发回执不代表监听器已经使用该证书。

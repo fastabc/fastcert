@@ -2,6 +2,7 @@ package fastcert
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -74,7 +75,16 @@ func (m *Manager) RollbackBundleVersion(ctx context.Context, certID string, gene
 			return CertificateRecord{}, err
 		}
 	} else {
-		updated, err = m.rollbackWithDeployHook(ctx, certID, generation, opts, maxVersions)
+		opID, err := cryptox.RandomID("rollback_")
+		if err != nil {
+			return CertificateRecord{}, err
+		}
+		runCtx, done, err := m.broker.beginOperation(ctx, certID, opID)
+		if err != nil {
+			return CertificateRecord{}, err
+		}
+		defer done()
+		updated, err = m.rollbackWithDeployHook(runCtx, certID, opID, generation, opts, maxVersions)
 		if err != nil {
 			return CertificateRecord{}, err
 		}
@@ -136,14 +146,13 @@ func (m *Manager) prepareRollbackTx(ctx context.Context, tx *storeTx, certID str
 	} else {
 		bundle.Info = info
 	}
+	// Only the full chain has been validated. Rebuild the two derived
+	// files before either the host or a new archive can use them.
+	bundle.LeafPEM, bundle.ChainPEM = SplitPEMChain(bundle.FullchainPEM)
 	return rec, archived, bundle, prev, nil
 }
 
-func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, generation uint64, opts RollbackOptions, maxVersions int) (CertificateRecord, error) {
-	opID, err := cryptox.RandomID("rollback_")
-	if err != nil {
-		return CertificateRecord{}, err
-	}
+func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID, opID string, generation uint64, opts RollbackOptions, maxVersions int) (CertificateRecord, error) {
 	var (
 		archived archivedBundleRecord
 		bundle   CertificateBundle
@@ -152,7 +161,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 	)
 	// Phase A: atomically lock CurrentGeneration+1 under the cert fence via a
 	// deploying operation so no concurrent Issue or Rollback can deploy the same generation.
-	if err := m.withTx(ctx, func(tx *storeTx) error {
+	admissionErr := m.withTx(ctx, func(tx *storeTx) error {
 		rec, arch, candidate, prev, err := m.prepareRollbackTx(ctx, tx, certID, generation, opts.ExpectedConfigVersion)
 		if err != nil {
 			return err
@@ -186,81 +195,39 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 		archived, bundle = arch, candidate
 		request = newDeployRequest(rec, opID, bundle, &BundleVersionRef{CertID: arch.CertID, Generation: arch.Generation})
 		return nil
+	})
+	if admissionErr != nil && (!errors.Is(admissionErr, ErrCommitPending) || op.OperationID == "") {
+		return CertificateRecord{}, admissionErr
+	}
+
+	// Phase B: a lost admission reply may still have committed. Verify the
+	// exact live owner under CAS before making the sole external call.
+	if err := m.withReadCheck(ctx, func(tx *storeTx) error {
+		_, _, err := m.loadDeployingRollback(ctx, tx, op)
+		return err
 	}); err != nil {
-		return CertificateRecord{}, err
+		return m.settleRollback(ctx, op, "", "interrupted", errors.Join(admissionErr, err))
 	}
-
-	recordDeployFailure := func(code string, cause error) error {
-		failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		detail := FailureDetail(cause)
-		_ = m.withTx(failCtx, func(tx *storeTx) error {
-			if err := tx.Fence(failCtx, "cert:"+certID); err != nil {
-				return err
-			}
-			var saved Operation
-			if err := readStoredOperation(failCtx, tx, opID, &saved); err != nil {
-				return err
-			}
-			if saved.CertID != certID || saved.Owner != opID || saved.State != StateDeploying {
-				return nil
-			}
-			now := m.now()
-			saved.State = StateDeployFailed
-			saved.ErrorCode = code
-			saved.ErrorDetail = detail
-			saved.FinishedAt = now
-			saved.UpdatedAt = now
-			if err := putJSON(failCtx, tx, CollOperations, opID, saved); err != nil {
-				return err
-			}
-			var latest CertificateRecord
-			if err := readStoredCertificate(failCtx, tx, certID, &latest); err == nil && latest.LastOperationID == opID {
-				if detail != "" {
-					latest.LastError = detail
-				} else {
-					latest.LastError = code
-				}
-				latest.UpdatedAt = now
-				return putJSON(failCtx, tx, CollCerts, certID, latest)
-			}
-			return nil
-		})
-		return cause
-	}
-
-	// Phase B: deploy outside transaction and strictly verify DeployReceipt.
 	receipt, deployErr := m.deployHook(ctx, request)
 	if deployErr != nil {
-		return CertificateRecord{}, recordDeployFailure("deploy_hook_failed", deployErr)
+		return m.settleRollback(ctx, op, "", "deploy_hook_failed", deployErr)
 	}
 	if receipt.OperationID != opID || receipt.Generation != bundle.Generation ||
 		!strings.EqualFold(receipt.SHA256Fingerprint, bundle.Info.SHA256Fingerprint) {
 		mismatch := &DiagnosticError{
 			Detail: "deploy hook receipt did not match rollback operation, generation, and fingerprint",
 		}
-		return CertificateRecord{}, recordDeployFailure("deploy_receipt_mismatch", mismatch)
+		return m.settleRollback(ctx, op, "", "deploy_receipt_mismatch", mismatch)
 	}
 
 	// Phase C: verify ownership & commit adoption atomically.
 	var updated CertificateRecord
 	if err := m.withTx(ctx, func(tx *storeTx) error {
-		if err := tx.Fence(ctx, "cert:"+certID); err != nil {
-			return err
-		}
-		var rec CertificateRecord
-		if err := readStoredCertificate(ctx, tx, certID, &rec); err != nil {
-			return err
-		}
-		var saved Operation
-		if err := readStoredOperation(ctx, tx, opID, &saved); err != nil {
+		rec, saved, err := m.loadDeployingRollback(ctx, tx, op)
+		if err != nil {
 			return err
 		}
 		now := m.now()
-		if rec.LastOperationID != opID || saved.CertID != certID || saved.Owner != opID || saved.State != StateDeploying ||
-			saved.Generation != bundle.Generation || rec.CurrentGeneration+1 != bundle.Generation || !now.Before(saved.Deadline) {
-			return ErrConflict
-		}
 		checkRec := rec
 		checkRec.CurrentGeneration = bundle.Generation
 		checkRec.CurrentInfo = bundle.Info
@@ -299,7 +266,88 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 		updated = rec
 		return nil
 	}); err != nil {
-		return CertificateRecord{}, err
+		return m.settleRollback(ctx, op, bundle.Info.SHA256Fingerprint, "adoption_failed", err)
 	}
 	return updated, nil
+}
+
+func loadRollbackRecords(ctx context.Context, tx *storeTx, op Operation) (CertificateRecord, Operation, error) {
+	var rec CertificateRecord
+	var saved Operation
+	if err := tx.Fence(ctx, "cert:"+op.CertID); err != nil {
+		return rec, saved, err
+	}
+	if err := readStoredOperation(ctx, tx, op.OperationID, &saved); err != nil {
+		return rec, saved, err
+	}
+	if err := readStoredCertificate(ctx, tx, op.CertID, &rec); err != nil {
+		return rec, saved, err
+	}
+	if rec.LastOperationID != op.OperationID || saved.CertID != op.CertID || saved.Owner != op.Owner ||
+		saved.Dispatch != op.Dispatch || saved.Generation != op.Generation {
+		return rec, saved, ErrConflict
+	}
+	return rec, saved, nil
+}
+
+func (m *Manager) loadDeployingRollback(ctx context.Context, tx *storeTx, op Operation) (CertificateRecord, Operation, error) {
+	rec, saved, err := loadRollbackRecords(ctx, tx, op)
+	if err != nil {
+		return rec, saved, err
+	}
+	if saved.State != StateDeploying || rec.CurrentGeneration+1 != op.Generation || !m.now().Before(saved.Deadline) {
+		return rec, saved, ErrConflict
+	}
+	return rec, saved, nil
+}
+
+// settleRollback never repeats external deployment. A lost adoption response
+// counts as success only after an exact receipt and a checked durable reread.
+// Otherwise leave the previous generation serving and require reconciliation.
+func (m *Manager) settleRollback(ctx context.Context, op Operation, fingerprint, code string, cause error) (CertificateRecord, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	var adopted CertificateRecord
+	err := m.withReadCheck(ctx, func(tx *storeTx) error {
+		adopted = CertificateRecord{}
+		rec, saved, err := loadRollbackRecords(ctx, tx, op)
+		if err != nil {
+			return err
+		}
+		if saved.State == StateAdopted && !saved.ReconcileRequired && fingerprint != "" &&
+			rec.CurrentGeneration == op.Generation && strings.EqualFold(rec.CurrentInfo.SHA256Fingerprint, fingerprint) {
+			adopted = rec
+			return nil
+		}
+		if saved.State != StateDeploying || rec.CurrentGeneration+1 != op.Generation {
+			return ErrConflict
+		}
+		now := m.now()
+		if !now.Before(saved.Deadline) {
+			saved = interruptOperation(saved, now)
+		} else {
+			saved.State = StateDeployFailed
+			saved.ReconcileRequired = true
+			saved.ErrorCode = code
+			saved.ErrorDetail = FailureDetail(cause)
+			saved.FinishedAt = now
+			saved.UpdatedAt = now
+		}
+		if err := putJSON(ctx, tx, CollOperations, op.OperationID, saved); err != nil {
+			return err
+		}
+		rec.LastError = saved.ErrorDetail
+		if rec.LastError == "" {
+			rec.LastError = saved.ErrorCode
+		}
+		rec.UpdatedAt = now
+		return putJSON(ctx, tx, CollCerts, op.CertID, rec)
+	})
+	if err != nil {
+		return CertificateRecord{}, errors.Join(cause, fmt.Errorf("settle rollback: %w", err))
+	}
+	if adopted.ID != "" {
+		return adopted, nil
+	}
+	return CertificateRecord{}, cause
 }

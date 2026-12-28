@@ -35,26 +35,24 @@ Prebuilt archives for `linux`, `darwin`, and `windows` (`amd64` / `arm64`) are p
 
 ### Build from Source
 
+Run from the repository root with Go 1.27.5+, Python 3.11+ and Git. The candidate build uses a temporary module proxy and writes to the absolute output paths below. It works before the v0.3.5 tags are available.
+
 ```sh
-# Full CLI (default): all 32 built-in libdns providers (~31 MiB stripped)
-make build-cli
-
-# Or build directly inside cmd/fastcert
-cd cmd/fastcert && go build -ldflags="-s -w" -o fastcert .
-
-# Lite CLI: 26 lightweight libdns providers without heavy cloud SDKs (~13 MiB stripped)
-cd cmd/fastcert && go build -ldflags="-s -w" -tags fastcert_lite -o fastcert-lite .
+out="$(mktemp -d)"
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -o "$out/fastcert" .
+python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
+"$out/fastcert" version
+"$out/fastcert-lite" version
 ```
 
-### Install via `go install` (published source versions only)
+### Install a published source version
+
+Use these commands once both the SDK and CLI v0.3.5 tags are published. Substitute `v0.3.0` for the previous release. After publication, `make build-cli VERSION=v0.3.5` also works from the matching checkout.
 
 ```sh
-# Published full and lite source builds (Go 1.27.5+)
-go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.0
-# Or install lite instead:
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.0
-# Alternatively, install from a checkout:
-cd cmd/fastcert && go install .
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.5
+# Or install Lite instead
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.5
 ```
 
 Release archives carry the stamped version. A plain Go source install may display `dev` in the CLI; `go version -m $(command -v fastcert)` reports its actual module version.
@@ -87,7 +85,7 @@ Or pass credentials inline via process environment (same ergonomics as `lego`):
 
 ```sh
 CLOUDFLARE_DNS_API_TOKEN=your_token \
-  fastcert --email ops@example.com --dns cloudflare -d example.com -d '*.example.com' run
+  fastcert --email ops@example.com --dns cloudflare --dns.zone example.com -d example.com -d '*.example.com' run
 ```
 
 ### 2. Standalone HTTP-01 & TLS-ALPN-01
@@ -194,6 +192,8 @@ fastcert config explain dns_creds.cloudflare.api_token
 ## Output Layouts & State Storage
 
 Internal ACME accounts, crash-safe order checkpoints, archived bundle versions (default 20 per certificate), run history, and saved DNS credentials live in `<path>/state` (a `0700` `fastkit/objstore/file` Snapshot+WAL store with exclusive directory locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry. For full `objstore` and `publisher` layout and recovery contracts, see [docs/cookbook/storage.md](../../docs/cookbook/storage.md).
+
+In v0.3.5, `inspect --json` returns history under `operations`. After an interrupted rollback, compare deployed files with the recorded operation and current generation. Use `fastcert reset <id>` only after reconciling the external result and deciding to abandon the operation. Reset does not undo file writes.
 
 With the matching SDK, `list --json` and `inspect --json` include nonempty [certificate labels](../../docs/cookbook/management.md#certificate-labels). Manage these public routing values through the SDK or Web API. The CLI preserves existing labels and has no label flag.
 

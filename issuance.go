@@ -96,14 +96,9 @@ func (run *flight) beginIssue(ctx context.Context, certID string, opts IssueOpti
 	if err != nil {
 		return nil, nil, err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, operationTTL)
-	if err := m.broker.registerOperation(certID, operationID, cancel); err != nil {
-		cancel()
+	runCtx, done, err := m.broker.beginOperation(ctx, certID, operationID)
+	if err != nil {
 		return nil, nil, err
-	}
-	done := func() {
-		cancel()
-		m.broker.unregisterOperation(certID, operationID)
 	}
 
 	err = m.withTx(runCtx, func(tx *storeTx) error {
