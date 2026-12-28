@@ -2,6 +2,7 @@ package libdns_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -103,5 +104,33 @@ func TestAdapterWithMinTTLClampsShortValues(t *testing.T) {
 	}
 	if drv.records[1].TTL != 900*time.Second {
 		t.Fatalf("longer record TTL = %v, want 900s", drv.records[1].TTL)
+	}
+}
+
+func TestAdapterRejectsNilDriver(t *testing.T) {
+	var drv *memZoneDriver
+	if _, err := clibdns.NewProvider(drv); err == nil {
+		t.Fatal("typed nil driver accepted")
+	}
+}
+
+func TestAdapterRejectsCanceledOperations(t *testing.T) {
+	target := fastcert.BuildDNSTarget("app.example.test", "tok.thumb", "example.test", "", 60)
+	seed := libdns.TXT{Name: "_acme-challenge.app", Text: target.Value}
+	drv := &memZoneDriver{records: []libdns.TXT{seed}}
+	provider, err := clibdns.NewProvider(drv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := provider.Present(ctx, target); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled append = %v", err)
+	}
+	if err := provider.CleanUp(ctx, target); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled cleanup = %v", err)
+	}
+	if len(drv.records) != 1 || drv.records[0].Name != seed.Name || drv.records[0].Text != seed.Text {
+		t.Fatalf("canceled operations changed records: %v", drv.records)
 	}
 }

@@ -74,7 +74,7 @@ func (i *Issuer) Open(ctx context.Context, in fastcert.AccountInput, httpClient 
 	}
 	dir, err := client.Discover(ctx)
 	if err != nil {
-		return nil, translateError(err)
+		return nil, translateError(ctx, err)
 	}
 	for _, ep := range []string{dir.NonceURL, dir.RegURL, dir.OrderURL} {
 		if ep != "" && !i.allowHTTP && !strings.HasPrefix(ep, "https://") {

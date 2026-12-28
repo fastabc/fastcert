@@ -21,8 +21,13 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 
 // New constructs a Netlify DNS fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
+	desc := Descriptor()
+	creds, err := fastcert.NormalizeDNSCredentials(&desc, creds)
+	if err != nil {
+		return nil, err
+	}
 	return clibdns.NewProvider(&netlify.Provider{
-		PersonalAccessToken: clibdns.Credential(creds, "personal_access_token", "api_token", "token"),
+		PersonalAccessToken: clibdns.Credential(creds, "personal_access_token"),
 	})
 }
 

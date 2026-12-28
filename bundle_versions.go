@@ -29,6 +29,12 @@ type archivedBundleRecord struct {
 	Bundle      CertificateBundle `json:"bundle"`
 }
 
+// The object key, envelope and material must identify the same immutable
+// source. Rollback changes the outgoing generation only after this check.
+func (a archivedBundleRecord) matches(certID, key string) bool {
+	return a.CertID == certID && a.Generation != 0 && a.Bundle.Generation == a.Generation && key == bundleVersionKey(certID, a.Generation)
+}
+
 func bundleVersionPrefix(certID string) string {
 	return certID + "/"
 }
@@ -123,7 +129,7 @@ func (m *Manager) ListBundleVersions(ctx context.Context, certID string) ([]Bund
 		if err := unmarshalJSON(row.Data, &saved); err != nil {
 			return nil, err
 		}
-		if saved.CertID != certID || saved.Generation == 0 {
+		if !saved.matches(certID, row.Key.Name) {
 			return nil, ErrConflict
 		}
 		out = append(out, BundleVersion{
@@ -146,11 +152,12 @@ func (m *Manager) GetBundleVersion(ctx context.Context, certID string, generatio
 	if !isSafeID(certID) || generation == 0 {
 		return CertificateBundle{}, fmt.Errorf("%w: invalid certificate id or generation", ErrValidation)
 	}
+	key := bundleVersionKey(certID, generation)
 	var saved archivedBundleRecord
-	if err := getJSON(ctx, m.ledgerFor(ctx), CollBundleVersions, bundleVersionKey(certID, generation), &saved); err != nil {
+	if err := getJSON(ctx, m.ledgerFor(ctx), CollBundleVersions, key, &saved); err != nil {
 		return CertificateBundle{}, err
 	}
-	if saved.CertID != certID || saved.Generation != generation {
+	if !saved.matches(certID, key) {
 		return CertificateBundle{}, ErrConflict
 	}
 	b := saved.Bundle
@@ -175,11 +182,12 @@ func (m *Manager) ExportBundleVersionKey(ctx context.Context, certID string, gen
 	}); err != nil {
 		return nil, err
 	}
+	key := bundleVersionKey(certID, generation)
 	var saved archivedBundleRecord
-	if err := getJSON(ctx, m.ledgerFor(ctx), CollBundleVersions, bundleVersionKey(certID, generation), &saved); err != nil {
+	if err := getJSON(ctx, m.ledgerFor(ctx), CollBundleVersions, key, &saved); err != nil {
 		return nil, err
 	}
-	if saved.CertID != certID || saved.Generation != generation {
+	if !saved.matches(certID, key) {
 		return nil, ErrConflict
 	}
 	return append([]byte(nil), saved.Bundle.KeyPEM...), nil

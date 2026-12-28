@@ -62,6 +62,9 @@ func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	// The collection route has no {id}. Give the independent credential grant
+	// the exact target that will be passed to Manager, as for an update.
+	r.SetPathValue("id", rec.ID)
 	if !a.allowEAB(w, r, rec.ID, ActionCertificatesEABWrite, rec.EAB) {
 		return
 	}

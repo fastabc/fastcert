@@ -211,6 +211,34 @@ func TestAsyncAcceptanceAndScopedTerminal(t *testing.T) {
 	}
 }
 
+func TestCertificateCreationScopesEABGrantToRequestedID(t *testing.T) {
+	m, err := fastcert.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Shutdown(context.Background())
+	h := httpapi.NewHandler(httpapi.Config{Manager: m, AuthHook: func(r *http.Request, action string) error {
+		switch action {
+		case httpapi.ActionCertificatesWrite:
+			return nil // Permission to create ordinary certificates on the collection.
+		case httpapi.ActionCertificatesEABWrite:
+			if r.PathValue("id") == "permitted" {
+				return nil
+			}
+		}
+		return fastcert.ErrForbidden
+	}})
+	for _, tc := range []struct {
+		id     string
+		status int
+	}{{"permitted", http.StatusCreated}, {"other", http.StatusForbidden}} {
+		payload := fmt.Sprintf(`{"id":%q,"domains":["acme.example"],"eab":{"action":"replace","kid":"fixture","hmac_key":"fixture-hmac"}}`, tc.id)
+		if w := request(h, http.MethodPost, "/certificates", payload, ""); w.Code != tc.status {
+			t.Fatalf("create %s: got %d want %d", tc.id, w.Code, tc.status)
+		}
+	}
+}
+
 func TestEABMutationHasIndependentAuthority(t *testing.T) {
 	allow := false
 	audited := 0

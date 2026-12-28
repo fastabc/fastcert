@@ -155,3 +155,61 @@ func TestFinalizeObservedOrderState(t *testing.T) {
 		})
 	}
 }
+
+func TestAutomaticProfileAndPreflightAgree(t *testing.T) {
+	s := &session{dir: acme.Directory{Profiles: map[acme.ProfileName]string{
+		acme.ProfileName(fastcert.ProfileTLSServer):  "TLS server",
+		acme.ProfileName(fastcert.ProfileShortlived): "short-lived",
+	}}}
+	for _, tc := range []struct {
+		req  fastcert.OrderRequest
+		want string
+	}{
+		{fastcert.OrderRequest{Profile: fastcert.ProfileAuto, Domains: []string{"app.example.test"}}, fastcert.ProfileTLSServer},
+		{fastcert.OrderRequest{IPs: []string{"192.0.2.1"}}, fastcert.ProfileShortlived},
+	} {
+		got, err := s.orderProfile(tc.req)
+		if got != tc.want || err != nil || s.PrepareOrder(tc.req) != nil {
+			t.Fatalf("profile=%q err=%v, want %q", got, err, tc.want)
+		}
+	}
+	if _, err := s.NewOrder(t.Context(), fastcert.OrderRequest{Profile: "unsupported"}); !errors.Is(err, fastcert.ErrValidation) {
+		t.Fatalf("NewOrder did not preflight unsupported profile: %v", err)
+	}
+}
+
+type canceledResponseBody struct {
+	cancel context.CancelFunc
+}
+
+func (b canceledResponseBody) Read([]byte) (int, error) { b.cancel(); return 0, context.Canceled }
+func (b canceledResponseBody) Close() error             { return nil }
+
+func TestCertificateDownloadPreservesBodyCancellation(t *testing.T) {
+	const base = "https://ca.example.test"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &acme.Client{Key: key, KID: base + "/acct", DirectoryURL: base + "/dir", HTTPClient: &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
+		h := http.Header{"Replay-Nonce": {"nonce"}}
+		var body io.ReadCloser = io.NopCloser(strings.NewReader(""))
+		switch r.URL.Path {
+		case "/dir":
+			body = io.NopCloser(strings.NewReader(`{"newNonce":"https://ca.example.test/nonce","newAccount":"https://ca.example.test/account","newOrder":"https://ca.example.test/order"}`))
+		case "/nonce":
+		case "/cert":
+			body = canceledResponseBody{cancel}
+		default:
+			return nil, errors.New("unexpected fixture request")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: h, Body: body, Request: r}, nil
+	})}}
+	s := &session{client: client}
+	got, err := s.DownloadCertificate(ctx, base+"/cert")
+	if len(got) != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("response-body cancellation lost: bytes=%d error=%v", len(got), err)
+	}
+}

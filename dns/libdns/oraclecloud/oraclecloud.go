@@ -3,6 +3,9 @@
 package oraclecloud
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/libdns/oraclecloud"
@@ -15,7 +18,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 		DisplayName: "Oracle Cloud DNS",
 		Aliases:     []string{"oci", "oci_dns", "oracle_cloud"},
 		Fields: []fastcert.DNSCredentialField{
-			{Key: "auth", Label: "Auth Mode", EnvFallback: "OCI_AUTH"},
+			{Key: "auth", Label: "Auth Mode", Description: "auto, api_key, user_principal, config_file, environment, or instance_principal.", EnvFallback: "OCI_AUTH"},
 			{Key: "config_file", Label: "OCI Config File", EnvFallback: "OCI_CONFIG_FILE"},
 			{Key: "config_profile", Label: "OCI Config Profile", EnvFallback: "OCI_CONFIG_PROFILE"},
 			{Key: "private_key", Label: "Private Key PEM", Secret: true, EnvFallback: "OCI_PRIVKEY"},
@@ -25,7 +28,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 			{Key: "user_ocid", Label: "User OCID", EnvFallback: "OCI_USER_OCID"},
 			{Key: "fingerprint", Label: "Key Fingerprint", EnvFallback: "OCI_PUBKEY_FINGERPRINT"},
 			{Key: "region", Label: "Region", EnvFallback: "OCI_REGION"},
-			{Key: "scope", Label: "Scope (GLOBAL/PRIVATE)", EnvFallback: "OCI_SCOPE"},
+			{Key: "scope", Label: "Scope (GLOBAL/PRIVATE)", Description: "Leave empty for the provider default.", EnvFallback: "OCI_SCOPE"},
 			{Key: "view_id", Label: "Private View ID", EnvFallback: "OCI_VIEW_ID"},
 			{Key: "compartment_id", Label: "Compartment ID", EnvFallback: "OCI_COMPARTMENT_OCID"},
 		},
@@ -34,8 +37,25 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 
 // New constructs an Oracle Cloud DNS fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
+	desc := Descriptor()
+	creds, err := fastcert.NormalizeDNSCredentials(&desc, creds)
+	if err != nil {
+		return nil, err
+	}
+	auth := strings.ToLower(clibdns.Credential(creds, "auth"))
+	switch auth {
+	case "", "auto", "api_key", "user_principal", "config_file", "environment", "instance_principal":
+	default:
+		return nil, fmt.Errorf("%w: unsupported DNS credential field auth", fastcert.ErrValidation)
+	}
+	scope := strings.ToUpper(clibdns.Credential(creds, "scope"))
+	switch scope {
+	case "", "GLOBAL", "PRIVATE":
+	default:
+		return nil, fmt.Errorf("%w: unsupported DNS credential field scope", fastcert.ErrValidation)
+	}
 	return clibdns.NewProvider(&oraclecloud.Provider{
-		Auth:                 clibdns.Credential(creds, "auth"),
+		Auth:                 auth,
 		ConfigFile:           clibdns.Credential(creds, "config_file"),
 		ConfigProfile:        clibdns.Credential(creds, "config_profile"),
 		PrivateKey:           clibdns.Credential(creds, "private_key"),
@@ -45,7 +65,7 @@ func New(creds map[string]string) (fastcert.DNSProvider, error) {
 		UserOCID:             clibdns.Credential(creds, "user_ocid"),
 		Fingerprint:          clibdns.Credential(creds, "fingerprint"),
 		Region:               clibdns.Credential(creds, "region"),
-		Scope:                clibdns.Credential(creds, "scope"),
+		Scope:                scope,
 		ViewID:               clibdns.Credential(creds, "view_id"),
 		CompartmentID:        clibdns.Credential(creds, "compartment_id"),
 	})

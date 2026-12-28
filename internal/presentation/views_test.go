@@ -123,3 +123,26 @@ func TestProjectionsStripSecretsAndExposeSafeFields(t *testing.T) {
 		t.Fatalf("unexpected BundleVersion view: %+v", verView)
 	}
 }
+
+func TestOperationObservationOmitsUnknownTimes(t *testing.T) {
+	now := time.Date(2026, 12, 28, 1, 2, 3, 0, time.UTC)
+	op := presentation.OperationRecord(fastcert.Operation{OperationID: "current", State: fastcert.StateIssuing, StartedAt: now, UpdatedAt: now})
+	b, err := json.Marshal(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(b, &wire); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"deadline", "retry_at", "finished_at"} {
+		if _, present := wire[key]; present {
+			t.Errorf("active operation advertised a %s: %s", key, wire[key])
+		}
+	}
+	for _, key := range []string{"started_at", "updated_at"} {
+		if string(wire[key]) != `"2026-12-28T01:02:03Z"` {
+			t.Errorf("%s: %s", key, wire[key])
+		}
+	}
+}

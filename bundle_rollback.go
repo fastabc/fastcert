@@ -109,11 +109,18 @@ func (m *Manager) prepareRollbackTx(ctx context.Context, tx *storeTx, certID str
 	if err != nil {
 		return CertificateRecord{}, archivedBundleRecord{}, CertificateBundle{}, Operation{}, err
 	}
+	if prev.hasUnresolvedOrder() || rec.Status == StateUnknown {
+		return CertificateRecord{}, archivedBundleRecord{}, CertificateBundle{}, Operation{}, ErrOrderUnconfirmed
+	}
+	if prev.Candidate != nil || prev.requiresDeployReset() {
+		return CertificateRecord{}, archivedBundleRecord{}, CertificateBundle{}, Operation{}, ErrCandidateNeedsReview
+	}
+	key := bundleVersionKey(certID, generation)
 	var archived archivedBundleRecord
-	if err := getJSON(ctx, tx, CollBundleVersions, bundleVersionKey(certID, generation), &archived); err != nil {
+	if err := getJSON(ctx, tx, CollBundleVersions, key, &archived); err != nil {
 		return CertificateRecord{}, archivedBundleRecord{}, CertificateBundle{}, Operation{}, err
 	}
-	if archived.CertID != certID || archived.Generation != generation {
+	if !archived.matches(certID, key) {
 		return CertificateRecord{}, archivedBundleRecord{}, CertificateBundle{}, Operation{}, ErrConflict
 	}
 	if rec.CurrentGeneration == ^uint64(0) || prev.Dispatch == ^uint64(0) {
@@ -249,10 +256,11 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID string, gen
 		if err := readStoredOperation(ctx, tx, opID, &saved); err != nil {
 			return err
 		}
-		if rec.LastOperationID != opID || saved.Owner != opID || saved.State != StateDeploying || rec.CurrentGeneration+1 != bundle.Generation {
+		now := m.now()
+		if rec.LastOperationID != opID || saved.CertID != certID || saved.Owner != opID || saved.State != StateDeploying ||
+			saved.Generation != bundle.Generation || rec.CurrentGeneration+1 != bundle.Generation || !now.Before(saved.Deadline) {
 			return ErrConflict
 		}
-		now := m.now()
 		checkRec := rec
 		checkRec.CurrentGeneration = bundle.Generation
 		checkRec.CurrentInfo = bundle.Info

@@ -3,7 +3,10 @@
 package lego_test
 
 import (
+	"errors"
 	"testing"
+
+	"github.com/fastabc/fastcert"
 
 	dnslego "github.com/fastabc/fastcert/dns/lego"
 )
@@ -20,6 +23,9 @@ func TestCuratedFactoriesRegistered(t *testing.T) {
 	for _, name := range want {
 		if factories[name] == nil {
 			t.Fatalf("missing curated factory %q", name)
+		}
+		if p, err := factories[name](map[string]string{"explicit": "fixture"}); p != nil || !errors.Is(err, fastcert.ErrValidation) {
+			t.Fatalf("environment factory %q must reject explicit credentials, err=%v", name, err)
 		}
 	}
 }

@@ -31,7 +31,11 @@ func startHTTP01Server(addr string, handler http.Handler) (*challengeListener, e
 	}
 	srv := &http.Server{
 		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       15 * time.Second,
+		MaxHeaderBytes:    8 << 10,
 	}
 	go func() {
 		_ = srv.Serve(ln)
@@ -41,7 +45,11 @@ func startHTTP01Server(addr string, handler http.Handler) (*challengeListener, e
 		close: func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			return srv.Shutdown(ctx)
+			if err := srv.Shutdown(ctx); err != nil {
+				_ = srv.Close()
+				return err
+			}
+			return nil
 		},
 	}, nil
 }
@@ -57,6 +65,7 @@ func startTLSALPN01Server(addr string, challenge func(*tls.ClientHelloInfo) (*tl
 	if err != nil {
 		return nil, fmt.Errorf("listen TLS-ALPN-01 on %s: %w", addr, err)
 	}
+	handshakes, cancel := context.WithCancel(context.Background())
 	sem := make(chan struct{}, maxTLSALPNConcurrentHandshakes)
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -80,7 +89,7 @@ func startTLSALPN01Server(addr string, challenge func(*tls.ClientHelloInfo) (*tl
 				defer c.Close()
 				_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 				if tc, ok := c.(*tls.Conn); ok {
-					_ = tc.Handshake()
+					_ = tc.HandshakeContext(handshakes)
 				}
 			}(conn)
 		}
@@ -88,6 +97,7 @@ func startTLSALPN01Server(addr string, challenge func(*tls.ClientHelloInfo) (*tl
 	return &challengeListener{
 		addr: ln.Addr().String(),
 		close: func() error {
+			cancel()
 			err := ln.Close()
 			wg.Wait()
 			return err

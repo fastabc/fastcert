@@ -15,7 +15,8 @@ import (
 )
 
 // StandardDNSFactories returns the 8 curated lego DNS-01 provider factories
-// when compiled with -tags lego_dns_curated.
+// when compiled with -tags lego_dns_curated. The factories read process
+// environment; explicit credentials require WrapChallengeProvider.
 func StandardDNSFactories() map[string]fastcert.DNSProviderFactory {
 	return map[string]fastcert.DNSProviderFactory{
 		"alidns":       wrapFactory(alidns.NewDNSProvider),

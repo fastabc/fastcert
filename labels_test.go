@@ -66,6 +66,7 @@ func TestDeployLabelsAndTrigger(t *testing.T) {
 			t.Fatal("wrong deployment metadata")
 		}
 		req.Labels["tenant"] = "hook-edit"
+		defer clear(req.Bundle.KeyPEM) // a host can discard its key after deploying or failing
 		rec, err := m.GetCertificateRecord(ctx, req.CertID)
 		if err != nil {
 			t.Fatal(err)

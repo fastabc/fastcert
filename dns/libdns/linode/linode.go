@@ -24,8 +24,13 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 
 // New constructs a Linode fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
+	desc := Descriptor()
+	creds, err := fastcert.NormalizeDNSCredentials(&desc, creds)
+	if err != nil {
+		return nil, err
+	}
 	return clibdns.NewProvider(&linode.Provider{
-		APIToken:   clibdns.Credential(creds, "api_token", "token"),
+		APIToken:   clibdns.Credential(creds, "api_token"),
 		APIURL:     clibdns.Credential(creds, "api_url"),
 		APIVersion: clibdns.Credential(creds, "api_version"),
 	})

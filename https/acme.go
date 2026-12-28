@@ -179,7 +179,7 @@ func (a *acmeSource) watchAdoption(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			pair, err := a.m.LookupCertificate(&tls.ClientHelloInfo{ServerName: host})
+			pair, err := a.m.LookupCertificateForID(a.slots[host].id, host)
 			if err != nil || pair == nil || pair == seen[host] {
 				continue
 			}

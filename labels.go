@@ -3,6 +3,7 @@ package fastcert
 import (
 	"maps"
 	"regexp"
+	"slices"
 )
 
 var (
@@ -36,6 +37,15 @@ func newDeployRequest(rec CertificateRecord, operationID string, bundle Certific
 	} else if rec.CurrentGeneration != 0 {
 		trigger = "renew"
 	}
+	// A host may retain the request or clear its copies of the PEM material.
+	// Keep the manager-owned candidate and archive independent of the callback.
+	bundle.LeafPEM = slices.Clone(bundle.LeafPEM)
+	bundle.ChainPEM = slices.Clone(bundle.ChainPEM)
+	bundle.FullchainPEM = slices.Clone(bundle.FullchainPEM)
+	bundle.KeyPEM = slices.Clone(bundle.KeyPEM)
+	bundle.Info.DNSNames = slices.Clone(bundle.Info.DNSNames)
+	bundle.Info.IPs = slices.Clone(bundle.Info.IPs)
+	bundle.Info.SANs = slices.Clone(bundle.Info.SANs)
 	return DeployRequest{
 		CertID: rec.ID, OperationID: operationID, Generation: bundle.Generation,
 		Trigger: trigger, IsRollback: source != nil, RollbackSource: source, Labels: maps.Clone(rec.Labels),

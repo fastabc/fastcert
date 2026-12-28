@@ -49,35 +49,34 @@ func (s *session) EnsureAccount(ctx context.Context) (string, error) {
 		}
 	}
 	reg, err := s.client.Register(ctx, acct, acme.AcceptTOS)
-	if err != nil {
-		if errors.Is(err, acme.ErrAccountAlreadyExists) {
-			if s.client.KID != "" {
-				return string(s.client.KID), nil
-			}
-			if reg != nil && reg.URI != "" {
-				return reg.URI, nil
-			}
-			if existing, gerr := s.client.GetReg(ctx, ""); gerr == nil && existing != nil && existing.URI != "" {
-				s.client.KID = acme.KeyID(existing.URI)
-				return existing.URI, nil
-			}
-			return s.in.AccountID, nil
+	if errors.Is(err, acme.ErrAccountAlreadyExists) {
+		// x/crypto records the Location of an existing account even when
+		// returning ErrAccountAlreadyExists. Recover missing metadata explicitly.
+		if s.client.KID != "" {
+			return string(s.client.KID), nil
 		}
-		return "", translateError(err)
+		reg, err = s.client.GetReg(ctx, "")
 	}
-	if reg != nil && reg.URI != "" {
-		s.client.KID = acme.KeyID(reg.URI)
-		return reg.URI, nil
+	if err != nil {
+		return "", translateError(ctx, err)
 	}
-	return string(s.client.KID), nil
+	if reg == nil || reg.URI == "" {
+		return "", errors.New("acmex: missing account URL")
+	}
+	return reg.URI, nil
+}
+
+func (s *session) orderProfile(req fastcert.OrderRequest) (string, error) {
+	profiles := make([]string, 0, len(s.dir.Profiles))
+	for name := range s.dir.Profiles {
+		profiles = append(profiles, string(name))
+	}
+	return fastcert.ResolveOrderProfile(req.Profile, len(req.IPs) > 0, profiles)
 }
 
 func (s *session) PrepareOrder(req fastcert.OrderRequest) error {
-	_, _, err := resolveOrderProfile(req.Profile, len(req.IPs) > 0, s.dir)
-	if err != nil {
-		return &fastcert.DiagnosticError{Detail: err.Error(), Err: fastcert.ErrValidation}
-	}
-	return nil
+	_, err := s.orderProfile(req)
+	return err
 }
 
 func (s *session) NewOrder(ctx context.Context, req fastcert.OrderRequest) (fastcert.Order, error) {
@@ -88,13 +87,17 @@ func (s *session) NewOrder(ctx context.Context, req fastcert.OrderRequest) (fast
 	for _, ip := range req.IPs {
 		ids = append(ids, acme.AuthzID{Type: "ip", Value: ip})
 	}
-	_, orderOpts, err := resolveOrderProfile(req.Profile, len(req.IPs) > 0, s.dir)
+	profile, err := s.orderProfile(req)
 	if err != nil {
-		return fastcert.Order{}, &fastcert.DiagnosticError{Detail: err.Error(), Err: fastcert.ErrValidation}
+		return fastcert.Order{}, err
+	}
+	var orderOpts []acme.OrderOption
+	if profile != "" {
+		orderOpts = append(orderOpts, acme.WithOrderIssuanceProfile(acme.ProfileName(profile)))
 	}
 	order, err := s.client.AuthorizeOrder(ctx, ids, orderOpts...)
 	if err != nil {
-		return fastcert.Order{}, translateError(err)
+		return fastcert.Order{}, translateError(ctx, err)
 	}
 	s.rememberOrder(order)
 	return toOrder(order), nil
@@ -103,7 +106,7 @@ func (s *session) NewOrder(ctx context.Context, req fastcert.OrderRequest) (fast
 func (s *session) GetOrder(ctx context.Context, orderURL string) (fastcert.Order, error) {
 	order, err := s.client.GetOrder(ctx, orderURL)
 	if err != nil {
-		return fastcert.Order{}, translateError(err)
+		return fastcert.Order{}, translateError(ctx, err)
 	}
 	s.rememberOrder(order)
 	return toOrder(order), nil
@@ -124,7 +127,7 @@ func (s *session) rememberOrder(o *acme.Order) {
 func (s *session) GetAuthorization(ctx context.Context, authURL string) (fastcert.Authorization, error) {
 	auth, err := s.client.GetAuthorization(ctx, authURL)
 	if err != nil {
-		return fastcert.Authorization{}, translateError(err)
+		return fastcert.Authorization{}, translateError(ctx, err)
 	}
 	out := fastcert.Authorization{
 		URL:        auth.URI,
@@ -141,7 +144,10 @@ func (s *session) GetAuthorization(ctx context.Context, authURL string) (fastcer
 		if ch == nil {
 			continue
 		}
-		keyAuth, _ := s.client.HTTP01ChallengeResponse(ch.Token)
+		keyAuth, err := s.client.HTTP01ChallengeResponse(ch.Token)
+		if err != nil {
+			return fastcert.Authorization{}, fmt.Errorf("acmex: compute challenge key authorization: %w", err)
+		}
 		var prob *fastcert.CAProblem
 		if ch.Error != nil {
 			var ae *acme.Error
@@ -165,7 +171,7 @@ func (s *session) GetAuthorization(ctx context.Context, authURL string) (fastcer
 
 func (s *session) AcceptChallenge(ctx context.Context, challengeURL string) error {
 	_, err := s.client.Accept(ctx, &acme.Challenge{URI: challengeURL})
-	return translateError(err)
+	return translateError(ctx, err)
 }
 
 func (s *session) FinalizeOrder(ctx context.Context, finalizeURL string, csrDER []byte) (fastcert.Order, error) {
@@ -199,9 +205,9 @@ func (s *session) FinalizeOrder(ctx context.Context, finalizeURL string, csrDER 
 		// CreateCertFromOrder returns the certificate URL even if retrieving
 		// the already-issued chain failed. Keep that evidence with the error.
 		if certURL != "" {
-			return fastcert.Order{Location: orderURL, Status: acme.StatusValid, CertificateURL: certURL}, translateError(err)
+			return fastcert.Order{Location: orderURL, Status: acme.StatusValid, CertificateURL: certURL}, translateError(ctx, err)
 		}
-		return fastcert.Order{}, translateError(err)
+		return fastcert.Order{}, translateError(ctx, err)
 	}
 	var chainPEM []byte
 	for _, raw := range der {
@@ -234,7 +240,7 @@ func (s *session) DownloadCertificate(ctx context.Context, certURL string) ([]by
 	}
 	der, err := s.client.FetchCert(ctx, certURL, true)
 	if err != nil {
-		return nil, translateError(err)
+		return nil, translateError(ctx, err)
 	}
 	if len(der) == 0 {
 		return nil, errors.New("acmex: certificate bundle unavailable")
@@ -260,7 +266,7 @@ func toOrder(o *acme.Order) fastcert.Order {
 	}
 }
 
-func translateError(err error) error {
+func translateError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -270,6 +276,12 @@ func translateError(err error) error {
 	}
 	if errors.Is(err, acme.ErrNoAccount) {
 		return &fastcert.CAProblem{Kind: "accountDoesNotExist", Detail: "ACME account not found", Status: 400}
+	}
+	// x/crypto can format response-body read errors without wrapping their
+	// underlying cause. Preserve an observed cancellation for callers, but
+	// retain definitive CA problem responses above even at a deadline.
+	if cause := ctx.Err(); cause != nil && !errors.Is(err, cause) {
+		return errors.Join(err, cause)
 	}
 	return err
 }
@@ -299,39 +311,11 @@ func translateProblemAt(ae *acme.Error, now time.Time) *fastcert.CAProblem {
 	}
 }
 
-func resolveOrderProfile(requested string, hasIP bool, dir acme.Directory) (string, []acme.OrderOption, error) {
-	reqProf := strings.ToLower(strings.TrimSpace(requested))
-	prof := reqProf
-	if prof == "" || prof == fastcert.ProfileAuto {
-		if hasIP {
-			prof = fastcert.ProfileShortlived
-		} else if _, ok := dir.Profiles[acme.ProfileName(fastcert.ProfileTLSServer)]; ok {
-			prof = fastcert.ProfileTLSServer
-		}
-	}
-	if prof == "" || prof == fastcert.ProfileAuto {
-		return "", nil, nil
-	}
-	if len(dir.Profiles) == 0 {
-		if reqProf != "" && reqProf != fastcert.ProfileAuto {
-			return "", nil, fmt.Errorf("ACME directory does not advertise profiles (cannot enforce %s)", reqProf)
-		}
-		return "", nil, nil
-	}
-	if _, ok := dir.Profiles[acme.ProfileName(prof)]; !ok {
-		if hasIP && prof == fastcert.ProfileShortlived {
-			return "", nil, errors.New("ACME CA does not support shortlived profile required for IP certificates")
-		}
-		if reqProf != "" && reqProf != fastcert.ProfileAuto {
-			return "", nil, fmt.Errorf("ACME CA does not support profile %q", reqProf)
-		}
-		return "", nil, nil
-	}
-	return prof, []acme.OrderOption{acme.WithOrderIssuanceProfile(acme.ProfileName(prof))}, nil
-}
-
 func decodeEABKey(raw string) ([]byte, error) {
 	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, errors.New("empty HMAC key")
+	}
 	for _, enc := range []*base64.Encoding{
 		base64.RawURLEncoding,
 		base64.URLEncoding,

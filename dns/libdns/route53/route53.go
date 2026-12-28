@@ -3,6 +3,7 @@
 package route53
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 
@@ -34,19 +35,37 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 
 // New constructs a Route 53 fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
-	maxRetries, _ := strconv.Atoi(clibdns.Credential(creds, "max_retries"))
-	maxWait, _ := time.ParseDuration(clibdns.Credential(creds, "route53_max_wait"))
+	desc := Descriptor()
+	creds, err := fastcert.NormalizeDNSCredentials(&desc, creds)
+	if err != nil {
+		return nil, err
+	}
+	var maxRetries int
+	if value := creds["max_retries"]; value != "" {
+		// The shared descriptor accepts an int64; the upstream SDK uses int.
+		maxRetries, err = strconv.Atoi(value)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid value for DNS credential field max_retries", fastcert.ErrValidation)
+		}
+	}
+	var maxWait time.Duration
+	if value := creds["route53_max_wait"]; value != "" {
+		maxWait, err = time.ParseDuration(value)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid value for DNS credential field route53_max_wait", fastcert.ErrValidation)
+		}
+	}
 	return clibdns.NewProvider(&route53.Provider{
 		Region:                  clibdns.Credential(creds, "region"),
 		Profile:                 clibdns.Credential(creds, "profile"),
-		AccessKeyId:             clibdns.Credential(creds, "access_key_id", "accessKeyID", "accessKeyId"),
-		SecretAccessKey:         clibdns.Credential(creds, "secret_access_key", "secretAccessKey"),
-		SessionToken:            clibdns.Credential(creds, "session_token", "token"),
+		AccessKeyId:             clibdns.Credential(creds, "access_key_id"),
+		SecretAccessKey:         clibdns.Credential(creds, "secret_access_key"),
+		SessionToken:            clibdns.Credential(creds, "session_token"),
 		MaxRetries:              maxRetries,
 		Route53MaxWait:          maxWait,
 		WaitForRoute53Sync:      clibdns.ParseBool(clibdns.Credential(creds, "wait_for_route53_sync")),
 		SkipRoute53SyncOnDelete: clibdns.ParseBool(clibdns.Credential(creds, "skip_route53_sync_on_delete")),
-		HostedZoneID:            clibdns.Credential(creds, "hosted_zone_id", "zone_id"),
+		HostedZoneID:            clibdns.Credential(creds, "hosted_zone_id"),
 	})
 }
 

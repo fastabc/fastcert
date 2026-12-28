@@ -295,6 +295,18 @@ func TestRollbackEnforcesAuditDeployReceiptAndExpectedConfigVersion(t *testing.T
 	if err != nil || cur.CurrentGeneration != 2 {
 		t.Fatalf("failed rollback mutated active generation: gen=%d err=%v", cur.CurrentGeneration, err)
 	}
+	// No receipt: neither a second rollback nor forced issuance may publish a
+	// different operation for generation 3 until the host reconciles and resets.
+	count := len(deployedGens)
+	if _, err := m.RollbackBundleVersion(ctx, "rb", 2, fastcert.RollbackOptions{}); !errors.Is(err, fastcert.ErrCandidateNeedsReview) {
+		t.Fatalf("unconfirmed rollback permitted a new rollback: %v", err)
+	}
+	if _, err := m.Issue(ctx, "rb", fastcert.IssueOptions{Force: true}); !errors.Is(err, fastcert.ErrCandidateNeedsReview) {
+		t.Fatalf("unconfirmed rollback permitted new issuance: %v", err)
+	}
+	if d, err := m.Renewal(ctx, cur, fastcert.RenewalOptions{Force: true}); err != nil || d.Due || len(deployedGens) != count {
+		t.Fatalf("unconfirmed deployment scheduled or dispatched another operation: %+v, %v", d, err)
+	}
 	// Reset failed rollback operation before retrying.
 	if err := m.Reset(ctx, "rb"); err != nil {
 		t.Fatalf("Reset after failed rollback deploy: %v", err)

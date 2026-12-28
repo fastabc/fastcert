@@ -62,8 +62,14 @@ func isNilChallengeProvider(p challenge.Provider) bool {
 	}
 }
 
+// wrapFactory adapts constructors that read process-level environment settings.
+// A nonempty explicit credential map belongs in a configured provider factory;
+// never silently ignore it or mutate the process environment to apply it.
 func wrapFactory[P challenge.Provider](create func() (P, error)) fastcert.DNSProviderFactory {
-	return func(map[string]string) (fastcert.DNSProvider, error) {
+	return func(creds map[string]string) (fastcert.DNSProvider, error) {
+		if len(creds) > 0 {
+			return nil, fmt.Errorf("%w: lego environment factory cannot use explicit credentials; construct the configured provider then call WrapChallengeProvider", fastcert.ErrValidation)
+		}
 		p, err := create()
 		if err != nil {
 			return nil, err

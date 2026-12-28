@@ -540,3 +540,19 @@ func TestDNSCleanupSurvivesEncryptedStoreRekey(t *testing.T) {
 		t.Fatalf("expected automatic cleanup after rekey, got calls=%d status=%s mode=%s", p.calls, op.DNSRecords[0].CleanupStatus, op.DNSRecords[0].CleanupMode)
 	}
 }
+
+func TestDNSFactoryRejectsNilProvider(t *testing.T) {
+	m, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var provider *cleanupCounter
+	if err := m.RegisterDNSProviderFactory("nil-fixture", func(map[string]string) (DNSProvider, error) {
+		return provider, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.resolveDNSProviderDetails(t.Context(), "nil-fixture", ""); !errors.Is(err, ErrDNSUnavailable) {
+		t.Fatalf("typed nil factory result = %v", err)
+	}
+}

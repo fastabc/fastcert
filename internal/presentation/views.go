@@ -92,8 +92,8 @@ type Certificate struct {
 	LastOperationID    string            `json:"last_operation_id,omitempty"`
 	LastOperationState string            `json:"last_operation_state,omitempty"`
 	OperationActivity  string            `json:"operation_activity,omitempty"`
-	CreatedAt          time.Time         `json:"created_at,omitempty"`
-	UpdatedAt          time.Time         `json:"updated_at,omitempty"`
+	CreatedAt          time.Time         `json:"created_at,omitzero"`
+	UpdatedAt          time.Time         `json:"updated_at,omitzero"`
 }
 
 func CertificateRecord(r fastcert.CertificateRecord) Certificate {
@@ -204,7 +204,7 @@ type Operation struct {
 	OperationID       string      `json:"operation_id"`
 	CertID            string      `json:"cert_id"`
 	Dispatch          uint64      `json:"dispatch"`
-	Deadline          time.Time   `json:"deadline,omitempty"`
+	Deadline          time.Time   `json:"deadline,omitzero"`
 	Trigger           string      `json:"trigger,omitempty"`
 	Purpose           string      `json:"purpose,omitempty"`
 	CA                string      `json:"ca,omitempty"`
@@ -214,11 +214,11 @@ type Operation struct {
 	SAN               string      `json:"san,omitempty"`
 	ErrorCode         string      `json:"error_code,omitempty"`
 	ErrorDetail       string      `json:"error_detail,omitempty"`
-	RetryAt           time.Time   `json:"retry_at,omitempty"`
+	RetryAt           time.Time   `json:"retry_at,omitzero"`
 	Generation        uint64      `json:"generation,omitempty"`
-	StartedAt         time.Time   `json:"started_at,omitempty"`
-	UpdatedAt         time.Time   `json:"updated_at,omitempty"`
-	FinishedAt        time.Time   `json:"finished_at,omitempty"`
+	StartedAt         time.Time   `json:"started_at,omitzero"`
+	UpdatedAt         time.Time   `json:"updated_at,omitzero"`
+	FinishedAt        time.Time   `json:"finished_at,omitzero"`
 }
 
 func OperationRecord(r fastcert.Operation) Operation {

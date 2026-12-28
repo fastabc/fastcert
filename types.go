@@ -377,6 +377,12 @@ func (op *Operation) releaseMaterial(releasedBy string) {
 	op.CandidateReleasedBy = releasedBy
 }
 
+// A lost deployment receipt without a retryable candidate (e.g. rollback)
+// cannot be reconciled by a different issuance at the same generation.
+func (op Operation) requiresDeployReset() bool {
+	return op.State != StateSuperseded && op.ReconcileRequired && op.Candidate == nil
+}
+
 func (op Operation) hasUnresolvedOrder() bool {
 	return op.State == StateUnknown ||
 		(op.State != StateSuperseded && op.Order.unconfirmed())

@@ -18,13 +18,14 @@ type CertificateActivity struct {
 // Decode only inputs to policy and status; do not materialize order keys,
 // challenge tokens, candidate chains or logs to draw a list row.
 type observedOperation struct {
-	OperationID string    `json:"operation_id"`
-	CertID      string    `json:"cert_id"`
-	State       string    `json:"state"`
-	Deadline    time.Time `json:"deadline"`
-	RetryAt     time.Time `json:"retry_at"`
-	Candidate   *struct{} `json:"candidate"`
-	Order       struct {
+	OperationID       string    `json:"operation_id"`
+	CertID            string    `json:"cert_id"`
+	State             string    `json:"state"`
+	Deadline          time.Time `json:"deadline"`
+	RetryAt           time.Time `json:"retry_at"`
+	ReconcileRequired bool      `json:"reconcile_required"`
+	Candidate         *struct{} `json:"candidate"`
+	Order             struct {
 		Ordering   bool   `json:"ordering"`
 		Finalizing bool   `json:"finalizing"`
 		Location   string `json:"location"`
@@ -50,7 +51,7 @@ func (m *Manager) observeCertificate(rec CertificateRecord, prev observedOperati
 	}
 	// Reuse the authoritative renewal policy, including the actual serving
 	// chain lifetime. This reduced operation never escapes the read model.
-	op := Operation{State: prev.State, Deadline: prev.Deadline, RetryAt: prev.RetryAt}
+	op := Operation{State: prev.State, Deadline: prev.Deadline, RetryAt: prev.RetryAt, ReconcileRequired: prev.ReconcileRequired}
 	op.Order.Ordering, op.Order.Finalizing, op.Order.Location = prev.Order.Ordering, prev.Order.Finalizing, prev.Order.Location
 	if prev.Candidate != nil {
 		op.Candidate = &CertificateBundle{}

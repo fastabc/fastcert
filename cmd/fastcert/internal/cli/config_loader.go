@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -20,13 +19,6 @@ import (
 	"github.com/fastabc/fastconf/providers/source"
 	"github.com/fastabc/fastconf/transform"
 )
-
-// emptyFS prevents fastconf.Load from scanning ./conf.d in the user's working directory.
-type emptyFS struct{}
-
-func (emptyFS) Open(name string) (fs.File, error) {
-	return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
-}
 
 type loadedConfig struct {
 	Cfg      CLIConfig
@@ -62,9 +54,11 @@ func loadCLIConfig(ctx context.Context, spec *flagSpec, descs []fastcert.DNSProv
 	}
 
 	cfgFile := strings.TrimSpace(spec.configFile)
+	explicitConfig := cfgFile != ""
 	if cfgFile == "" {
 		if v, ok := getenv("FASTCERT_CONFIG"); ok && strings.TrimSpace(v) != "" {
 			cfgFile = strings.TrimSpace(v)
+			explicitConfig = true
 		} else {
 			cfgFile = discoverConfigFile(stateHint)
 		}
@@ -74,27 +68,30 @@ func loadCLIConfig(ctx context.Context, spec *flagSpec, descs []fastcert.DNSProv
 	if !spec.noDotEnv {
 		envFiles = append(envFiles, dotenv.AutoPaths(stateHint)...)
 	}
+	var explicitEnvFiles []string
 	if v, ok := getenv("FASTCERT_ENV_FILE"); ok && strings.TrimSpace(v) != "" {
 		for _, part := range strings.Split(v, ",") {
 			if p := strings.TrimSpace(part); p != "" {
-				envFiles = appendUniquePath(envFiles, p)
+				explicitEnvFiles = appendUniquePath(explicitEnvFiles, p)
 			}
 		}
 	}
 	for _, p := range spec.envFiles.values {
-		envFiles = appendUniquePath(envFiles, p)
+		explicitEnvFiles = appendUniquePath(explicitEnvFiles, p)
 	}
 
-	// Verify explicit --config or --env-file exists so typos fail fast.
-	if strings.TrimSpace(spec.configFile) != "" {
-		if _, err := os.Stat(spec.configFile); err != nil {
-			return nil, fmt.Errorf("config file %q: %w", spec.configFile, err)
+	// FastConf treats a missing file as an optional empty layer. An explicitly
+	// selected file (from either a flag or the environment) must exist.
+	if explicitConfig {
+		if err := requireRegularConfigFile("config", cfgFile); err != nil {
+			return nil, err
 		}
 	}
-	for _, p := range spec.envFiles.values {
-		if _, err := os.Stat(p); err != nil {
-			return nil, fmt.Errorf("env file %q: %w", p, err)
+	for _, p := range explicitEnvFiles {
+		if err := requireRegularConfigFile("env", p); err != nil {
+			return nil, err
 		}
+		envFiles = appendUniquePath(envFiles, p)
 	}
 
 	// Build a lookup that checks process env first and falls back to .env files
@@ -136,7 +133,7 @@ func loadCLIConfig(ctx context.Context, spec *flagSpec, descs []fastcert.DNSProv
 
 	secretPaths := append([]string{"eab.hmac_key", "server", "dns_creds.*.*"}, idx.secretPaths...)
 	opts := []fastconf.Option{
-		fastconf.WithFS(emptyFS{}),
+		fastconf.WithoutDirDiscovery(),
 		fastconf.WithProvenance(fastconf.ProvenanceFull),
 		fastconf.WithUnknownFields(fastconf.UnknownIgnore),
 		fastconf.WithSecretPaths(secretPaths...),
@@ -181,6 +178,17 @@ func loadCLIConfig(ctx context.Context, spec *flagSpec, descs []fastcert.DNSProv
 		CfgFile:  cfgFile,
 		CLICreds: spec.dnsCreds.values,
 	}, nil
+}
+
+func requireRegularConfigFile(kind, path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("%s file %q: %w", kind, path, err)
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s file %q is not a regular file", kind, path)
+	}
+	return nil
 }
 
 func discoverConfigFile(stateDir string) string {

@@ -7,6 +7,7 @@ package libdns
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"time"
 
@@ -71,7 +72,7 @@ func (p *Provider) PrepareTarget(target fastcert.DNSTarget) (fastcert.DNSTarget,
 
 // NewProvider wraps any value implementing both libdns.RecordAppender and libdns.RecordDeleter.
 func NewProvider(drv any, opts ...Option) (*Provider, error) {
-	if drv == nil {
+	if nilDriver(drv) {
 		return nil, errors.New("libdns: provider driver is nil")
 	}
 	app, ok1 := drv.(libdns.RecordAppender)
@@ -88,8 +89,24 @@ func NewProvider(drv any, opts ...Option) (*Provider, error) {
 	return p, nil
 }
 
+func nilDriver(drv any) bool {
+	if drv == nil {
+		return true
+	}
+	v := reflect.ValueOf(drv)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
 // Present appends a TXT record without overwriting sibling TXT records sharing the same owner name.
 func (p *Provider) Present(ctx context.Context, target fastcert.DNSTarget) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	zone, relName, err := splitZoneAndName(target, p.zone)
 	if err != nil {
 		return err
@@ -116,6 +133,9 @@ func (p *Provider) Present(ctx context.Context, target fastcert.DNSTarget) error
 
 // CleanUp deletes only the exact TXT value created by Present.
 func (p *Provider) CleanUp(ctx context.Context, target fastcert.DNSTarget) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	zone, relName, err := splitZoneAndName(target, p.zone)
 	if err != nil {
 		return err

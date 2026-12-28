@@ -98,9 +98,6 @@ func runCommand(ctx context.Context, rawArgs []string, rt Runtime) error {
 	spec.fs.SetOutput(io.Discard)
 
 	cmd, flagArgs, posArgs := extractCommandAndArgs(args, spec.fs)
-	if cmd == "" {
-		return fmt.Errorf("missing command (run 'fastcert help' for usage)")
-	}
 	if cmd == "help" {
 		printRootHelp(rt.Stdout)
 		return nil
@@ -117,7 +114,16 @@ func runCommand(ctx context.Context, rawArgs []string, rt Runtime) error {
 		}
 		return errors.New("invalid command-line flags or values (run 'fastcert help' for usage)")
 	}
+	if cmd == "" {
+		return fmt.Errorf("missing command (run 'fastcert help' for usage)")
+	}
+	if _, ok := knownCommands[cmd]; !ok {
+		return errors.New("unknown command (run 'fastcert help' for usage)")
+	}
 	rest := append(posArgs, spec.fs.Args()...)
+	if err := validateCommandOperands(cmd, rest, spec); err != nil {
+		return err
+	}
 
 	// Collect all descriptors (compiled libdns + built-in manual) for env mapping.
 	descs := allDescriptors()
@@ -156,11 +162,72 @@ func runCommand(ctx context.Context, rawArgs []string, rt Runtime) error {
 	}
 }
 
+// Validate positional syntax before opening local state or performing issuance.
+func validateCommandOperands(cmd string, args []string, spec *flagSpec) error {
+	minArgs, maxArgs := 0, -1
+	switch cmd {
+	case "run", "list":
+		maxArgs = 0
+	case "inspect", "preflight", "env", "export", "versions", "reset":
+		maxArgs = 1
+	case "rollback":
+		minArgs, maxArgs = 1, 2
+	case "renew":
+		if len(args) != 0 && strings.TrimSpace(spec.id) != "" {
+			return errors.New("renew accepts either --id or positional certificate IDs, not both")
+		}
+		seen := make(map[string]struct{}, len(args))
+		for _, id := range args {
+			if strings.TrimSpace(id) == "" {
+				return errors.New("renew certificate IDs must not be empty")
+			}
+			if _, duplicate := seen[id]; duplicate {
+				return errors.New("renew certificate IDs must be distinct")
+			}
+			seen[id] = struct{}{}
+		}
+	case "config":
+		if len(args) > 0 && strings.EqualFold(args[0], "explain") {
+			minArgs, maxArgs = 2, 2
+		} else {
+			maxArgs = 1
+		}
+	case "dns":
+		if len(args) > 0 {
+			switch strings.ToLower(args[0]) {
+			case "list", "ls":
+				maxArgs = 1
+			case "info", "show", "env", "export":
+				minArgs, maxArgs = 2, 2
+			case "cred", "creds":
+				minArgs, maxArgs = 2, 2
+				if len(args) > 1 {
+					switch strings.ToLower(args[1]) {
+					case "set", "save", "rm", "delete", "del":
+						minArgs, maxArgs = 3, 3
+					case "list", "ls":
+					default:
+						return errors.New("unknown DNS credential action (run 'fastcert help' for usage)")
+					}
+				}
+			}
+		}
+	}
+	if len(args) < minArgs || maxArgs >= 0 && len(args) > maxArgs {
+		return errors.New("invalid number of command arguments (run 'fastcert help' for usage)")
+	}
+	return nil
+}
+
 // preprocessArgs normalizes convenience shorthands such as `--http=:8080`
 // into `--http --http.port=:8080` and `--tls=:4433` into `--tls --tls.port=:4433`.
 func preprocessArgs(raw []string) []string {
 	out := make([]string, 0, len(raw))
-	for _, a := range raw {
+	for i, a := range raw {
+		if a == "--" {
+			out = append(out, raw[i:]...)
+			break
+		}
 		if v, ok := cutFlagValue(a, "http"); ok && !isBoolLiteral(v) {
 			out = append(out, "--http", "--http.port="+v)
 			continue
@@ -198,6 +265,9 @@ func isBoolLiteral(v string) bool {
 // flags placed after subcommand positional arguments (`fastcert dns cred set id --dns cf`).
 func extractCommandAndArgs(args []string, fs *flag.FlagSet) (cmd string, flagArgs []string, posArgs []string) {
 	isBoolFlag := func(name string) bool {
+		if name == "h" || name == "help" {
+			return true
+		}
 		f := fs.Lookup(name)
 		if f == nil {
 			return false
@@ -226,10 +296,11 @@ func extractCommandAndArgs(args []string, fs *flag.FlagSet) (cmd string, flagArg
 			continue
 		}
 		if cmd == "" {
-			if canonical, ok := knownCommands[strings.ToLower(a)]; ok {
+			cmd = strings.ToLower(a)
+			if canonical, ok := knownCommands[cmd]; ok {
 				cmd = canonical
-				continue
 			}
+			continue
 		}
 		posArgs = append(posArgs, a)
 	}
@@ -268,7 +339,7 @@ Commands:
     dns cred <set|list|rm> Manage stored DNS credentials in local state store
   config                Inspect merged FastConf configuration (files + .env + env + flags)
     config dump           Print effective config (secrets redacted by default)
-    config explain [path] Trace which layer provided a field value
+    config explain <path> Trace which layer provided a field value
     config template       Generate sample config (--format env|yaml|jsonschema)
   env [id]              Print shell 'export FASTCERT_*' variables for eval
   export [id]           Export an adopted certificate from state to disk (read-only)

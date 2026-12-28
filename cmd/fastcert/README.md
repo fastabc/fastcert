@@ -145,6 +145,7 @@ echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
 2. **`.env` files** (auto-discovered `<path>/.env` and `./.env`, plus repeatable `--env-file` or `FASTCERT_ENV_FILE`; disable auto-discovery with `--no-dotenv`).
    - Natively supports shell `export KEY=VALUE` syntax, single/double quotes, and `#` comments.
    - Never calls `os.Setenv`.
+   - Explicit config or env-file paths, including `FASTCERT_CONFIG` and `FASTCERT_ENV_FILE`, must point to existing regular files. Missing auto-discovered files are allowed.
 3. **Process environment variables** (`FASTCERT_*` with `__` nesting, plus provider-specific DNS env vars).
    - Process env always overrides `.env` (even when explicitly set to `""`).
 4. **Explicit CLI flags** (`cliflag`).
@@ -276,6 +277,8 @@ Run `fastcert dns info <provider>` to inspect every field and recognized alias, 
 | `netlify` | — | `NETLIFY_TOKEN` (`NETLIFY_PAT`) |
 | `oraclecloud` | `oci`, `oci_dns`, `oracle_cloud` | `OCI_CONFIG_FILE`, `OCI_COMPARTMENT_OCID`, `OCI_TENANCY_OCID`, `OCI_USER_OCID`, `OCI_PUBKEY_FINGERPRINT`, `OCI_PRIVKEY_FILE`, `OCI_REGION` |
 | `route53` | `aws_route53` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_PROFILE`, `AWS_HOSTED_ZONE_ID` (supports IAM role / shared config) |
+
+For Google Cloud DNS, the CLI accepts protected local files as operator input and resolves them to JSON. `dns cred set` persists the JSON content, never a host-local path; use an encrypted state store for stored secrets. A stored credential is not interpreted as a file path.
 
 See [dns/README.md](../../dns/README.md) for binary size benchmarks and library-side provider options.
 

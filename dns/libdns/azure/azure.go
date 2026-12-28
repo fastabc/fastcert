@@ -26,12 +26,17 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 
 // New constructs an Azure DNS fastcert.DNSProvider from credential fields.
 func New(creds map[string]string) (fastcert.DNSProvider, error) {
+	desc := Descriptor()
+	creds, err := fastcert.NormalizeDNSCredentials(&desc, creds)
+	if err != nil {
+		return nil, err
+	}
 	return clibdns.NewProvider(&azure.Provider{
-		SubscriptionId:    clibdns.Credential(creds, "subscription_id", "subscriptionId"),
-		ResourceGroupName: clibdns.Credential(creds, "resource_group_name", "resourceGroupName"),
-		TenantId:          clibdns.Credential(creds, "tenant_id", "tenantId"),
-		ClientId:          clibdns.Credential(creds, "client_id", "clientId"),
-		ClientSecret:      clibdns.Credential(creds, "client_secret", "clientSecret"),
+		SubscriptionId:    clibdns.Credential(creds, "subscription_id"),
+		ResourceGroupName: clibdns.Credential(creds, "resource_group_name"),
+		TenantId:          clibdns.Credential(creds, "tenant_id"),
+		ClientId:          clibdns.Credential(creds, "client_id"),
+		ClientSecret:      clibdns.Credential(creds, "client_secret"),
 	})
 }
 

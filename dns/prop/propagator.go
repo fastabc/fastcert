@@ -67,11 +67,11 @@ func New(opts ...Option) *Propagator {
 func (p *Propagator) Wait(ctx context.Context, target fastcert.DNSTarget, opts fastcert.DNSPropagationOptions) error {
 	stack, ok := fastcert.NormalizeNetworkStack(string(opts.NetworkStack))
 	if !ok {
-		stack = fastcert.NetworkStackAuto
+		return fmt.Errorf("%w: invalid DNS propagation network stack", fastcert.ErrValidation)
 	}
 	mode, ok := fastcert.NormalizeDNSPropagationMode(string(opts.PropagationMode))
 	if !ok {
-		mode = fastcert.DNSPropagationAuthoritativeOnly
+		return fmt.Errorf("%w: invalid DNS propagation mode", fastcert.ErrValidation)
 	}
 	if mode == fastcert.DNSPropagationDelayOnly {
 		return waitPropagationDelay(ctx, opts.Timeout, opts.PropagationDelay, opts.Progress)
@@ -94,7 +94,19 @@ func (p *Propagator) Wait(ctx context.Context, target fastcert.DNSTarget, opts f
 
 func (p *Propagator) exchangeDNS(ctx context.Context, request *dns.Msg, server, network string) (*dns.Msg, error) {
 	c := dns.Client{Net: network, Timeout: p.queryTimeout}
-	response, _, err := c.ExchangeContext(ctx, request, server)
+	conn, err := c.DialContext(ctx, server)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	// miekg/dns observes context deadlines, but an explicit cancellation
+	// cannot otherwise interrupt an already-blocked socket read.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	response, _, err := c.ExchangeWithConnContext(ctx, request, conn)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	return response, err
 }
 
@@ -170,14 +182,14 @@ func (r *runState) wait(ctx context.Context, target fastcert.DNSTarget, timeout,
 		round++
 		if ctx.Err() == nil {
 			ok, matched, total := r.ready(ctx, target)
-			if progress != nil {
+			if progress != nil && ctx.Err() == nil {
 				summary := fmt.Sprintf("Round %d: authoritative NS %d/%d matched (%s, %s)", round, matched, total, r.mode, r.stack)
 				if total == 0 {
 					summary = fmt.Sprintf("Round %d: awaiting zone/NS discovery (%s)", round, r.stack)
 				}
 				progress(round, summary, slices.Clone(latestChecks))
 			}
-			if ok {
+			if ok && ctx.Err() == nil {
 				return nil
 			}
 		}

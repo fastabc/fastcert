@@ -168,8 +168,11 @@ func (r *runState) query(ctx context.Context, server, name string, typ uint16, r
 	msg.SetEdns0(4096, false)
 	msg.RecursionDesired = recursive
 	udpNet, tcpNet, fam := r.networksForEndpoint(server)
+	if err := ctx.Err(); err != nil {
+		return nil, fam, err
+	}
 	rsp, err := r.exchange(ctx, msg, server, udpNet)
-	if err == nil && rsp != nil && rsp.Truncated {
+	if err == nil && rsp != nil && rsp.Truncated && ctx.Err() == nil {
 		rsp, err = r.exchange(ctx, msg, server, tcpNet)
 	}
 	return rsp, fam, err

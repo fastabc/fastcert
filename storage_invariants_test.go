@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -466,5 +467,47 @@ func TestConfigureRetainsLatestLabelsAfterContention(t *testing.T) {
 	saved, err := m.UpsertCertificate(ctx, spec)
 	if err != nil || saved.Labels["tenant"] != "after" || saved.Name != spec.Name {
 		t.Fatal("retry overwrote a concurrent routing change", err)
+	}
+}
+
+type admissionConflict struct {
+	objstore.Store
+	conflictOnce bool
+}
+
+func (s *admissionConflict) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
+	if s.conflictOnce {
+		s.conflictOnce = false
+		return 0, objstore.ErrConflict
+	}
+	return s.Store.Apply(ctx, changes)
+}
+
+type proofIPs struct{ ips []string }
+
+func (p *proofIPs) Check(_ context.Context, _ []string, ips []string) ([]DomainProofCheckItem, error) {
+	p.ips = slices.Clone(ips)
+	items := make([]DomainProofCheckItem, len(ips))
+	for i, ip := range ips {
+		items[i] = DomainProofCheckItem{Identifier: ip, Verified: true}
+	}
+	return items, nil
+}
+
+func TestRetriedAdmissionKeepsOneCanonicalIP(t *testing.T) {
+	st := &admissionConflict{Store: memory.New()}
+	proof := new(proofIPs)
+	m, err := New(WithStore(st), WithDomainProof(proof))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	want := []string{"192.0.2.17"}
+	if _, err := m.UpsertCertificate(ctx, CertificateRecord{ID: "ip-retry", IPs: want, CA: CASelfSigned, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	st.conflictOnce = true
+	if _, err := m.Issue(ctx, "ip-retry", IssueOptions{}); err != nil || !slices.Equal(proof.ips, want) || st.conflictOnce {
+		t.Fatalf("proof identifiers after admission retry: %v, %v", proof.ips, err)
 	}
 }

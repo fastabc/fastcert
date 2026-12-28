@@ -15,10 +15,15 @@
 
 - Certificate management now lives in `fastcert/httpapi`. History and SSE share `/certificates/{id}/operations/{operationId}` and `operation_id`; details use `last_operation_id` and `last_operation_state`. The existing `certificates.runs` authorization grant is unchanged. Stored records retain their operation identity and retention policy on upgrade.
 - The Manager distinguishes `UpsertCertificate`, `GetCertificateRecord`, `ListCertificateRecords` and version-conditional mutations. TLS `GetCertificate` is unchanged. Register descriptor and factory together with `RegisterDNSProvider`, or register either explicitly.
+- **Release review:** require current deployment ownership and a valid receipt before adopting rollback; retain unresolved deployment/order state until explicit reconciliation, validate archived generation identity, isolate deployment hook material, and avoid duplicate IP SANs on transaction retries.
+- **DNS and ACME correctness:** honor propagation cancellation, retry stale authoritative nameservers, reject invalid options, typed-nil providers and ambiguous credentials. Both issuers share a pure issuance-profile resolver, prevalidate orders and propagate account/challenge failures. Environment-only lego factories explicitly reject supplied credential maps.
+- **Cloud DNS:** direct and registered factories share credential validation; Google Cloud DNS accepts service-account JSON or host ADC, bridges the upstream file-only option with a short-lived private file per synchronous operation, and rejects host paths in managed credentials. Route53/OCI reject invalid values rather than silently using defaults.
+- **HTTP contract:** EAB authorization is bound to the actual certificate ID and unset operation timestamps are omitted. FastUI plugin-cert consumes the current API.
+- **Transitive dependency security:** updated x/net v0.65.0, Google API v0.319.0, gRPC v1.86.0 and OpenTelemetry v1.48.0 (HTTP instrumentation v0.73.0) in the isolated dependency closures; root stays Go 1.25.5 with FastKit as its only dependency.
 
 ### CLI
 
-- Updated the configuration dependency to FastConf v1.11.0, alongside FastKit v0.3.5.
+- Updated the configuration dependency to FastConf v1.11.0, alongside FastKit v0.3.5. Use explicit directory-discovery disablement and reject invalid explicit config/env-file paths. Pending TLS handshakes cancel on shutdown; Google service-account CLI file input is read via protected-file policy and stored as JSON, not a path. Reject unknown commands, extra operands and conflicting renewal identifiers while preserving supported flag ordering and explicit positional renewal targets.
 - Certificate inspection JSON uses `operations` for its history list; the `fastcert run` verb is unchanged.
 - With the same-version SDK, JSON certificate views include public labels and updates preserve them. Labels are managed through the SDK or Web API.
 

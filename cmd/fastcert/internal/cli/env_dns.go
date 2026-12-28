@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -248,14 +249,35 @@ func wrapDNSFactory(
 		if err != nil {
 			return nil, err
 		}
-		if err := normalizeProviderCreds(desc.Name, merged); err != nil {
+		// Only operator-supplied configuration may resolve a local file.
+		// An effective field from the state store is already canonical JSON.
+		localFile := hasDNSCredentialField(desc, cliCreds, "service_account_json") ||
+			!hasDNSCredentialField(desc, storeCreds, "service_account_json")
+		if err := normalizeProviderCreds(desc.Name, merged, localFile); err != nil {
 			return nil, err
 		}
 		return base(merged)
 	}
 }
 
-func normalizeProviderCreds(provider string, creds map[string]string) error {
+func hasDNSCredentialField(desc fastcert.DNSProviderDescriptor, creds map[string]string, canonical string) bool {
+	if _, ok := creds[canonical]; ok {
+		return true
+	}
+	for _, field := range desc.Fields {
+		if field.Key == canonical {
+			for _, alias := range field.Aliases {
+				if _, ok := creds[alias]; ok {
+					return true
+				}
+			}
+			break
+		}
+	}
+	return false
+}
+
+func normalizeProviderCreds(provider string, creds map[string]string, allowLocalFile bool) error {
 	if provider != "googleclouddns" {
 		return nil
 	}
@@ -263,8 +285,17 @@ func normalizeProviderCreds(provider string, creds map[string]string) error {
 	// (loaded from .env without os.Setenv), transparently read the JSON file
 	// with strict protected-file boundaries (owner-only, non-symlink, <= 1 MiB).
 	v := strings.TrimSpace(creds["service_account_json"])
-	if v == "" || strings.HasPrefix(v, "{") {
+	if v == "" {
 		return nil
+	}
+	if strings.HasPrefix(v, "{") {
+		if !json.Valid([]byte(v)) {
+			return errors.New("Google Cloud DNS service-account credentials must be valid JSON")
+		}
+		return nil
+	}
+	if !allowLocalFile {
+		return errors.New("stored Google Cloud DNS service-account credentials must contain JSON; save the credential again from trusted configuration")
 	}
 	abs, err := filepath.Abs(v)
 	if err != nil {
@@ -280,6 +311,10 @@ func normalizeProviderCreds(provider string, creds map[string]string) error {
 		return errors.New("cannot read Google Cloud DNS service-account file; check credentials and file permissions")
 	}
 	defer clear(data)
+	// Persist the JSON object, not a path that a later host would have to resolve.
+	if raw := strings.TrimSpace(string(data)); !strings.HasPrefix(raw, "{") || !json.Valid(data) {
+		return errors.New("Google Cloud DNS service-account file must contain a valid JSON object")
+	}
 	creds["service_account_json"] = string(data)
 	return nil
 }

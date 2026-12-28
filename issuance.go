@@ -48,7 +48,6 @@ type flight struct {
 	cert     CertificateRecord
 	domains  []string
 	ips      []netip.Addr
-	ipStrs   []string
 	settings Settings
 	op       Operation
 
@@ -172,6 +171,9 @@ func (run *flight) accept(ctx context.Context, tx *storeTx, certID, operationID 
 			run.op = prev
 			return ErrOrderUnconfirmed // explicit ResetOperation, not Force, acknowledges unknown outcome
 		}
+		if prev.requiresDeployReset() {
+			return ErrCandidateNeedsReview
+		}
 		if now.Before(prev.RetryAt) {
 			return fmt.Errorf("%w: CA retry backoff is active", ErrConflict)
 		}
@@ -207,9 +209,6 @@ func (run *flight) accept(ctx context.Context, tx *storeTx, certID, operationID 
 	}
 
 	run.cert, run.domains, run.ips = normalized, domains, ips
-	for _, ip := range ips {
-		run.ipStrs = append(run.ipStrs, ip.String())
-	}
 	op := Operation{
 		OperationID:   operationID,
 		CertID:        rec.ID,
@@ -305,7 +304,7 @@ func (run *flight) execute(ctx context.Context) (err error) {
 		if err := run.assertOwnership(ctx); err != nil {
 			return err
 		}
-		if err := m.checkDomainProof(ctx, run.domains, run.ipStrs); err != nil {
+		if err := m.checkDomainProof(ctx, run.domains, run.cert.IPs); err != nil {
 			return run.failIssue(ctx, "domain_proof_denied", err)
 		}
 	}

@@ -66,6 +66,9 @@ func (m *Manager) renewalDecision(rec CertificateRecord, prev Operation, opts Re
 	if isActiveOperationState(prev.State) && now.Before(prev.Deadline) {
 		return RenewalDecision{Reason: "operation in progress"}, nil
 	}
+	if prev.requiresDeployReset() {
+		return RenewalDecision{Reason: "unconfirmed deployment requires reset"}, nil
+	}
 	lead := opts.Lead
 	if lead <= 0 {
 		if rec.RenewBeforeSeconds < 0 || rec.RenewBeforeSeconds > math.MaxInt64/int64(time.Second) {
@@ -181,7 +184,7 @@ func interruptOperation(op Operation, now time.Time) Operation {
 		op.ErrorDetail = FailureDetail(ErrOrderUnconfirmed)
 	} else {
 		op.State = StateIssueFailed
-		if op.Candidate != nil {
+		if op.Candidate != nil || op.ReconcileRequired {
 			op.State = StateDeployFailed
 		}
 		op.ErrorCode = "interrupted"

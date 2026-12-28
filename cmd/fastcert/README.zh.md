@@ -149,6 +149,8 @@ echo "$FASTCERT_FULLCHAIN  $FASTCERT_KEY  $FASTCERT_NOT_AFTER"
    - 进程环境变量始终覆盖 `.env`（即使显式设为空串 `""`）。
 4. **显式命令行参数**（`cliflag`）：只有用户实际传入的参数才覆盖下层配置，未传入的参数默认值不会冲掉 `.env` 或配置文件。
 
+显式指定的配置或环境文件（含 `FASTCERT_CONFIG`、`FASTCERT_ENV_FILE`）必须存在且为普通文件；自动发现的文件可不存在。
+
 对于 `run` 与 `renew`，仅显式提供的 `network_stack`、`dns.propagation_mode`、`dns.timeout`、`dns.interval`、`dns.delay` 和 `dns.resolvers` 会更新 Manager 已保存的设置；省略字段沿用已保存的设置（新状态使用内置默认值）。通过 `0s` 恢复对应时长的默认值，使用 `resolvers: []` 恢复系统解析器选择。`config dump` 展示 CLI 配置架构与合并后的输入层，并非 Manager 已保存的设置。
 
 ### 配置文件中的变量插值
@@ -275,6 +277,8 @@ fastcert list --state-keyring-dir /etc/fastcert/keyring --state-key-scope prod-e
 | `netlify` | — | `NETLIFY_TOKEN`（`NETLIFY_PAT`） |
 | `oraclecloud` | `oci`, `oci_dns`, `oracle_cloud` | `OCI_CONFIG_FILE`、`OCI_COMPARTMENT_OCID`、`OCI_TENANCY_OCID`、`OCI_USER_OCID`、`OCI_PUBKEY_FINGERPRINT`、`OCI_PRIVKEY_FILE`、`OCI_REGION` |
 | `route53` | `aws_route53` | `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_REGION`、`AWS_PROFILE`、`AWS_HOSTED_ZONE_ID`（支持 IAM Role / 默认配置） |
+
+Google Cloud DNS 的 CLI 接受受权限保护的本地 JSON 文件。执行 `dns cred set` 时保存的是实际 JSON 内容而非宿主路径；建议对已存储的凭据开启状态库加密。已存储的凭据不会被解释为文件路径。
 
 各提供商二进制体积实测详见 [dns/README.zh.md](../../dns/README.zh.md)。
 

@@ -31,6 +31,8 @@
 
 ---
 
+Google Cloud DNS 只接受**服务账号 JSON 内容**（不接受任意宿主文件路径），或空凭据以使用 Application Default Credentials（ADC）。隔离驱动在每次同步操作期间用仅所有者可读写的短期文件桥接上游接口，返回时清理。进程被强制终止仍可能留下临时文件，应使用受保护的运行时临时目录。上游的后台 zone discovery 暂不能保证取消。
+
 ## 1. `fastcert` 根模块 SPI（零依赖自定义提供商）
 
 根模块（`github.com/fastabc/fastcert`）不内置任何 DNS 厂商 SDK（`+0 KB`），仅提供抽象接口与辅助函数：
@@ -109,6 +111,8 @@
 FastCert 提供三种构建模式：
 
 1. **默认（无标签）：** 仅编译极简适配器（`WrapChallengeProvider`），零厂商 SDK 导入，`StandardDNSFactories()` 返回空 map。
+
+`StandardDNSFactories` 属于环境变量型工厂，收到非空显式凭据 map 时明确拒绝，而不是静默忽略。宿主管理或租户独立凭据应使用对应驱动的 `NewDNSProviderConfig` 构造后交给 `WrapChallengeProvider`（见下方显式配置示例）。
 2. **8 家精选工厂**（通过 `-tags lego_dns_curated` 开启；下表为独立单驱动实测净增量，不含其余 7 家）：
 
 | 提供商 | 单驱动净增量 | 原进程绑定清理 | 说明 |

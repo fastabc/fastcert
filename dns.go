@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -136,7 +137,7 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 	if err != nil {
 		return resolvedDNSProvider{}, err
 	}
-	if prov == nil {
+	if nilDNSProvider(prov) {
 		return resolvedDNSProvider{}, ErrDNSUnavailable
 	}
 	stateful := false
@@ -144,6 +145,20 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 		stateful = sp.StatefulOnly()
 	}
 	return resolvedDNSProvider{provider: prov, name: key, credentialVersion: version, stateful: stateful}, nil
+}
+
+// A typed nil returned through the provider interface is not a usable driver.
+func nilDNSProvider(provider DNSProvider) bool {
+	if provider == nil {
+		return true
+	}
+	v := reflect.ValueOf(provider)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // UpsertDNSCredential creates or fully replaces fields in an existing profile.

@@ -234,7 +234,9 @@ func (r *runState) ready(ctx context.Context, target fastcert.DNSTarget) (bool, 
 			transportFailures++
 		}
 	}
-	if transportFailures == len(servers) {
+	// Refresh discovery when any authoritative nameserver is entirely
+	// unreachable. A surviving sibling must not pin stale NS addresses.
+	if transportFailures > 0 {
 		r.clearDiscoveryCache()
 	}
 	return recursiveOK && matchedNS == len(servers), matchedNS, len(servers)

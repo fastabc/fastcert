@@ -536,6 +536,28 @@ func TestGoogleCloudDNSFileCredentialFromDotEnv(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "dns_credentials") {
 		t.Fatalf("gcp preflight from .env failed (%d): out=%s err=%s", code, out, errOut)
 	}
+	// Saving via the CLI materializes operator-provided JSON before persisting.
+	code, _, _ = runCLI(t, []string{
+		"dns", "cred", "set", "gcp-fixture", "--no-dotenv",
+		"--path", filepath.Join(dir, "state"), "--env-file", envPath,
+		"--dns", "googleclouddns",
+	}, cli.Runtime{})
+	if code != 0 {
+		t.Fatal("failed to save normalized Google Cloud DNS credential")
+	}
+	store, err := file.Open(filepath.Join(dir, "state", "state"), file.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := store.Get(t.Context(), objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollDNSCreds, Name: "gcp-fixture"})
+	_ = store.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved fastcert.DNSCredentialRecord
+	if err := json.Unmarshal(row.Data, &saved); err != nil || saved.Fields["service_account_json"] != `{"type":"service_account","project_id":"demo-proj"}` {
+		t.Fatal("saved provider credential is not the canonical JSON content")
+	}
 	// World-readable service account JSON must be rejected.
 	if err := os.Chmod(saFile, 0o644); err == nil {
 		if code, _, _ := runCLI(t, []string{

@@ -368,13 +368,6 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) 
 }
 
 func selectRenewTargets(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfig, rest []string) ([]fastcert.CertificateRecord, error) {
-	if id := strings.TrimSpace(cfg.ID); id != "" {
-		rec, err := mgr.GetCertificateRecord(ctx, id)
-		if err != nil {
-			return nil, fmt.Errorf("load certificate %q: %w", id, err)
-		}
-		return []fastcert.CertificateRecord{rec}, nil
-	}
 	if len(rest) > 0 {
 		out := make([]fastcert.CertificateRecord, 0, len(rest))
 		for _, id := range rest {
@@ -385,6 +378,13 @@ func selectRenewTargets(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfi
 			out = append(out, rec)
 		}
 		return out, nil
+	}
+	if id := strings.TrimSpace(cfg.ID); id != "" {
+		rec, err := mgr.GetCertificateRecord(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("load certificate %q: %w", id, err)
+		}
+		return []fastcert.CertificateRecord{rec}, nil
 	}
 	domains, ips := splitDomainsAndIPs(cfg.Domains, cfg.IPs)
 	if len(domains) > 0 || len(ips) > 0 {

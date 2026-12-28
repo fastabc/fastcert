@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/fastabc/fastcert"
@@ -18,6 +20,7 @@ type session struct {
 }
 
 var _ fastcert.Session = (*session)(nil)
+var _ fastcert.OrderPreparer = (*session)(nil)
 
 func (s *session) EnsureAccount(ctx context.Context) (string, error) {
 	account := legoacme.Account{TermsOfServiceAgreed: true}
@@ -47,10 +50,24 @@ func (s *session) EnsureAccount(ctx context.Context) (string, error) {
 	return kid, nil
 }
 
+func (s *session) orderProfile(req fastcert.OrderRequest) (string, error) {
+	profiles := slices.Collect(maps.Keys(s.core.GetDirectory().Meta.Profiles))
+	return fastcert.ResolveOrderProfile(req.Profile, len(req.IPs) > 0, profiles)
+}
+
+func (s *session) PrepareOrder(req fastcert.OrderRequest) error {
+	_, err := s.orderProfile(req)
+	return err
+}
+
 func (s *session) NewOrder(ctx context.Context, req fastcert.OrderRequest) (fastcert.Order, error) {
+	profile, err := s.orderProfile(req)
+	if err != nil {
+		return fastcert.Order{}, err
+	}
 	var opts *api.OrderOptions
-	if req.Profile != "" && req.Profile != fastcert.ProfileAuto {
-		opts = &api.OrderOptions{Profile: req.Profile}
+	if profile != "" {
+		opts = &api.OrderOptions{Profile: profile}
 	}
 	targets := make([]string, 0, len(req.Domains)+len(req.IPs))
 	targets = append(targets, req.Domains...)
@@ -84,7 +101,10 @@ func (s *session) GetAuthorization(ctx context.Context, authURL string) (fastcer
 		Challenges: make([]fastcert.Challenge, 0, len(auth.Challenges)),
 	}
 	for _, ch := range auth.Challenges {
-		keyAuth, _ := s.core.GetKeyAuthorization(ch.Token)
+		keyAuth, err := s.core.GetKeyAuthorization(ch.Token)
+		if err != nil {
+			return fastcert.Authorization{}, fmt.Errorf("lego: compute challenge key authorization: %w", err)
+		}
 		out.Challenges = append(out.Challenges, fastcert.Challenge{
 			Problem:          problem(ch.Error),
 			Type:             ch.Type,
@@ -114,6 +134,9 @@ func (s *session) DownloadCertificate(ctx context.Context, certURL string) ([]by
 	raw, err := s.core.Certificates.Get(ctx, certURL, true)
 	if err != nil {
 		return nil, sessionError(err)
+	}
+	if raw == nil || len(raw.Cert) == 0 {
+		return nil, errors.New("lego: certificate bundle unavailable")
 	}
 	return raw.Cert, nil
 }

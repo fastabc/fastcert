@@ -18,6 +18,8 @@ Certificate [labels](../docs/cookbook/management.md#certificate-labels) are publ
 
 The binary-size and import-count tables below are historical isolated-provider measurements; they compare the dependency families, not an exact v0.2.0 binary size guarantee. The v0.3.5 candidate uses miekg/dns v1.1.74 and OracleCloud v1.2.0. Version and size measurements below retain their historical provenance; current Go floors follow go.mod.
 
+Google Cloud DNS requires **service-account JSON content**, not an arbitrary host path, or an empty credential for Application Default Credentials (ADC). The isolated adapter bridges the upstream file-only interface with an owner-only temporary file during each synchronous operation and removes it on return. Abrupt process termination can leave a temporary file; use a protected runtime temp location and normal host credential hygiene. The upstream driver still cannot guarantee cancellation of its background zone discovery.
+
 ## Head-to-Head: `dns/libdns` vs `dns/lego` (Overlapping Providers)
 
 | Provider | `dns/libdns` Delta | `dns/lego` Single-Driver Delta | Savings with `libdns` |
@@ -109,6 +111,8 @@ Import module: `github.com/fastabc/fastcert/dns/lego` (`go 1.26.0`).
 FastCert exposes three build modes:
 
 1. **Default (no tags):** adapter-only (`WrapChallengeProvider`), pulling **zero** vendor SDKs; `StandardDNSFactories()` returns an empty map.
+
+`StandardDNSFactories` is environment-backed: factories reject a non-empty explicit credential map instead of silently ignoring it. For host-managed or tenant credentials construct the provider with its `NewDNSProviderConfig` and then use `WrapChallengeProvider` (see the explicit-config example below).
 2. **8 curated factories** via `-tags lego_dns_curated` (single-driver deltas measured in isolation, without the other 7 drivers):
 
 | Provider | Single-Driver Delta | Process-bound cleanup | Notes |

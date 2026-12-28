@@ -55,7 +55,7 @@ func (run *flight) issueACME(ctx context.Context) (CertificateBundle, error) {
 		return CertificateBundle{}, err
 	}
 
-	request := OrderRequest{Domains: run.domains, IPs: run.ipStrs, Profile: run.cert.Profile}
+	request := OrderRequest{Domains: run.domains, IPs: run.cert.IPs, Profile: run.cert.Profile}
 	if preparer, ok := sess.(OrderPreparer); ok {
 		if err := preparer.PrepareOrder(request); err != nil {
 			return CertificateBundle{}, err
