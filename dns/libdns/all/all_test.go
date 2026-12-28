@@ -24,6 +24,11 @@ func TestRegisterAllLightweightProviders(t *testing.T) {
 		"powerdns", "rfc2136", "spaceship", "tencentcloud", "unifi", "vercel",
 		"volcengine", "westcn",
 	}
+	// An exact count also proves cloud SDK drivers (route53, azure, ...) never
+	// leak into the lightweight registry, with or without -tags all_dns.
+	if len(names) != len(wantAll) {
+		t.Fatalf("expected %d lightweight providers, got %d: %v", len(wantAll), len(names), names)
+	}
 	for _, want := range wantAll {
 		if !slices.Contains(names, want) {
 			t.Fatalf("missing provider %q after all.Register(); got %v", want, names)

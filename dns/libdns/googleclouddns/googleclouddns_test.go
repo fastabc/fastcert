@@ -10,23 +10,14 @@ import (
 	"github.com/fastabc/fastcert/dns/libdns/googleclouddns"
 )
 
-func TestGoogleCloudDNSConstruct(t *testing.T) {
-	if err := googleclouddns.Register(); err != nil {
-		t.Fatal(err)
-	}
-	if googleclouddns.Descriptor().Name != "googleclouddns" {
-		t.Fatal("unexpected descriptor name")
-	}
-	if _, err := googleclouddns.New(map[string]string{"gcp_project": "demo-proj"}); err != nil {
-		t.Fatalf("New: %v", err)
-	}
-}
-
 // Constructors and registered factories enforce one credential schema without
 // reading credential files or contacting a cloud service.
 func TestCredentialValidation(t *testing.T) {
 	if err := googleclouddns.Register(); err != nil {
 		t.Fatal(err)
+	}
+	if got := googleclouddns.Descriptor().Name; got != "googleclouddns" {
+		t.Fatalf("descriptor name = %q, want googleclouddns", got)
 	}
 	constructors := []struct {
 		name string
@@ -42,6 +33,7 @@ func TestCredentialValidation(t *testing.T) {
 		creds   map[string]string
 		invalid bool
 	}{
+		{"canonical key", map[string]string{"gcp_project": "demo-proj"}, false},
 		{"aliases", map[string]string{"project": "demo-proj"}, false},
 		{"missing project", map[string]string{}, true},
 		{"raw JSON", map[string]string{"gcp_project": "demo", "service_account_json": `{"type":"service_account","client_email":"demo@example.invalid"}`}, false},

@@ -38,7 +38,7 @@ python3 tools/fastcert.py candidate run v0.3.5 -- go -C https run ./examples/ser
 
 ### 2. 直接使用证书生命周期内核
 
-本页示例使用 **v0.3.5 候选版** 的 API。从 v0.3.0 升级时，将 `webapi`、`issuer/xacme` 的导入路径改为 `httpapi`、`issuer/acmex`，并同步更新操作历史和 SSE 客户端。详见[升级说明](CHANGELOG.md)。
+本页示例使用 **v0.3.5** 的 API。从 v0.3.0 升级时，将 `webapi`、`issuer/xacme` 的导入路径改为 `httpapi`、`issuer/acmex`，并同步更新操作历史和 SSE 客户端。详见[升级说明](CHANGELOG.md)。
 
 在本仓库根目录可直接运行下方 Go 示例。独立应用请等所需模块的标签都已发布后，再在应用模块里执行以下命令。仅使用内核时只需第一条。
 
@@ -118,7 +118,7 @@ python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -o "$
 
 ## 核心特性
 
-- [证书标签](docs/cookbook/management.zh.md#证书标签)支持分组和部署路由。部署钩子收到标签快照及明确的签发、续期或回滚标记。
+- [证书标签](docs/cookbook/management.zh.md#证书标签)支持分组和筛选。部署钩子收到标签快照及明确的签发、续期或回滚标记。持有证书写权限即可修改标签，部署目标应由宿主按证书 ID 的可信策略决定。
 - [共享 Manager 的 HTTPS](https/README.zh.md#共享-manager) 仅向白名单内的主机提供已采纳证书，复用宿主的续签循环。
 
 - 崩溃安全的签发账本：通过事务围栏保证恢复材料单一归属，CA 下单/提交 CSR 结果不明确时阻止盲目重复；部署失败复用已验证的候选证书，配置部署钩子时必须收到匹配的部署回执才能采纳。

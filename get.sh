@@ -5,7 +5,7 @@ set -eu
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
-#   curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+#   curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.5 --dir /usr/local/bin
 
 REPO="${FASTCERT_REPO:-fastabc/fastcert}"
 VARIANT="${FASTCERT_VARIANT:-full}"
@@ -24,7 +24,7 @@ Usage:
 Options:
   --full                Install full CLI with all 32 built-in libdns providers (default)
   --lite                Install lite CLI with 26 lightweight libdns providers (no cloud SDKs)
-  --version <tag>       CLI Release tag (default: latest; cmd/fastcert/vX.Y.Z or legacy v0.1.0)
+  --version <tag>       CLI Release tag cmd/fastcert/vX.Y.Z (default: latest)
   --dir <path>          Destination directory (default: /usr/local/bin if writable, else ~/.local/bin)
   --repo <owner/repo>   GitHub repository (default: fastabc/fastcert)
   --base-url <url>      Custom mirror base URL hosting release archives and SHA256SUMS
@@ -203,9 +203,15 @@ else
   TAG="$VERSION"
 fi
 
-# Strip optional submodule tag prefix (e.g. cmd/fastcert/v0.1.0 -> v0.1.0 -> 0.1.0)
-CLEAN_VER="${TAG#cmd/fastcert/}"
-ARCHIVE_VER="${CLEAN_VER#v}"
+# CLI Releases use nested module tags; root vX.Y.Z tags are SDK-only and carry no archives.
+case "$TAG" in
+  cmd/fastcert/v[0-9]*) ;;
+  *)
+    echo "error: unsupported release tag '${TAG}'; use cmd/fastcert/vX.Y.Z" >&2
+    exit 1
+    ;;
+esac
+ARCHIVE_VER="${TAG#cmd/fastcert/v}"
 ARCHIVE_BASE="${PREFIX}_${ARCHIVE_VER}_${OS}_${ARCH}"
 ARCHIVE_FILE="${ARCHIVE_BASE}.${EXT}"
 
@@ -255,9 +261,6 @@ else
 fi
 
 SRC_BIN="${EXTRACT_DIR}/${ARCHIVE_BASE}/${BIN_NAME}"
-if [ ! -f "$SRC_BIN" ]; then
-  SRC_BIN="${EXTRACT_DIR}/${BIN_NAME}"
-fi
 if [ ! -f "$SRC_BIN" ]; then
   echo "error: binary '${BIN_NAME}' not found in archive ${ARCHIVE_FILE}" >&2
   exit 1

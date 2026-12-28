@@ -62,32 +62,12 @@ func readSettings(ctx context.Context, store ledgerReader) (Settings, error) {
 	def := DefaultSettings()
 	def.ConfigVersion = initialSettingsVersion
 	var saved Settings
-	// Older persisted settings used max_runs_per_cert. Decode this key only at
-	// the storage boundary; writes and the HTTP API use max_operations_per_cert.
-	var stored struct {
-		*Settings
-		History struct {
-			HistoryConfig
-			Current *int `json:"max_operations_per_cert"`
-			Legacy  *int `json:"max_runs_per_cert"`
-		} `json:"history"`
-	}
-	stored.Settings = &saved
-	err := getJSON(ctx, store, CollSettings, settingsRecordID, &stored)
+	err := getJSON(ctx, store, CollSettings, settingsRecordID, &saved)
 	if errors.Is(err, ErrNotFound) {
 		return def, nil
 	}
 	if err != nil {
 		return Settings{}, err
-	}
-	saved.History = stored.History.HistoryConfig
-	switch {
-	case stored.History.Legacy != nil && stored.History.Current != nil && *stored.History.Legacy != *stored.History.Current:
-		return Settings{}, errors.New("fastcert: conflicting persisted operation retention limits")
-	case stored.History.Current != nil:
-		saved.History.MaxOperations = *stored.History.Current
-	case stored.History.Legacy != nil:
-		saved.History.MaxOperations = *stored.History.Legacy
 	}
 	// The initial sentinel represents absence only. A persisted row without its
 	// own revision cannot participate in conditional writes; never invent one.
@@ -161,8 +141,10 @@ func (m *Manager) InitializeSettings(ctx context.Context, seed Settings) (effect
 		if err != nil {
 			return err
 		}
+		// Persist the caller's spec like updateSettings, so later built-in
+		// default changes still apply to fields the seed left unset.
 		effective, created = mergeSettings(s, DefaultSettings()), true
-		return putJSON(ctx, tx, CollSettings, settingsRecordID, effective)
+		return putJSON(ctx, tx, CollSettings, settingsRecordID, s)
 	})
 	if err != nil {
 		return Settings{}, false, err

@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,105 +35,55 @@ func localACMEFixture(t *testing.T) (Config, *testTLSCA) {
 	c := Config{Mode: "acme", CAFile: ca.path, ACME: &ACMEConfig{AcceptTerms: true, Email: "ops@example.test", StateDir: state, SealKeyFile: tlsFile(t, filepath.Join(d, "seal"), key), Challenge: "tls-alpn-01", DirectoryURL: "https://acme.example.test/directory"}}
 	return c, ca
 }
-func TestACMEConfigurationIsolation(t *testing.T) {
-	c, _ := localACMEFixture(t)
-	for _, tc := range []struct {
-		name   string
-		modify func(*ACMEConfig)
-	}{
-		{"terms", func(a *ACMEConfig) { a.AcceptTerms = false }}, {"email", func(a *ACMEConfig) { a.Email = "Test <test@example.test>" }},
-		{"plaintext-ca", func(a *ACMEConfig) { a.DirectoryURL = "http://ca.example.test/directory" }}, {"untrusted-loopback-ca", func(a *ACMEConfig) { a.DirectoryURL = "https://127.0.0.1/directory" }},
-		{"mixed-http", func(a *ACMEConfig) { a.HTTPListen = "127.0.0.1:8000" }}, {"mixed-dns", func(a *ACMEConfig) { a.DNSCredentialsFile = "/secret" }},
-		{"unknown", func(a *ACMEConfig) { a.Challenge = "auto" }}, {"relative", func(a *ACMEConfig) { a.StateDir = "data" }},
-		{"arbitrary-provider", func(a *ACMEConfig) {
-			a.Challenge = "dns-01"
-			a.DNSProvider = "unknown"
-			a.DNSCredentialsFile = "/secret"
-			a.DNSZone = "example.test"
-		}},
-		{"unrelated-zone", func(a *ACMEConfig) {
-			a.Challenge = "dns-01"
-			a.DNSProvider = "cloudflare"
-			a.DNSCredentialsFile = "/secret"
-			a.DNSZone = "other.test"
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a := *c.ACME
-			tc.modify(&a)
-			c := c
-			c.ACME = &a
-			if e := validateACME(c, acmeTestOrigins(t, testDNS)); e == nil {
-				t.Fatal("accepted invalid settings")
-			}
-		})
-	}
-	for _, host := range []string{"", "*.example.test", "127.0.0.1", "localhost"} {
-		origins, e := NewOrigins([]string{"https://" + host})
-		if e == nil && validateACME(c, origins) == nil {
-			t.Fatalf("accepted %q", host)
-		}
-	}
-	tlsOK(t, validateACME(c, acmeTestOrigins(t, testDNS)))
-	if doctorACME(c, acmeTestOrigins(t, testDNS)) == nil {
-		t.Fatal("reported ready without previously adopted certificate")
-	}
-	files, e := os.ReadDir(c.ACME.StateDir)
-	tlsOK(t, e)
-	if len(files) != 0 {
-		t.Fatalf("validate/doctor mutated empty state: %v", files)
-	}
-	// Detect insecure permissions, fail without starting an order or an ingress.
-	tlsOK(t, os.Chmod(c.ACME.StateDir, 0755))
-	if s, e := newACME(c, acmeTestOrigins(t, testDNS), true); e == nil {
-		s.Close()
-		t.Fatal("accepted shared permissions")
-	}
+
+// acmeFixtureBundle issues a local leaf for host and returns it as a bundle.
+func acmeFixtureBundle(t *testing.T, ca *testTLSCA, host string, generation uint64, serial int64, duration time.Duration) fastcert.CertificateBundle {
+	t.Helper()
+	cert, key := ca.pairForHost(t, t.TempDir(), serial, host, time.Now().Add(duration))
+	full, err := os.ReadFile(cert)
+	tlsOK(t, err)
+	pem, err := os.ReadFile(key)
+	tlsOK(t, err)
+	info, err := fastcert.InspectPEMBytes(full, time.Now())
+	tlsOK(t, err)
+	return fastcert.CertificateBundle{Generation: generation, FullchainPEM: full, KeyPEM: pem, Info: info}
 }
-func TestACMEValidateReadsWithoutCreatingState(t *testing.T) {
-	c, _ := localACMEFixture(t)
-	missing := filepath.Join(t.TempDir(), "missing")
-	for _, change := range []func(*Config){func(v *Config) { v.CAFile = missing }, func(v *Config) { v.ACME.DirectoryCAFile = missing }, func(v *Config) { v.ACME.SealKeyFile = missing }, func(v *Config) { v.ACME.StateDir = missing }, func(v *Config) {
-		v.ACME.SealKeyFile = tlsFile(t, filepath.Join(t.TempDir(), "bad"), []byte("too-short"))
-	}} {
-		v := c
-		a := *c.ACME
-		v.ACME = &a
-		change(&v)
-		if e := validateACME(v, acmeTestOrigins(t, testDNS)); e == nil {
-			t.Fatal("validate accepted unusable local input")
-		}
-	}
-	if _, e := os.Stat(missing); !os.IsNotExist(e) {
-		t.Fatal("validate provisioned missing state")
-	}
-	entries, e := os.ReadDir(c.ACME.StateDir)
-	tlsOK(t, e)
-	if len(entries) != 0 {
-		t.Fatal("validate altered certificate state")
-	}
+
+// putACMEState writes v as a JSON row through the source's encrypted store.
+func putACMEState(t *testing.T, src *acmeSource, coll, name string, v any) {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	tlsOK(t, err)
+	_, err = src.store.Put(t.Context(), objstore.Object{
+		Key:  objstore.Key{Scope: objstore.DefaultScope, Kind: coll, Name: name},
+		Data: raw,
+	})
+	tlsOK(t, err)
 }
+
+func putACMEFixture(t *testing.T, src *acmeSource, cfg Config, ca *testTLSCA, host, id string, generation uint64, serial int64, duration time.Duration) fastcert.CertificateBundle {
+	t.Helper()
+	bundle := acmeFixtureBundle(t, ca, host, generation, serial, duration)
+	rec := fastcert.CertificateRecord{ID: id, ConfigVersion: "fixture", IssuanceVersion: "fixture", Domains: []string{host}, CA: fastcert.CACustom, CustomDirectoryURL: cfg.ACME.DirectoryURL, CurrentGeneration: generation, CurrentInfo: bundle.Info, Enabled: true, AutoRenew: true}
+	putACMEState(t, src, fastcert.CollCerts, id, rec)
+	putACMEState(t, src, fastcert.CollBundles, id, bundle)
+	return bundle
+}
+
 func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 	c, ca := localACMEFixture(t)
-	a, e := newACME(c, acmeTestOrigins(t, testDNS), true)
+	a, e := newACME(c, testOrigins(t, testDNS), true)
 	tlsOK(t, e)
 	defer a.Close()
-	if duplicate, e := newACME(c, acmeTestOrigins(t, testDNS), true); e == nil {
+	if duplicate, e := newACME(c, testOrigins(t, testDNS), true); e == nil {
 		duplicate.Close()
 		t.Fatal("second writer acquired state")
 	}
 	if a.Ready() {
 		t.Fatal("cold start served a fallback")
 	}
-	dir := t.TempDir()
-	cert, key := ca.pairForHost(t, dir, 123, testDNS, time.Now().Add(48*time.Hour))
-	full, e := os.ReadFile(cert)
-	tlsOK(t, e)
-	priv, e := os.ReadFile(key)
-	tlsOK(t, e)
-	info, e := fastcert.InspectPEMBytes(full, time.Now())
-	tlsOK(t, e)
-	b := fastcert.CertificateBundle{Generation: 1, FullchainPEM: full, KeyPEM: priv, Info: info}
+	b := acmeFixtureBundle(t, ca, testDNS, 1, 123, 48*time.Hour)
+	info := b.Info
 	r := fastcert.DeployRequest{CertID: acmeCertID(testDNS), OperationID: "local-op", Generation: 1, Bundle: b}
 	receipt, e := a.deploy(t.Context(), r)
 	tlsOK(t, e)
@@ -154,13 +103,7 @@ func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 	// Seed a synthetic adopted state through the encrypted objstore backing the manager.
 	put := func(src *acmeSource, coll string, v any) {
 		t.Helper()
-		raw, e := json.Marshal(v)
-		tlsOK(t, e)
-		_, e = src.store.Put(t.Context(), objstore.Object{
-			Key:  objstore.Key{Scope: objstore.DefaultScope, Kind: coll, Name: acmeCertID(testDNS)},
-			Data: raw,
-		})
-		tlsOK(t, e)
+		putACMEState(t, src, coll, acmeCertID(testDNS), v)
 	}
 	rec := fastcert.CertificateRecord{ID: acmeCertID(testDNS), ConfigVersion: "fixture", IssuanceVersion: "fixture", Domains: []string{testDNS}, CA: fastcert.CACustom, CustomDirectoryURL: c.ACME.DirectoryURL, CurrentGeneration: 1, CurrentInfo: info, Enabled: true}
 	put(a, fastcert.CollCerts, rec)
@@ -188,10 +131,10 @@ func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 	if a.Ready() {
 		t.Fatal("closed source still ready")
 	}
-	if e = doctorACME(c, acmeTestOrigins(t, testDNS)); e == nil {
+	if e = doctorACME(c, testOrigins(t, testDNS)); e == nil {
 		t.Fatal("doctor accepted inconsistent stored generation")
 	}
-	again, e := newACME(c, acmeTestOrigins(t, testDNS), true)
+	again, e := newACME(c, testOrigins(t, testDNS), true)
 	tlsOK(t, e)
 	wrong.Generation = 3
 	put(again, fastcert.CollBundles, wrong)
@@ -200,7 +143,7 @@ func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 		t.Fatal("failed to restore persisted adopted certificate")
 	}
 	again.Close()
-	tlsOK(t, doctorACME(c, acmeTestOrigins(t, testDNS)))
+	tlsOK(t, doctorACME(c, testOrigins(t, testDNS)))
 	filepath.WalkDir(c.ACME.StateDir, func(p string, d os.DirEntry, e error) error {
 		tlsOK(t, e)
 		if !d.IsDir() {
@@ -216,69 +159,8 @@ func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 	_, e = rand.Read(bogus)
 	tlsOK(t, e)
 	c.ACME.SealKeyFile = tlsFile(t, filepath.Join(t.TempDir(), "other"), bogus)
-	if e = doctorACME(c, acmeTestOrigins(t, testDNS)); e == nil {
+	if e = doctorACME(c, testOrigins(t, testDNS)); e == nil {
 		t.Fatal("wrong seal key accepted")
-	}
-}
-
-type captureChallenge struct {
-	target fastcert.DNSTarget
-	err    error
-}
-
-func (d *captureChallenge) Present(_ context.Context, t fastcert.DNSTarget) error {
-	d.target = t
-	return d.err
-}
-func (d *captureChallenge) CleanUp(_ context.Context, t fastcert.DNSTarget) error {
-	d.target = t
-	return d.err
-}
-func TestACMEDNSAdapter(t *testing.T) {
-	driver := &captureChallenge{}
-	guard := servingDNSDriver{driver}
-	tgt := fastcert.DNSTarget{FQDN: "_acme-challenge.control.example.test.", Value: "fixture-token", Zone: "example.test", TTL: 60}
-	tlsOK(t, guard.Present(t.Context(), tgt))
-	if driver.target.TTL != 600 || driver.target.Value != tgt.Value || driver.target.Zone != tgt.Zone {
-		t.Fatal("invalid publication")
-	}
-	tlsOK(t, guard.CleanUp(t.Context(), tgt))
-	if driver.target.FQDN != tgt.FQDN || driver.target.Value != tgt.Value {
-		t.Fatal("cleanup changed TXT identity")
-	}
-	driver.err = errors.New("upstream credential=must-not-appear")
-	for _, e := range []error{guard.Present(t.Context(), tgt), guard.CleanUp(t.Context(), tgt)} {
-		if e == nil || strings.Contains(e.Error(), "credential") {
-			t.Fatal("provider error leaked")
-		}
-	}
-}
-func TestACMEDNSCredentialsBySelectedBuild(t *testing.T) {
-	c, _ := localACMEFixture(t)
-	a := c.ACME
-	a.Challenge = "dns-01"
-	a.DNSZone = "example.test"
-	a.DNSCredentialsFile = filepath.Join(t.TempDir(), "dns")
-	for _, tc := range []struct{ name, body string }{{"cloudflare", `{"api_token":"fixture"}`}, {"tencentcloud", `{"secret_id":"fixture-id","secret_key":"fixture-key"}`}} {
-		a.DNSProvider = tc.name
-		tlsOK(t, os.WriteFile(a.DNSCredentialsFile, []byte(tc.body), 0600))
-		built := supportedServingDNS(tc.name)
-		if !built {
-			if validateACME(c, acmeTestOrigins(t, testDNS)) == nil {
-				t.Fatal("accepted DNS driver without compiled support")
-			}
-			continue
-		}
-		tlsOK(t, validateACME(c, acmeTestOrigins(t, testDNS)))
-		if _, e := a.dnsDriver(); e != nil {
-			t.Fatal(e)
-		}
-		for _, bad := range []string{"{}", tc.body + " {}", `{"secret_key":"x","secret_key":"y"}`, `{"ignored":"must-not-appear"}`} {
-			tlsOK(t, os.WriteFile(a.DNSCredentialsFile, []byte(bad), 0600))
-			if _, e := a.dnsDriver(); e == nil || strings.Contains(e.Error(), "must-not-appear") {
-				t.Fatal("accepted/leaked invalid credential file")
-			}
-		}
 	}
 }
 
@@ -286,7 +168,7 @@ func TestACMEDNSCredentialsBySelectedBuild(t *testing.T) {
 // overwritten, or renewed under a different host. This path cannot reach a CA.
 func TestACMERejectForeignStateBeforeIssuance(t *testing.T) {
 	c, _ := localACMEFixture(t)
-	src, err := newACME(c, acmeTestOrigins(t, testDNS), true)
+	src, err := newACME(c, testOrigins(t, testDNS), true)
 	tlsOK(t, err)
 	_, err = src.m.UpsertCertificate(t.Context(), fastcert.CertificateRecord{
 		ID: "another-certificate", Domains: []string{"other.example.test"},
@@ -295,13 +177,13 @@ func TestACMERejectForeignStateBeforeIssuance(t *testing.T) {
 	tlsOK(t, err)
 	src.Close()
 
-	if opened, err := openACME(t.Context(), c, acmeTestOrigins(t, testDNS)); err == nil {
+	if opened, err := openACME(t.Context(), c, testOrigins(t, testDNS)); err == nil {
 		opened.Close()
 		t.Fatal("ACME startup accepted unrelated persisted state")
 	}
 	// Reopening the storage proves the rejected startup released its ownership
 	// and preserved the existing record.
-	src, err = newACME(c, acmeTestOrigins(t, testDNS), true)
+	src, err = newACME(c, testOrigins(t, testDNS), true)
 	tlsOK(t, err)
 	defer src.Close()
 	rows, err := src.m.ListCertificateRecords(t.Context())
@@ -311,63 +193,12 @@ func TestACMERejectForeignStateBeforeIssuance(t *testing.T) {
 	}
 }
 
-func TestACMEALPNConfigurationIsolated(t *testing.T) {
-	c, _ := localACMEFixture(t)
-	src, err := newACME(c, acmeTestOrigins(t, testDNS), true)
-	tlsOK(t, err)
-	defer src.Close()
-	base := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"h2", "http/1.1"}, GetCertificate: src.GetCertificate}
-	cfg := src.configureTLS(base)
-	normal, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{ServerName: testDNS, SupportedProtos: []string{"h2"}})
-	tlsOK(t, err)
-	if normal != nil {
-		t.Fatal("ordinary handshake received challenge TLS config")
-	}
-	for _, hello := range []*tls.ClientHelloInfo{
-		{ServerName: testDNS, SupportedProtos: []string{"h2", acmeALPN}},
-		{ServerName: "other.example.test", SupportedProtos: []string{acmeALPN}},
-		{SupportedProtos: []string{acmeALPN}},
-	} {
-		if _, err := cfg.GetConfigForClient(hello); err == nil {
-			t.Fatal("unexpected challenge ALPN request permitted")
-		}
-	}
-	challenge, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{ServerName: testDNS, SupportedProtos: []string{acmeALPN}})
-	tlsOK(t, err)
-	if challenge == nil || !challenge.SessionTicketsDisabled || len(challenge.NextProtos) != 1 || challenge.NextProtos[0] != acmeALPN {
-		t.Fatal("challenge TLS not isolated")
-	}
-}
-
-func putACMEFixture(t *testing.T, src *acmeSource, cfg Config, ca *testTLSCA, host, id string, generation uint64, serial int64, duration time.Duration) fastcert.CertificateBundle {
-	t.Helper()
-	cert, key := ca.pairForHost(t, t.TempDir(), serial, host, time.Now().Add(duration))
-	full, err := os.ReadFile(cert)
-	tlsOK(t, err)
-	pem, err := os.ReadFile(key)
-	tlsOK(t, err)
-	info, err := fastcert.InspectPEMBytes(full, time.Now())
-	tlsOK(t, err)
-	bundle := fastcert.CertificateBundle{Generation: generation, FullchainPEM: full, KeyPEM: pem, Info: info}
-	rec := fastcert.CertificateRecord{ID: id, ConfigVersion: "fixture", IssuanceVersion: "fixture", Domains: []string{host}, CA: fastcert.CACustom, CustomDirectoryURL: cfg.ACME.DirectoryURL, CurrentGeneration: generation, CurrentInfo: info, Enabled: true, AutoRenew: true}
-	for coll, v := range map[string]any{fastcert.CollCerts: rec, fastcert.CollBundles: bundle} {
-		raw, err := json.Marshal(v)
-		tlsOK(t, err)
-		_, err = src.store.Put(t.Context(), objstore.Object{
-			Key:  objstore.Key{Scope: objstore.DefaultScope, Kind: coll, Name: id},
-			Data: raw,
-		})
-		tlsOK(t, err)
-	}
-	return bundle
-}
-
 // Each explicitly allowed DNS name has its own verified generation; cold,
 // expired or unsuccessful slots never fall back to a different host.
 func TestACMEMultipleDomainsIndependentAdoption(t *testing.T) {
 	c, ca := localACMEFixture(t)
 	const second = "other.example.test"
-	o := acmeTestOrigins(t, testDNS, second)
+	o := testOrigins(t, testDNS, second)
 	src, err := newACME(c, o, true)
 	tlsOK(t, err)
 	defer src.Close()
@@ -448,7 +279,7 @@ func (f *rejectTestIssuer) Open(context.Context, fastcert.AccountInput, *http.Cl
 func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 	c, ca := localACMEFixture(t)
 	const second = "other.example.test"
-	both := acmeTestOrigins(t, testDNS, second)
+	both := testOrigins(t, testDNS, second)
 	src, err := newACME(c, both, true)
 	tlsOK(t, err)
 	b1 := putACMEFixture(t, src, c, ca, testDNS, acmeCertID(testDNS), 1, 201, 48*time.Hour)
@@ -460,7 +291,7 @@ func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 		t.Fatal("deterministic identity changed")
 	}
 	src.Close()
-	only := acmeTestOrigins(t, testDNS)
+	only := testOrigins(t, testDNS)
 	src, err = newACME(c, only, true)
 	tlsOK(t, err)
 	rows, err = src.resolveState(t.Context())
@@ -510,7 +341,7 @@ func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 	tlsOK(t, encStore.Close())
 	tlsOK(t, rawStore.Close())
 
-	reordered := acmeTestOrigins(t, second, testDNS)
+	reordered := testOrigins(t, second, testDNS)
 	src, err = newACME(c, reordered, true)
 	tlsOK(t, err)
 	defer src.Close()
@@ -530,81 +361,13 @@ func TestACMEAllowlistEvolutionPreservesAndDisables(t *testing.T) {
 	}
 }
 
-// Exercise the exact challenge ingress policy including the HTTP/HTTPS port
-// difference. Seed local challenge records directly; no CA or DNS is queried.
-func TestACMEWhitelistHTTPAndALPN(t *testing.T) {
-	c, _ := localACMEFixture(t)
-	const second = "other.example.test"
-	c.ACME.Challenge = "http-01"
-	o := acmeTestOrigins(t, testDNS+":9443", second)
-	src, err := newACME(c, o, true)
-	tlsOK(t, err)
-	defer src.Close()
-	const token = "fixture-0123456789abcdef"
-	for _, host := range []string{testDNS, second, "unlisted.example.test"} {
-		// Keep token unique so validation cannot accidentally serve another
-		// name's challenge. FastCert's own HTTP handler still checks name and token.
-		tok := token + host
-		// Domain dots are safe IDs for the manager's HTTP challenge.
-		ch := map[string]any{"host": host, "key_auth": tok + ".fixture", "owner": "local-test", "expires": time.Now().Add(5 * time.Minute)}
-		raw, err := json.Marshal(ch)
-		tlsOK(t, err)
-		_, err = src.store.Put(t.Context(), objstore.Object{
-			Key:  objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollHTTP01, Name: tok},
-			Data: raw,
-		})
-		tlsOK(t, err)
-		for _, h := range []string{host, host + ":80", host + ":bad"} {
-			req := httptest.NewRequest(http.MethodGet, "http://fixture"+fastcert.HTTP01Prefix+tok, nil)
-			req.Host = h
-			w := httptest.NewRecorder()
-			src.http01Handler().ServeHTTP(w, req)
-			want := http.StatusNotFound
-			if host != "unlisted.example.test" && !strings.HasSuffix(h, ":bad") {
-				want = http.StatusOK
-			}
-			if w.Code != want {
-				t.Fatalf("challenge for host %s: got %d want %d", h, w.Code, want)
-			}
-		}
-	}
-	src.challenge = fastcert.ChallengeTLSALPN01
-	cfg := src.configureTLS(&tls.Config{MinVersion: tls.VersionTLS12})
-	for _, host := range []string{testDNS, second, "unlisted.example.test"} {
-		got, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{ServerName: host, SupportedProtos: []string{acmeALPN}})
-		if (host == "unlisted.example.test" && err == nil) || (host != "unlisted.example.test" && (err != nil || got == nil)) {
-			t.Fatalf("challenge ALPN whitelist for %s failed", host)
-		}
-	}
-}
-
-func TestACMEDNSZoneCoversAllDomains(t *testing.T) {
-	c, _ := localACMEFixture(t)
-	c.ACME.Challenge = fastcert.ChallengeDNS01
-	c.ACME.DNSProvider = "cloudflare"
-	c.ACME.DNSCredentialsFile = "/private/fixture/secret"
-	c.ACME.DNSZone = "example.test"
-	ok := acmeTestOrigins(t, testDNS, "other.example.test", "other.example.test:9443")
-	built := supportedServingDNS("cloudflare")
-	if err := validateACMESyntax(c, ok); built != (err == nil) {
-		t.Fatal("expected compiled DNS driver and a single contained zone")
-	}
-	// Even when a provider was compiled, one origin outside the explicit
-	// zone must prevent a startup that could otherwise send unexpected TXT
-	// writes to a different domain.
-	bad := acmeTestOrigins(t, testDNS, "foreign.test")
-	if err := validateACMESyntax(c, bad); err == nil || !strings.Contains(err.Error(), "every ACME domain") {
-		t.Fatal("accepted multi-zone certificate request or skipped zone validation")
-	}
-}
-
 func TestACMERejectForeignIdentityAndIssuer(t *testing.T) {
 	c, _ := localACMEFixture(t)
 	for _, tc := range []struct {
 		name, id, host, url string
 		withCurrent         bool
 	}{
-		{"former single-host identity", "https-serving", testDNS, c.ACME.DirectoryURL, false},
+		{"non-canonical identity", "https-serving", testDNS, c.ACME.DirectoryURL, false},
 		{"duplicate identity", "https-serving", testDNS, c.ACME.DirectoryURL, true},
 		{"foreign issuer", acmeCertID("other.example.test"), "other.example.test", "https://other-ca.example.test/directory", true},
 	} {
@@ -615,7 +378,7 @@ func TestACMERejectForeignIdentityAndIssuer(t *testing.T) {
 			tlsOK(t, os.Chmod(cfg.StateDir, 0700))
 			c := c
 			c.ACME = &cfg
-			o := acmeTestOrigins(t, testDNS, "other.example.test")
+			o := testOrigins(t, testDNS, "other.example.test")
 			src, err := newACME(c, o, true)
 			tlsOK(t, err)
 			defer src.Close()

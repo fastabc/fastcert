@@ -1,10 +1,12 @@
 package fastcert_test
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastkit/objstore"
 	"github.com/fastabc/fastkit/objstore/memory"
 )
 
@@ -69,5 +71,28 @@ func TestInitializeBuiltInSettingsMaterializesRow(t *testing.T) {
 	second, made, err := m.InitializeSettings(t.Context(), fastcert.Settings{DefaultCA: "invalid but not applied"})
 	if err != nil || made || first.ConfigVersion != second.ConfigVersion {
 		t.Fatalf("existing settings did not win: made=%v err=%v", made, err)
+	}
+}
+
+func TestInitializeSettingsPersistsSeedNotDefaults(t *testing.T) {
+	ctx := t.Context()
+	st := memory.New()
+	m, err := fastcert.New(fastcert.WithStore(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := fastcert.Settings{DefaultEmail: "ops@example.test"}
+	effective, made, err := m.InitializeSettings(ctx, seed)
+	def := fastcert.DefaultSettings()
+	if err != nil || !made || effective.History.MaxOperations != def.History.MaxOperations || effective.DefaultEmail != seed.DefaultEmail {
+		t.Fatalf("effective settings: made=%v err=%v", made, err)
+	}
+	obj, err := st.Get(ctx, objstore.Key{Kind: fastcert.CollSettings, Name: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unset fields stay unset so later built-in defaults still apply, as with UpdateSettings.
+	if bytes.Contains(obj.Data, []byte("max_operations_per_cert")) || !bytes.Contains(obj.Data, []byte(seed.DefaultEmail)) {
+		t.Fatalf("seeded row froze built-in defaults: %s", obj.Data)
 	}
 }

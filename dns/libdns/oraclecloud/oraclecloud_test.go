@@ -9,23 +9,14 @@ import (
 	"github.com/fastabc/fastcert/dns/libdns/oraclecloud"
 )
 
-func TestOracleCloudConstruct(t *testing.T) {
-	if err := oraclecloud.Register(); err != nil {
-		t.Fatal(err)
-	}
-	if oraclecloud.Descriptor().Name != "oraclecloud" {
-		t.Fatal("unexpected descriptor name")
-	}
-	if _, err := oraclecloud.New(map[string]string{"region": "us-ashburn-1"}); err != nil {
-		t.Fatalf("New: %v", err)
-	}
-}
-
 // Constructors and registered factories enforce one credential schema without
 // reading credential files or contacting a cloud service.
 func TestCredentialValidation(t *testing.T) {
 	if err := oraclecloud.Register(); err != nil {
 		t.Fatal(err)
+	}
+	if got := oraclecloud.Descriptor().Name; got != "oraclecloud" {
+		t.Fatalf("descriptor name = %q, want oraclecloud", got)
 	}
 	constructors := []struct {
 		name string
@@ -41,6 +32,7 @@ func TestCredentialValidation(t *testing.T) {
 		creds   map[string]string
 		invalid bool
 	}{
+		{"canonical region", map[string]string{"region": "us-ashburn-1"}, false},
 		{"default credentials", map[string]string{}, false},
 		{"auth and scope", map[string]string{"auth": "CONFIG_FILE", "scope": "private"}, false},
 		{"invalid auth", map[string]string{"auth": "unknown"}, true},

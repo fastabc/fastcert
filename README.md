@@ -38,7 +38,7 @@ Omit `-check` to start the example on loopback `127.0.0.1:8089`. It is a diagnos
 
 ### 2. Use the certificate lifecycle directly
 
-The examples use the **v0.3.5 candidate** API. When upgrading from v0.3.0, update the `webapi` and `issuer/xacme` imports to `httpapi` and `issuer/acmex`, and migrate history and SSE clients. See the [upgrade notes](CHANGELOG.md).
+The examples use the **v0.3.5** API. When upgrading from v0.3.0, update the `webapi` and `issuer/xacme` imports to `httpapi` and `issuer/acmex`, and migrate history and SSE clients. See the [upgrade notes](CHANGELOG.md).
 
 Run the Go example below from this checkout. For a separate application, run these commands in its module **once the corresponding tags are published**. Only the first command is needed for the core.
 
@@ -118,7 +118,7 @@ The [host integration guide](docs/cookbook/host-integration.md) explains single-
 
 ## Features
 
-- [Certificate labels](docs/cookbook/management.md#certificate-labels) for grouping and deployment routing. Hooks receive a label snapshot and an explicit issue, renewal or rollback signal.
+- [Certificate labels](docs/cookbook/management.md#certificate-labels) for grouping and filtering. Hooks receive a label snapshot and an explicit issue, renewal or rollback signal. Any certificate writer can change labels, so choose deployment targets from trusted host policy keyed by certificate ID.
 - [Shared Manager HTTPS](https/README.md#shared-manager) serves adopted certificates for explicit origins without another renewal loop.
 
 - Crash-safe issuance ledger: fenced transactions keep a single recovery-material owner; uncertain CA ordering/finalization cannot be blindly repeated; a validated candidate is reused for deployment retries; adoption requires a matching deploy receipt when a deploy hook is configured.

@@ -79,12 +79,15 @@ func (m *Manager) RollbackBundleVersion(ctx context.Context, certID string, gene
 		if err != nil {
 			return CertificateRecord{}, err
 		}
-		runCtx, done, err := m.broker.beginOperation(ctx, certID, opID)
+		// Once the hook is called, deployment and adoption must not be split
+		// by the caller (for example an HTTP client disconnect). The manager
+		// still bounds the run by operationTTL and cancels it on Shutdown.
+		runCtx, done, err := m.broker.beginOperation(context.WithoutCancel(ctx), certID, opID)
 		if err != nil {
 			return CertificateRecord{}, err
 		}
 		defer done()
-		updated, err = m.rollbackWithDeployHook(runCtx, certID, opID, generation, opts, maxVersions)
+		updated, err = m.rollbackWithDeployHook(ctx, runCtx, certID, opID, generation, opts, maxVersions)
 		if err != nil {
 			return CertificateRecord{}, err
 		}
@@ -152,7 +155,13 @@ func (m *Manager) prepareRollbackTx(ctx context.Context, tx *storeTx, certID str
 	return rec, archived, bundle, prev, nil
 }
 
-func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID, opID string, generation uint64, opts RollbackOptions, maxVersions int) (CertificateRecord, error) {
+// rollbackWithDeployHook honors callerCtx only until the external call; ctx is
+// the manager-owned run context used for deployment and adoption.
+func (m *Manager) rollbackWithDeployHook(callerCtx, ctx context.Context, certID, opID string, generation uint64, opts RollbackOptions, maxVersions int) (CertificateRecord, error) {
+	admitCtx, cancelAdmit := context.WithCancel(ctx)
+	defer cancelAdmit()
+	stopAdmit := context.AfterFunc(callerCtx, cancelAdmit)
+	defer stopAdmit()
 	var (
 		archived archivedBundleRecord
 		bundle   CertificateBundle
@@ -161,8 +170,8 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID, opID strin
 	)
 	// Phase A: atomically lock CurrentGeneration+1 under the cert fence via a
 	// deploying operation so no concurrent Issue or Rollback can deploy the same generation.
-	admissionErr := m.withTx(ctx, func(tx *storeTx) error {
-		rec, arch, candidate, prev, err := m.prepareRollbackTx(ctx, tx, certID, generation, opts.ExpectedConfigVersion)
+	admissionErr := m.withTx(admitCtx, func(tx *storeTx) error {
+		rec, arch, candidate, prev, err := m.prepareRollbackTx(admitCtx, tx, certID, generation, opts.ExpectedConfigVersion)
 		if err != nil {
 			return err
 		}
@@ -186,10 +195,10 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID, opID strin
 		}
 		rec.LastOperationID = opID
 		rec.UpdatedAt = now
-		if err := putJSON(ctx, tx, CollOperations, opID, op); err != nil {
+		if err := putJSON(admitCtx, tx, CollOperations, opID, op); err != nil {
 			return err
 		}
-		if err := putJSON(ctx, tx, CollCerts, certID, rec); err != nil {
+		if err := putJSON(admitCtx, tx, CollCerts, certID, rec); err != nil {
 			return err
 		}
 		archived, bundle = arch, candidate
@@ -202,22 +211,26 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID, opID strin
 
 	// Phase B: a lost admission reply may still have committed. Verify the
 	// exact live owner under CAS before making the sole external call.
-	if err := m.withReadCheck(ctx, func(tx *storeTx) error {
-		_, _, err := m.loadDeployingRollback(ctx, tx, op)
+	// Until then no deployment has started, so a failure needs no reset.
+	if err := m.withReadCheck(admitCtx, func(tx *storeTx) error {
+		_, _, err := m.loadDeployingRollback(admitCtx, tx, op)
 		return err
 	}); err != nil {
-		return m.settleRollback(ctx, op, "", "interrupted", errors.Join(admissionErr, err))
+		return m.settleRollback(ctx, op, false, "", "interrupted", errors.Join(admissionErr, err))
+	}
+	if !stopAdmit() {
+		return m.settleRollback(ctx, op, false, "", "interrupted", errors.Join(admissionErr, context.Cause(callerCtx)))
 	}
 	receipt, deployErr := m.deployHook(ctx, request)
 	if deployErr != nil {
-		return m.settleRollback(ctx, op, "", "deploy_hook_failed", deployErr)
+		return m.settleRollback(ctx, op, true, "", "deploy_hook_failed", deployErr)
 	}
 	if receipt.OperationID != opID || receipt.Generation != bundle.Generation ||
 		!strings.EqualFold(receipt.SHA256Fingerprint, bundle.Info.SHA256Fingerprint) {
 		mismatch := &DiagnosticError{
 			Detail: "deploy hook receipt did not match rollback operation, generation, and fingerprint",
 		}
-		return m.settleRollback(ctx, op, "", "deploy_receipt_mismatch", mismatch)
+		return m.settleRollback(ctx, op, true, "", "deploy_receipt_mismatch", mismatch)
 	}
 
 	// Phase C: verify ownership & commit adoption atomically.
@@ -266,7 +279,7 @@ func (m *Manager) rollbackWithDeployHook(ctx context.Context, certID, opID strin
 		updated = rec
 		return nil
 	}); err != nil {
-		return m.settleRollback(ctx, op, bundle.Info.SHA256Fingerprint, "adoption_failed", err)
+		return m.settleRollback(ctx, op, true, bundle.Info.SHA256Fingerprint, "adoption_failed", err)
 	}
 	return updated, nil
 }
@@ -303,8 +316,10 @@ func (m *Manager) loadDeployingRollback(ctx context.Context, tx *storeTx, op Ope
 
 // settleRollback never repeats external deployment. A lost adoption response
 // counts as success only after an exact receipt and a checked durable reread.
-// Otherwise leave the previous generation serving and require reconciliation.
-func (m *Manager) settleRollback(ctx context.Context, op Operation, fingerprint, code string, cause error) (CertificateRecord, error) {
+// Otherwise leave the previous generation serving. Reconciliation is required
+// only when the deploy hook was called; a run that stopped before it fails as
+// a plain admission failure so renewals and later rollbacks are not blocked.
+func (m *Manager) settleRollback(ctx context.Context, op Operation, deployed bool, fingerprint, code string, cause error) (CertificateRecord, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	var adopted CertificateRecord
@@ -323,9 +338,17 @@ func (m *Manager) settleRollback(ctx context.Context, op Operation, fingerprint,
 			return ErrConflict
 		}
 		now := m.now()
-		if !now.Before(saved.Deadline) {
+		switch {
+		case !deployed:
+			saved.State = StateIssueFailed
+			saved.ReconcileRequired = false
+			saved.ErrorCode = code
+			saved.ErrorDetail = FailureDetail(cause)
+			saved.FinishedAt = now
+			saved.UpdatedAt = now
+		case !now.Before(saved.Deadline):
 			saved = interruptOperation(saved, now)
-		} else {
+		default:
 			saved.State = StateDeployFailed
 			saved.ReconcileRequired = true
 			saved.ErrorCode = code

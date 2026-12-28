@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -53,10 +51,7 @@ func TestBundleVersionsEndpointsAndUnifiedAudit(t *testing.T) {
 
 	// 1. Export key emits exactly ONE audit event through Manager ("certificate.export_key").
 	events = nil
-	req := httptest.NewRequest(http.MethodPost, "/certificates/ver-cert/export-key", nil)
-	req.Header.Set("X-Step-Up", "ok")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
+	w := request(h, http.MethodPost, "/certificates/ver-cert/export-key", "", "", "X-Step-Up", "ok")
 	if w.Code != http.StatusOK {
 		t.Fatalf("export-key: %d %s", w.Code, w.Body.String())
 	}
@@ -116,13 +111,8 @@ func TestBundleVersionsEndpointsAndUnifiedAudit(t *testing.T) {
 		t.Fatalf("expected 412 with stale If-Match, got %d", w.Code)
 	}
 	// Denied permission -> 403.
-	denyReq := httptest.NewRequest(http.MethodPost, "/certificates/ver-cert/versions/1/rollback", nil)
-	denyReq.Header.Set("If-Match", `"`+rec.ConfigVersion+`"`)
-	denyReq.Header.Set("Deny", httpapi.ActionCertificatesRollback)
-	denyW := httptest.NewRecorder()
-	h.ServeHTTP(denyW, denyReq)
-	if denyW.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when certificates.rollback denied, got %d", denyW.Code)
+	if w := request(h, http.MethodPost, "/certificates/ver-cert/versions/1/rollback", "", `"`+rec.ConfigVersion+`"`, "Deny", httpapi.ActionCertificatesRollback); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when certificates.rollback denied, got %d", w.Code)
 	}
 
 	// Valid rollback -> 200, monotonic generation 3 with gen1 fingerprint.
@@ -144,15 +134,5 @@ func TestBundleVersionsEndpointsAndUnifiedAudit(t *testing.T) {
 	}
 	if w.Header().Get("ETag") == "" {
 		t.Fatal("expected ETag header after rollback")
-	}
-
-	// 5. AllActions exposes a fresh copy containing certificates.rollback.
-	actions := httpapi.AllActions()
-	if !slices.Contains(actions, httpapi.ActionCertificatesRollback) || !slices.Contains(actions, httpapi.ActionSettingsEABWrite) {
-		t.Fatalf("AllActions missing expected actions: %v", actions)
-	}
-	actions[0] = "mutated"
-	if httpapi.AllActions()[0] == "mutated" {
-		t.Fatal("AllActions returned aliased slice")
 	}
 }

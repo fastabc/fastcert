@@ -48,6 +48,6 @@ POST 只创建（重复 ID 返回 409）；GET/list 返回 `version`，单条 GE
 
 Issue 与运行历史不返回私钥。`POST /certificates/{id}/export-key` 需要宿主二次授权（未配置钩子返回 403），并经由 `Manager` 统一记录单条 `certificate.export_key` 审计事件。宿主可通过 `GET /certificates/{id}/publish-targets` 提供命名发布目标，`POST /certificates/{id}/publish` 使用 `target_id`、`expected_generation`、`expected_fingerprint` 校验，包含私钥还需 `certificates.publish_key` 权限及独立二次授权。UI 不接受任意服务器路径；宿主未配置目标则不提供发布选项。
 
-归档证书版本通过 `GET /certificates/{id}/versions`（`certificates.read`）、`GET /certificates/{id}/versions/{generation}/bundle`（`certificates.read`，仅返回公开证书 PEM，不含私钥）以及 `POST /certificates/{id}/versions/{generation}/rollback`（`certificates.rollback`，需带当前 `If-Match` 版本并单调晋升为 `CurrentGeneration + 1`）暴露。
+归档证书版本通过 `GET /certificates/{id}/versions`（`certificates.read`）、`GET /certificates/{id}/versions/{generation}/bundle`（`certificates.read`，仅返回公开证书 PEM，不含私钥）以及 `POST /certificates/{id}/versions/{generation}/rollback`（`certificates.rollback`，需带当前 `If-Match` 版本并单调晋升为 `CurrentGeneration + 1`）暴露。请求断开仅在部署钩子调用前取消回滚；钩子调用后由 Manager 完成部署与采纳。
 
 发布回执仅确认对应代次和指纹的文件已正确写入，并不表示目标程序已重新加载证书。其他集成参考 [DNS 驱动配置](../../dns/README.zh.md) 与 [存储及发布](storage.zh.md)。

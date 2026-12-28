@@ -2,7 +2,7 @@
 
 This document lists the DNS-01 providers and propagation helpers supported across `fastcert` core, `dns/prop`, `dns/libdns` (including isolated submodules), and `dns/lego`, along with empirically measured stripped binary size deltas.
 
-Certificate [labels](../docs/cookbook/management.md#certificate-labels) are public routing metadata. Keep DNS credentials in the provider credential store and reference them via `dns_credential_id`. The shared HTTPS Manager source needs no DNS build tags.
+Certificate [labels](../docs/cookbook/management.md#certificate-labels) are public, writer-editable metadata. Keep DNS credentials in the provider credential store and reference them via `dns_credential_id`. The shared HTTPS Manager source needs no DNS build tags.
 
 > **Measurement Methodology:** Go 1.27.5 on `darwin/arm64`, `go build -ldflags="-s -w"`, dead-code elimination prevented by invoking `Present`/`CleanUp` or `AppendRecords`/`DeleteRecords`. All deltas are measured over a realistic `6.04 MiB` baseline that already links `net/http`, `crypto/tls`, `encoding/json`, and `libdns v1.1.1`. Combined bundles reuse shared stdlib and `miekg/dns` packages, so their total delta is smaller than the sum of individual rows.
 
@@ -16,7 +16,7 @@ Certificate [labels](../docs/cookbook/management.md#certificate-labels) are publ
 | `dns/libdns/<cloud>` | `go 1.26.0` | **6 isolated heavy submodules** (`oraclecloud`, `linode`, `netlify`, `azure`, `route53`, `googleclouddns`) | **`+1.46 MiB ~ +8.46 MiB`** each | Physically isolated per `go.mod` |
 | `dns/lego` | `go 1.26.0` | Adapter-only by default (zero vendor SDKs); **8 curated** (`-tags lego_dns_curated`) + **252 extended** (`-tags "lego_dnslight lego_dns_<name>"`) | Single isolated: **`+0.84 MiB ~ +2.70 MiB`**<br>All 8 curated: **`+5.04 MiB`** | 539 modules in [`lego/v5`](https://github.com/go-acme/lego) graph |
 
-The binary-size and import-count tables below are historical isolated-provider measurements; actual sizes depend on the selected modules and build flags. The v0.3.5 candidate uses miekg/dns v1.1.74 and OracleCloud v1.2.0. Version and size measurements below retain their historical provenance; current Go floors follow go.mod.
+The binary-size and import-count tables below are historical isolated-provider measurements; actual sizes depend on the selected modules and build flags. v0.3.5 uses miekg/dns v1.1.74 and OracleCloud v1.2.0. Version and size measurements below retain their historical provenance; current Go floors follow go.mod.
 
 For Tencent Cloud DNSPod (`tencentcloud`, aliases `tencent_cloud` and `dnspod`), the built-in adapter applies a minimum TXT TTL of 600 seconds during target preparation and record creation. Higher TTLs are preserved. The propagation timeout is configured separately.
 

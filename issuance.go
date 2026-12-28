@@ -232,7 +232,7 @@ func (run *flight) accept(ctx context.Context, tx *storeTx, certID, operationID 
 		if prev.ReconcileRequired && run.manager.deployHook == nil {
 			return ErrCandidateNeedsReview // no destination can confirm the external deployment
 		}
-		if prev.State != StateDeployFailed || prev.CandidateSpec == "" || prev.CandidateSpec != op.CandidateSpec ||
+		if prev.State != StateDeployFailed || prev.CandidateSpec != op.CandidateSpec ||
 			prev.Candidate.Generation != op.Generation {
 			return ErrCandidateNeedsReview
 		}

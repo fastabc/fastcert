@@ -11,8 +11,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/fastabc/fastcert"
 )
 
 type fakeNoSysFileInfo struct{}
@@ -47,9 +45,8 @@ func TestOwnedDirectoryFailClosed(t *testing.T) {
 		t.Fatal("expected syscall.Stat_t")
 	}
 	if st.Uid != 0 {
-		// Foreign non-root UID rejected by fsx.CheckOwner.
-		osGeteuid = func() int { return int(st.Uid) + 1 }
-		// Note: fsx.CheckOwner compares against real os.Geteuid(); verify root permits non-root dir.
+		// Non-root ownership is delegated to fsx.CheckOwner, which uses the
+		// real euid; only the root branch is injectable here.
 		osGeteuid = func() int { return 0 }
 		if !ownedDirectory(info) {
 			t.Fatal("root must be permitted to publish into non-root service directories")
@@ -105,11 +102,7 @@ func TestRootInheritsServiceDirOwnerFlatAndVersioned(t *testing.T) {
 		return nil
 	}
 
-	b, err := fastcert.GenerateSelfSigned([]string{"svc.example.test"}, nil, fastcert.KeyTypeEC256, 30, "svc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.Generation = 1
+	b := testBundle(t, "svc.example.test", 30, 1)
 
 	// 1. FlatPublisher inherits UID/GID on subdir + all staged files.
 	flatRoot := filepath.Join(dir, "flat")

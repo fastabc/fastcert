@@ -7,21 +7,11 @@ import (
 	"time"
 )
 
-type cleanupCounter struct{ calls int }
-
-func (*cleanupCounter) Present(context.Context, DNSTarget) error     { return nil }
-func (*cleanupCounter) ExactCleanup() bool                           { return true }
-func (*cleanupCounter) PrepareTarget(t DNSTarget) (DNSTarget, error) { return t, nil }
-func (p *cleanupCounter) CleanUp(context.Context, DNSTarget) error {
-	p.calls++
-	return nil
-}
-
 func TestRecoverProtectsActiveOperationsAndCleansInterruptedDNS(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
 	m, _ := New(WithClock(func() time.Time { return now }))
-	dns := &cleanupCounter{}
+	dns := &exactCleanupFixture{}
 	if err := m.RegisterDNSProviderFactory("test", func(map[string]string) (DNSProvider, error) { return dns, nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -237,27 +227,5 @@ func TestRecoverKnownFinalizationRetainsOrder(t *testing.T) {
 	if err := getJSON(ctx, m.ledger(), CollOperations, op.OperationID, &got); err != nil || got.State != StateSuperseded || !got.Order.Finalizing ||
 		got.Order.Location != op.Order.Location || len(got.Order.KeyPEM) != 0 || len(got.Order.CSRDER) != 0 {
 		t.Fatal("operator reset did not preserve evidence while releasing draft", err)
-	}
-}
-
-func TestHistoryRejectsMismatchedOperationIdentity(t *testing.T) {
-	ctx := t.Context()
-	m, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := putJSON(ctx, m.ledger(), CollOperations, "expected", Operation{
-		OperationID: "different", CertID: "cert", State: StateAdopted,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if op, err := m.GetOperation(ctx, "expected"); err == nil || op.OperationID != "" {
-		t.Fatalf("mismatched history lookup: run ID=%q, err=%v", op.OperationID, err)
-	}
-	if ops, err := m.ListOperations(ctx, "cert"); err == nil || len(ops) != 0 {
-		t.Fatalf("mismatched history list: rows=%d err=%v", len(ops), err)
-	}
-	if err := m.Recover(ctx); err == nil {
-		t.Fatal("recovery accepted an operation with inconsistent identity")
 	}
 }

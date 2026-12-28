@@ -116,7 +116,7 @@ func TestRenewalListSeparatesServingAndScopedOperation(t *testing.T) {
 	}
 	check(1, "active", "deploying", run)
 	unblock()
-	waitRun(t, writer, run, fastcert.StateDeployFailed)
+	waitOperation(t, writer, run, fastcert.StateDeployFailed)
 	check(1, "attention", "deploy_failed", run)
 	next, err := writer.Issue(ctx, id, fastcert.IssueOptions{Force: true})
 	if err != nil {
@@ -141,19 +141,12 @@ func (s *countingLedger) List(ctx context.Context, r objstore.Range) ([]objstore
 }
 
 func TestBoundedLatestOperationLookup(t *testing.T) {
-	ctx := t.Context()
 	store := memory.New()
 	const count = 202
 	for i := 0; i < count; i++ {
 		id := fmt.Sprintf("c%03d", i)
 		run := "r" + id
-		rec, err := json.Marshal(fastcert.CertificateRecord{ID: id, ConfigVersion: "fixture", IssuanceVersion: "fixture", Enabled: true, Domains: []string{id + ".test"}, LastOperationID: run, Status: "adopted"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = store.Put(ctx, objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollCerts, Name: id}, Data: rec}); err != nil {
-			t.Fatal(err)
-		}
+		putObject(t, store, fastcert.CollCerts, id, fastcert.CertificateRecord{ID: id, ConfigVersion: "fixture", IssuanceVersion: "fixture", Enabled: true, Domains: []string{id + ".test"}, LastOperationID: run, Status: "adopted"})
 		if i == count-1 {
 			continue
 		} // absent operation
@@ -161,13 +154,7 @@ func TestBoundedLatestOperationLookup(t *testing.T) {
 		if i == count-2 {
 			certID = "different"
 		} // record valid, owner does not match
-		op, err := json.Marshal(fastcert.Operation{CertID: certID, OperationID: run, State: fastcert.StateAdopted})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = store.Put(ctx, objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: fastcert.CollOperations, Name: run}, Data: op}); err != nil {
-			t.Fatal(err)
-		}
+		putObject(t, store, fastcert.CollOperations, run, fastcert.Operation{CertID: certID, OperationID: run, State: fastcert.StateAdopted})
 	}
 	counted := &countingLedger{Store: store}
 	m, err := fastcert.New(fastcert.WithStore(counted))

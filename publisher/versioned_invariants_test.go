@@ -1,6 +1,7 @@
 package publisher_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -143,5 +144,31 @@ func TestConcurrentVersionedPublicationMonotonic(t *testing.T) {
 	cur, err := p.Current(ctx, root, "")
 	if err != nil || filepath.Base(cur)[:8] != "00000002" {
 		t.Fatalf("older generation selected: %q %v", cur, err)
+	}
+}
+
+// Private keys are written owner-only, and a fail-closed audit hook blocks
+// publication.
+func TestVersionedKeyModeAndFailClosedAudit(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	p, err := publisher.NewVersionedPublisher([]string{root}, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Publish(ctx, root, "svc", bundle(t, 1)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(root, "svc", "current", "privkey.pem"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected privkey.pem mode 0600: %v %v", info, err)
+	}
+	blocked, err := publisher.NewVersionedPublisher([]string{root}, true, func(context.Context, fastcert.AuditEvent) error {
+		return errors.New("audit down")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blocked.Publish(ctx, root, "blocked", bundle(t, 1)); err == nil {
+		t.Fatal("expected fail-closed audit error")
 	}
 }

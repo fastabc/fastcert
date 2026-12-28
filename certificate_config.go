@@ -35,26 +35,8 @@ func (m *Manager) UpdateCertificateIfVersion(ctx context.Context, in Certificate
 // Stored records must carry the opaque configuration and issuance tokens minted
 // on creation. Never derive missing identity/version data while reading.
 func decodeStoredCertificate(data []byte, id string, rec *CertificateRecord) error {
-	// Do not lose a persisted active operation when reopening an older ledger.
-	// The old field is storage-only; SDK and HTTP output have one canonical key.
-	var stored struct {
-		*CertificateRecord
-		Current *string `json:"last_operation_id"`
-		Legacy  *string `json:"last_run_id"`
-	}
-	stored.CertificateRecord = rec
-	if err := unmarshalJSON(data, &stored); err != nil {
+	if err := unmarshalJSON(data, rec); err != nil {
 		return err
-	}
-	switch {
-	case stored.Legacy != nil && stored.Current != nil && *stored.Legacy != *stored.Current:
-		return errors.New("fastcert: conflicting persisted operation identities")
-	case stored.Current != nil:
-		rec.LastOperationID = *stored.Current
-	case stored.Legacy != nil:
-		rec.LastOperationID = *stored.Legacy
-	default:
-		rec.LastOperationID = ""
 	}
 	if !validCertificateLabels(rec.Labels) {
 		return errors.New("fastcert: invalid persisted certificate labels")
@@ -375,7 +357,9 @@ func (m *Manager) ResetOperation(ctx context.Context, certID, operationID string
 }
 func (m *Manager) resetOperation(ctx context.Context, certID, operationID string, conditional bool) error {
 	var abandoned string
+	var expired bool
 	err := m.withTx(ctx, func(tx *storeTx) error {
+		expired = false
 		if err := tx.Fence(ctx, "cert:"+certID); err != nil {
 			return err
 		}
@@ -393,12 +377,18 @@ func (m *Manager) resetOperation(ctx context.Context, certID, operationID string
 		if op.CertID != rec.ID {
 			return ErrConflict
 		}
+		now := m.now()
+		if isActiveOperationState(op.State) && !now.Before(op.Deadline) {
+			// The owner has lost its lease. Apply the same transition as
+			// Recover so the error that asked for a reset can be resolved.
+			op = interruptOperation(op, now)
+			expired = true
+		}
 		switch op.State {
 		case StateUnknown, StateIssueFailed, StateDeployFailed:
 		default:
 			return ErrConflict
 		}
-		now := m.now()
 		op.State = StateSuperseded
 		op.releaseMaterial("reset")
 		op.UpdatedAt = now
@@ -420,6 +410,9 @@ func (m *Manager) resetOperation(ctx context.Context, certID, operationID string
 		abandoned = op.OperationID
 		return nil
 	})
+	if err == nil && expired {
+		m.broker.Cancel(certID, abandoned)
+	}
 	if err == nil {
 		_ = m.emitAudit(ctx, AuditEvent{Action: "certificate.reset", CertID: certID, Outcome: "ok", Metadata: map[string]string{"operation_id": abandoned}})
 	}

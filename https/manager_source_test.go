@@ -16,7 +16,7 @@ func (p *bindingProbe) LookupCertificateForID(id, host string) (*tls.Certificate
 }
 
 func TestManagerSourceBindings(t *testing.T) {
-	o := testOrigins(t, "https://a.example.test", "https://b.example.test", "https://a.example.test:8443")
+	o := testOrigins(t, "a.example.test", "b.example.test", "a.example.test:8443")
 	var absent *bindingProbe
 	correct := map[string]string{"A.example.test": "console", "b.example.test": "console"}
 	if _, err := NewManagerSource(absent, o, correct); err == nil {

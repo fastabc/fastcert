@@ -69,27 +69,17 @@ func TestWaitHonorsCancellationDuringLastObservation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	p := New(WithAllowLoopbackResolvers(true), func(p *Propagator) {
-		p.exchange = func(_ context.Context, req *dns.Msg, _, _ string) (*dns.Msg, error) {
-			m := new(dns.Msg).SetReply(req)
-			m.Authoritative = true
-			var record string
-			switch req.Question[0].Qtype {
+		p.exchange = fakeExchange(func(q dns.Question, _ string) ([]string, error) {
+			switch q.Qtype {
 			case dns.TypeNS:
-				record = "example.test. 60 IN NS ns1.example.test."
+				return []string{"example.test. 60 IN NS ns1.example.test."}, nil
 			case dns.TypeA:
-				record = "ns1.example.test. 60 IN A 127.0.0.1"
+				return []string{"ns1.example.test. 60 IN A 127.0.0.1"}, nil
 			case dns.TypeTXT:
-				record = fmt.Sprintf("%s 60 IN TXT %q", target.EffectiveFQDN, target.Value)
-			default:
-				return nil, fmt.Errorf("unexpected query: %v", req.Question)
+				return []string{fmt.Sprintf("%s 60 IN TXT %q", target.EffectiveFQDN, target.Value)}, nil
 			}
-			rr, err := dns.NewRR(record)
-			if err != nil {
-				return nil, err
-			}
-			m.Answer = []dns.RR{rr}
-			return m, nil
-		}
+			return nil, fmt.Errorf("unexpected query: %v", q)
+		})
 	})
 	err := p.Wait(ctx, target, fastcert.DNSPropagationOptions{
 		NetworkStack: fastcert.NetworkStackIPv4Only, RecursiveNameservers: []string{"127.0.0.1"},

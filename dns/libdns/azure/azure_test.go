@@ -9,23 +9,14 @@ import (
 	"github.com/fastabc/fastcert/dns/libdns/azure"
 )
 
-func TestAzureConstruct(t *testing.T) {
-	if err := azure.Register(); err != nil {
-		t.Fatal(err)
-	}
-	if azure.Descriptor().Name != "azure" {
-		t.Fatal("unexpected descriptor name")
-	}
-	if _, err := azure.New(map[string]string{"subscription_id": "sub", "resource_group_name": "rg"}); err != nil {
-		t.Fatalf("New: %v", err)
-	}
-}
-
 // Constructors and registered factories enforce one credential schema without
 // reading credential files or contacting a cloud service.
 func TestCredentialValidation(t *testing.T) {
 	if err := azure.Register(); err != nil {
 		t.Fatal(err)
+	}
+	if got := azure.Descriptor().Name; got != "azure" {
+		t.Fatalf("descriptor name = %q, want azure", got)
 	}
 	constructors := []struct {
 		name string
@@ -41,6 +32,7 @@ func TestCredentialValidation(t *testing.T) {
 		creds   map[string]string
 		invalid bool
 	}{
+		{"canonical keys", map[string]string{"subscription_id": "sub", "resource_group_name": "rg"}, false},
 		{"aliases", map[string]string{"subscriptionId": "sub", "resourceGroupName": "rg"}, false},
 		{"missing required", map[string]string{"subscription_id": "sub"}, true},
 		{"conflicting aliases", map[string]string{"subscription_id": "one", "subscriptionId": "two", "resource_group_name": "rg"}, true},

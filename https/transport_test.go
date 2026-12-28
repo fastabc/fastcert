@@ -34,8 +34,13 @@ func (s *testServingCertificates) Ready() bool          { return s.ready.Load() 
 func (s *testServingCertificates) ReadyFor(string) bool { return s.ready.Load() }
 func (s *testServingCertificates) Close()               {}
 
-func testOrigins(t *testing.T, values ...string) Origins {
+// testOrigins builds HTTPS origins from host[:port] values.
+func testOrigins(t *testing.T, hosts ...string) Origins {
 	t.Helper()
+	values := make([]string, len(hosts))
+	for i, h := range hosts {
+		values[i] = "https://" + h
+	}
 	o, err := NewOrigins(values)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +50,7 @@ func testOrigins(t *testing.T, values ...string) Origins {
 
 func TestHTTPSTransportPolicy(t *testing.T) {
 	const host = "app.example.org"
-	origins := testOrigins(t, "https://"+host)
+	origins := testOrigins(t, host)
 	if c := (Config{}); c.EffectiveMode() != "proxy" || Validate(c, "127.0.0.1:8089", origins) != nil {
 		t.Fatal("default proxy not available")
 	}
@@ -98,7 +103,7 @@ func TestHTTPSTransportTLSAndExpiry(t *testing.T) {
 		t.Fatal("TLS fixture has no DNS SAN")
 	}
 	host := names[0]
-	origins := testOrigins(t, "https://"+host, "https://"+host+":2443")
+	origins := testOrigins(t, host, host+":2443")
 	src.ready.Store(true)
 	c := Config{Mode: "files"}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -213,7 +218,7 @@ func TestHTTPSTransportIPAndTrustFile(t *testing.T) {
 	s := &testServingCertificates{}
 	s.ready.Store(true)
 	tv := &http.Server{Addr: "127.0.0.1:443"}
-	if _, e := ConfigureServer(tv, c, testOrigins(t, "https://127.0.0.1"), s); e != nil {
+	if _, e := ConfigureServer(tv, c, testOrigins(t, "127.0.0.1"), s); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := tv.TLSConfig.GetConfigForClient(&tls.ClientHelloInfo{}); e != nil {
@@ -283,7 +288,7 @@ func (listenerAddress) Addr() net.Addr {
 }
 func TestHTTPSServeBoundary(t *testing.T) {
 	const host = "app.example.org"
-	origins := testOrigins(t, "https://"+host)
+	origins := testOrigins(t, host)
 	s := &http.Server{Addr: "127.0.0.1:8080"}
 	serve, err := ConfigureServer(s, Config{}, origins, nil)
 	if err != nil {
@@ -321,7 +326,7 @@ func TestHTTPSServeBoundary(t *testing.T) {
 }
 
 func TestHTTPSOriginWhitelist(t *testing.T) {
-	o := testOrigins(t, "https://APP.example.org:443", "https://app.example.org:2443", "https://other.example.org", "https://[2001:db8::1]:8443")
+	o := testOrigins(t, "APP.example.org:443", "app.example.org:2443", "other.example.org", "[2001:db8::1]:8443")
 	if !slices.Equal(o.Values(), []string{"https://app.example.org", "https://app.example.org:2443", "https://other.example.org", "https://[2001:db8::1]:8443"}) || !slices.Equal(o.Hosts(), []string{"app.example.org", "other.example.org", "2001:db8::1"}) {
 		t.Fatal("canonical whitelist differs", o.Values(), o.Hosts())
 	}

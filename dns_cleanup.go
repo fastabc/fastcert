@@ -49,7 +49,7 @@ func prepareDNSRecord(r resolvedDNSProvider, credentialID string, target DNSTarg
 }
 
 // exactTarget rebuilds only the non-secret identity needed by an exact TXT
-// deleter. Incomplete legacy records, malformed or unrelated owner/zone pairs,
+// deleter. Records without exact cleanup mode, malformed or unrelated owner/zone pairs,
 // and providers requiring token/key authorization are never replayed.
 func (r PendingDNSRecord) exactTarget() (DNSTarget, bool) {
 	if r.CleanupMode != dnsCleanupExact || r.StatefulOnly || r.Provider == "" || (r.CredentialID != "" && r.CredentialVersion == "") {

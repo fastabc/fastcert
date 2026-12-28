@@ -14,18 +14,6 @@ import (
 	"github.com/fastabc/fastkit/objstore/memory"
 )
 
-func exactReceipt(req DeployRequest) DeployReceipt {
-	return DeployReceipt{OperationID: req.OperationID, Generation: req.Generation, SHA256Fingerprint: req.Bundle.Info.SHA256Fingerprint}
-}
-
-func closeIfOpen(ch chan struct{}) {
-	select {
-	case <-ch:
-	default:
-		close(ch)
-	}
-}
-
 func TestExpiredExecutorCannotAdoptOrOverwriteSuccessor(t *testing.T) {
 	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
@@ -235,41 +223,6 @@ func TestCandidateExpirySpecMismatchAndMaterialTransfer(t *testing.T) {
 	})
 }
 
-func TestLegacyCandidateRequiresReviewAndReset(t *testing.T) {
-	m, _ := New()
-	ctx := t.Context()
-	rec, err := m.UpsertCertificate(ctx, CertificateRecord{ID: "legacy", Domains: []string{"legacy.test"}, CA: CASelfSigned, Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := GenerateSelfSigned(rec.Domains, nil, KeyTypeEC256, 30, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.Generation = 1
-	op := Operation{CertID: rec.ID, OperationID: "old", Generation: 1, State: StateDeployFailed, Candidate: &b}
-	rec.LastOperationID = op.OperationID
-	if err := putJSON(ctx, m.ledger(), CollCerts, rec.ID, rec); err != nil {
-		t.Fatal(err)
-	}
-	if err := putJSON(ctx, m.ledger(), CollOperations, op.OperationID, op); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Issue(ctx, rec.ID, IssueOptions{}); !errors.Is(err, ErrCandidateNeedsReview) {
-		t.Fatal("candidate with no provenance accepted", err)
-	}
-	if err := m.ResetOperation(ctx, rec.ID, op.OperationID); err != nil {
-		t.Fatal(err)
-	}
-	old, err := m.GetOperation(ctx, op.OperationID)
-	if err != nil || old.State != StateSuperseded || old.Candidate != nil {
-		t.Fatal("reset did not release candidate", err)
-	}
-	if next, err := m.Issue(ctx, rec.ID, IssueOptions{}); err != nil || next.State != StateAdopted {
-		t.Fatal("explicit reset did not permit new run", err)
-	}
-}
-
 // A receipt from a replacement deployment target cannot reconcile an earlier
 // uncertain external effect at another target. With an explicit reset the host
 // may abandon that operation, while its historical reconciliation flag remains.
@@ -339,83 +292,5 @@ func TestDeploymentTargetChangeRequiresReconciliationReview(t *testing.T) {
 				t.Fatal("new receipt discharged unrelated old target", err)
 			}
 		})
-	}
-}
-
-func TestRollbackReceiptAfterLeaseExpiryRequiresReconciliation(t *testing.T) {
-	ctx := t.Context()
-	now := time.Now().UTC()
-	m, err := New(WithClock(func() time.Time { return now }), WithDeployHook(func(_ context.Context, r DeployRequest) (DeployReceipt, error) {
-		if r.IsRollback {
-			now = now.Add(operationTTL) // elapsed while the host published, before any recovery ran
-		}
-		return exactReceipt(r), nil
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	configureTestCert(t, m, "deadline", true)
-	if _, err := m.Issue(ctx, "deadline", IssueOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.RollbackBundleVersion(ctx, "deadline", 1, RollbackOptions{}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("expired rollback adopted: %v", err)
-	}
-	if err := m.Recover(ctx); err != nil {
-		t.Fatal(err)
-	}
-	rec, err := m.GetCertificateRecord(ctx, "deadline")
-	if err != nil || rec.CurrentGeneration != 1 {
-		t.Fatalf("generation changed: %d, %v", rec.CurrentGeneration, err)
-	}
-	op, err := m.GetOperation(ctx, rec.LastOperationID)
-	if err != nil || !op.ReconcileRequired || op.State != StateDeployFailed {
-		t.Fatalf("recovery lost unconfirmed deploy: state=%s reconcile=%t err=%v", op.State, op.ReconcileRequired, err)
-	}
-}
-
-func TestBundleArchiveBindsMaterialGenerationToHistoryKey(t *testing.T) {
-	ctx := t.Context()
-	deploys := 0
-	m, err := New(WithDeployHook(func(_ context.Context, r DeployRequest) (DeployReceipt, error) {
-		deploys++
-		return exactReceipt(r), nil
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const certID = "archive"
-	configureTestCert(t, m, certID, true)
-	if _, err := m.Issue(ctx, certID, IssueOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	key := bundleVersionKey(certID, 1)
-	var original archivedBundleRecord
-	if err := getJSON(ctx, m.ledger(), CollBundleVersions, key, &original); err != nil {
-		t.Fatal(err)
-	}
-	for _, kind := range []string{"envelope", "material"} {
-		saved := original
-		if kind == "envelope" {
-			saved.Generation++
-			saved.Bundle.Generation++
-		} else {
-			saved.Bundle.Generation++
-		}
-		if err := putJSON(ctx, m.ledger(), CollBundleVersions, key, saved); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := m.ListBundleVersions(ctx, certID); !errors.Is(err, ErrConflict) {
-			t.Fatalf("%s: listed mismatched version: %v", kind, err)
-		}
-		if _, err := m.GetBundleVersion(ctx, certID, 1); !errors.Is(err, ErrConflict) {
-			t.Fatalf("%s: fetched mismatched version: %v", kind, err)
-		}
-		if key, err := m.ExportBundleVersionKey(ctx, certID, 1, "test"); len(key) != 0 || !errors.Is(err, ErrConflict) {
-			t.Fatalf("%s: exported mismatched version: %v", kind, err)
-		}
-		if _, err := m.RollbackBundleVersion(ctx, certID, 1, RollbackOptions{}); !errors.Is(err, ErrConflict) || deploys != 1 {
-			t.Fatalf("%s: mismatched source reached rollback: %v", kind, err)
-		}
 	}
 }

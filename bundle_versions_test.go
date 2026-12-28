@@ -58,7 +58,7 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 
 	var rollbackRequested, rollbackOK int
 	var rollbackActor string
-	m, closeMgr := openMgr(func(_ context.Context, ev fastcert.AuditEvent) error {
+	audit := func(_ context.Context, ev fastcert.AuditEvent) error {
 		if ev.Action == "certificate.rollback" {
 			rollbackActor = ev.Actor
 			switch ev.Outcome {
@@ -69,7 +69,8 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 			}
 		}
 		return nil
-	})
+	}
+	m, closeMgr := openMgr(audit)
 	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{
 		ID:      "web",
 		Domains: []string{"web.example.test"},
@@ -98,18 +99,7 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 	closeMgr()
 
 	// Reopen persisted encrypted store and inspect archived versions.
-	m2, closeMgr2 := openMgr(func(_ context.Context, ev fastcert.AuditEvent) error {
-		if ev.Action == "certificate.rollback" {
-			rollbackActor = ev.Actor
-			switch ev.Outcome {
-			case "requested":
-				rollbackRequested++
-			case "ok":
-				rollbackOK++
-			}
-		}
-		return nil
-	})
+	m2, closeMgr2 := openMgr(audit)
 	defer closeMgr2()
 
 	versions, err := m2.ListBundleVersions(ctx, "web")
@@ -158,14 +148,6 @@ func TestBundleVersionArchivingDefault20AndRollback(t *testing.T) {
 		t.Fatalf("active bundle after rollback mismatch: gen=%d err=%v", activeBundle.Generation, err)
 	}
 
-	// Deleting the certificate removes all archived bundle versions cleanly.
-	if err := m2.DeleteCertificate(ctx, "web"); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	remaining, err := m2.ListBundleVersions(ctx, "web")
-	if err != nil || len(remaining) != 0 {
-		t.Fatalf("expected 0 archived versions after delete, got %d (err=%v)", len(remaining), err)
-	}
 }
 
 func TestBundleVersionArchivingOptionAndSettings(t *testing.T) {

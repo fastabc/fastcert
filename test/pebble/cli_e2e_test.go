@@ -2,8 +2,6 @@ package pebble_test
 
 import (
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/pem"
 	"net"
 	"os"
 	"os/exec"
@@ -12,41 +10,6 @@ import (
 	"strings"
 	"testing"
 )
-
-func reserveFreeTCPPort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve free port: %v", err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
-}
-
-func writeCertPoolPEM(t *testing.T, cert *x509.Certificate) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "pebble-ca.pem")
-	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
-	if err := os.WriteFile(p, data, 0o600); err != nil {
-		t.Fatalf("write ca pem: %v", err)
-	}
-	return p
-}
-
-func buildCLIBinary(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "fastcert")
-	cmd := exec.Command("go", "build", "-tags", "fastcert_lite", "-o", bin, ".")
-	cmd.Dir = filepath.Join("..", "..", "cmd", "fastcert")
-	// Inherit the test runner’s module selection: the CLI must use the same
-	// candidate SDK as this integration test. Release gates explicitly set GOWORK=off.
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build cmd/fastcert failed: %v\n%s", err, string(out))
-	}
-	return bin
-}
 
 func TestCLI_Pebble_HTTP01_TLSALPN01_DotEnvAndRenew(t *testing.T) {
 	bin := buildCLIBinary(t)

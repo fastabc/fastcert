@@ -9,23 +9,14 @@ import (
 	"github.com/fastabc/fastcert/dns/libdns/route53"
 )
 
-func TestRoute53Construct(t *testing.T) {
-	if err := route53.Register(); err != nil {
-		t.Fatal(err)
-	}
-	if route53.Descriptor().Name != "route53" {
-		t.Fatal("unexpected descriptor name")
-	}
-	if _, err := route53.New(map[string]string{"region": "us-east-1"}); err != nil {
-		t.Fatalf("New: %v", err)
-	}
-}
-
 // Constructors and registered factories enforce one credential schema without
 // reading credential files or contacting a cloud service.
 func TestCredentialValidation(t *testing.T) {
 	if err := route53.Register(); err != nil {
 		t.Fatal(err)
+	}
+	if got := route53.Descriptor().Name; got != "route53" {
+		t.Fatalf("descriptor name = %q, want route53", got)
 	}
 	constructors := []struct {
 		name string
@@ -41,6 +32,7 @@ func TestCredentialValidation(t *testing.T) {
 		creds   map[string]string
 		invalid bool
 	}{
+		{"canonical region", map[string]string{"region": "us-east-1"}, false},
 		{"default credentials", map[string]string{}, false},
 		{"aliases and options", map[string]string{"accessKeyID": "demo-id", "secretAccessKey": "demo-key", "max_retries": "3", "route53_max_wait": "30s", "wait_for_route53_sync": "true"}, false},
 		{"invalid retries", map[string]string{"max_retries": "bad"}, true},

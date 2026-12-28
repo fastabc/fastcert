@@ -15,7 +15,7 @@ func TestFilesAutomaticWatcherConfig(t *testing.T) {
 	ca := newTestTLSCA(t, dir)
 	until := time.Now().Add(time.Hour)
 	cert, key := ca.pairForHost(t, dir, 81, testDNS, until)
-	origins := testOrigins(t, "https://"+testDNS)
+	origins := testOrigins(t, testDNS)
 	cfg := Config{Mode: ModeFiles, CertFile: cert, KeyFile: key, CAFile: ca.path, ReloadInterval: "100ms"}
 	s, e := Open(t.Context(), cfg, origins)
 	if e != nil {
@@ -64,7 +64,7 @@ func TestOpenCanceledDoesNotReturnReadySource(t *testing.T) {
 	dir := t.TempDir()
 	ca := newTestTLSCA(t, dir)
 	cert, key := ca.pairForHost(t, dir, 91, testDNS, time.Now().Add(time.Hour))
-	origins := testOrigins(t, "https://"+testDNS)
+	origins := testOrigins(t, testDNS)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, tc := range []struct {

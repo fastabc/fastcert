@@ -44,4 +44,12 @@ func TestRoutesAreTheEnforcedRegistry(t *testing.T) {
 	if httpapi.Routes()[0].Path == changed[0].Path {
 		t.Error("Routes exposes mutable registry")
 	}
+	// AllActions exposes a fresh copy containing the rollback and EAB actions.
+	if !slices.Contains(actions, httpapi.ActionCertificatesRollback) || !slices.Contains(actions, httpapi.ActionSettingsEABWrite) {
+		t.Fatalf("AllActions missing expected actions: %v", actions)
+	}
+	actions[0] = "mutated"
+	if httpapi.AllActions()[0] == "mutated" {
+		t.Fatal("AllActions returned aliased slice")
+	}
 }

@@ -1,9 +1,6 @@
 package acmex
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"io"
 	"net/http"
@@ -11,11 +8,10 @@ import (
 	"testing"
 
 	"github.com/fastabc/fastcert"
-	"golang.org/x/crypto/acme"
 )
 
 func TestEnsureAccountRequiresLocation(t *testing.T) {
-	const base = "https://ca.example.test"
+	const base = fakeACMEBase
 	for _, tc := range []struct {
 		name            string
 		status          int
@@ -33,37 +29,24 @@ func TestEnsureAccountRequiresLocation(t *testing.T) {
 		{name: "existing recovery error", status: http.StatusOK, recoverStatus: http.StatusBadRequest, wantCAError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			if err != nil {
-				t.Fatal(err)
-			}
 			accountCalls := 0
-			client := &acme.Client{Key: key, DirectoryURL: base + "/dir", HTTPClient: &http.Client{
-				Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
-					h := http.Header{"Replay-Nonce": {"nonce"}}
-					status, body := http.StatusOK, ""
-					switch r.URL.Path {
-					case "/dir":
-						body = `{"newNonce":"https://ca.example.test/nonce","newAccount":"https://ca.example.test/account","newOrder":"https://ca.example.test/order"}`
-					case "/nonce":
-					case "/account":
-						accountCalls++
-						status, body = tc.status, `{"status":"valid"}`
-						if accountCalls == 1 {
-							h.Set("Location", tc.location)
-						} else {
-							status = tc.recoverStatus
-							h.Set("Location", tc.recoverLocation)
-							if status != http.StatusOK {
-								body = `{"type":"urn:ietf:params:acme:error:accountDoesNotExist","detail":"account not yet visible","status":400}`
-							}
-						}
-					default:
-						return nil, errors.New("unexpected fixture request")
+			client := fakeACMEClient(t, "", func(r *http.Request, h http.Header) (int, io.Reader, error) {
+				if r.URL.Path != "/account" {
+					return 0, nil, errors.New("unexpected fixture request")
+				}
+				accountCalls++
+				status, body := tc.status, `{"status":"valid"}`
+				if accountCalls == 1 {
+					h.Set("Location", tc.location)
+				} else {
+					status = tc.recoverStatus
+					h.Set("Location", tc.recoverLocation)
+					if status != http.StatusOK {
+						body = `{"type":"urn:ietf:params:acme:error:accountDoesNotExist","detail":"account not yet visible","status":400}`
 					}
-					return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
-				}),
-			}}
+				}
+				return status, strings.NewReader(body), nil
+			})
 			s := &session{client: client}
 			got, err := s.EnsureAccount(t.Context())
 			if got != tc.want || (err == nil) != (tc.want != "") {

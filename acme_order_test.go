@@ -13,18 +13,6 @@ import (
 	"github.com/fastabc/fastkit/objstore/memory"
 )
 
-type preparableSession struct {
-	mockSession
-	preparationError error
-	accounts         int
-}
-
-func (s *preparableSession) PrepareOrder(fastcert.OrderRequest) error { return s.preparationError }
-func (s *preparableSession) EnsureAccount(context.Context) (string, error) {
-	s.accounts++
-	return "acct-fake", nil
-}
-
 func TestOrderPreparationFailsBeforeOrderingAndCanRetry(t *testing.T) {
 	ctx := t.Context()
 	s := &preparableSession{preparationError: &fastcert.DiagnosticError{Detail: "profile not supported", Err: fastcert.ErrValidation}}
@@ -82,43 +70,6 @@ func TestPreflightReportsIssuerReadinessWithoutOpeningSession(t *testing.T) {
 	}
 }
 
-type pollSession struct {
-	mockSession
-	final      fastcert.Order
-	finalError error
-	pollError  error
-	polls      []fastcert.Order
-	calls      []time.Time
-	finalAt    time.Time
-	cancel     func()
-}
-
-func (s *pollSession) FinalizeOrder(context.Context, string, []byte) (fastcert.Order, error) {
-	s.finalAt = time.Now()
-	if s.cancel != nil {
-		s.cancel()
-	}
-	return s.final, s.finalError
-}
-func (s *pollSession) GetOrder(ctx context.Context, url string) (fastcert.Order, error) {
-	// The known order URL need not be repeated by GetOrder or FinalizeOrder (e.g. lego).
-	if url != "https://ca/order/1" {
-		return fastcert.Order{}, errors.New("unexpected order URL")
-	}
-	if s.finalAt.IsZero() {
-		return fastcert.Order{Status: "ready", FinalizeURL: "https://ca/fin/1"}, nil
-	}
-	s.calls = append(s.calls, time.Now())
-	if s.pollError != nil {
-		return fastcert.Order{}, s.pollError
-	}
-	if len(s.polls) == 0 {
-		return fastcert.Order{}, errors.New("unexpected query")
-	}
-	res := s.polls[0]
-	s.polls = s.polls[1:]
-	return res, nil
-}
 func TestIssuePollScheduling(t *testing.T) {
 	const tick = time.Second
 	done := fastcert.Order{Status: "valid", CertificateURL: "https://ca/cert/1"}
@@ -302,29 +253,6 @@ func TestFinalizeConfirmedInvalidMayRetry(t *testing.T) {
 	}
 }
 
-type incompleteOrderSession struct {
-	mockSession
-	initial, polled fastcert.Order
-	final           *fastcert.Order
-	finalizeURL     string
-}
-
-func (s *incompleteOrderSession) NewOrder(context.Context, fastcert.OrderRequest) (fastcert.Order, error) {
-	s.newOrders.Add(1)
-	return s.initial, nil
-}
-func (s *incompleteOrderSession) GetOrder(context.Context, string) (fastcert.Order, error) {
-	return s.polled, nil
-}
-func (s *incompleteOrderSession) FinalizeOrder(_ context.Context, url string, _ []byte) (fastcert.Order, error) {
-	s.finalized = true
-	s.finalizeURL = url
-	if s.final != nil {
-		return *s.final, nil
-	}
-	return fastcert.Order{Status: "invalid"}, nil
-}
-
 func TestUnconfirmedNewOrderWithoutLocation(t *testing.T) {
 	for _, status := range []string{"pending", "ready"} {
 		t.Run(status, func(t *testing.T) {
@@ -411,38 +339,6 @@ func TestMismatchedOrderLocatorRequiresReconciliation(t *testing.T) {
 	}
 }
 
-type countingChallengeHook struct {
-	before, after int
-}
-
-func (h *countingChallengeHook) BeforeChallenge(context.Context, string, string) error {
-	h.before++
-	return nil
-}
-func (h *countingChallengeHook) AfterChallenge(context.Context, string, string) error {
-	h.after++
-	return nil
-}
-
-type challengeSetupSession struct {
-	mockSession
-	challengeType string
-	token         string
-}
-
-func (s *challengeSetupSession) NewOrder(context.Context, fastcert.OrderRequest) (fastcert.Order, error) {
-	return fastcert.Order{Location: "https://ca/order/1", Status: "pending", Authorizations: []string{"https://ca/auth/1"}, FinalizeURL: "https://ca/fin/1"}, nil
-}
-func (s *challengeSetupSession) GetAuthorization(context.Context, string) (fastcert.Authorization, error) {
-	return fastcert.Authorization{
-		URL:        "https://ca/auth/1",
-		Identifier: "hook.example.test",
-		Type:       "dns",
-		Status:     "pending",
-		Challenges: []fastcert.Challenge{{Type: s.challengeType, URL: "https://ca/ch/1", Token: s.token, KeyAuthorization: s.token + ".thumb"}},
-	}, nil
-}
-
 func TestChallengeHookAfterAlwaysCalledOnSetupFailure(t *testing.T) {
 	ctx := t.Context()
 	// Invalid short token triggers setHTTP01Token failure AFTER BeforeChallenge succeeds.
@@ -496,13 +392,40 @@ func TestChallengeHookAfterAlwaysCalledOnSetupFailure(t *testing.T) {
 	}
 }
 
-type failTLSALPNStore struct{ objstore.Store }
-
-func (s *failTLSALPNStore) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
-	for _, ch := range changes {
-		if ch.Object.Key.Kind == fastcert.CollTLSALPN01 && !ch.Delete && !ch.CheckOnly {
-			return 0, errors.New("synthetic tlsalpn store failure")
-		}
+func TestOrderInlineCertURLNotPersisted(t *testing.T) {
+	ctx := t.Context()
+	sess := &inlineCertSession{}
+	m, err := fastcert.New(
+		fastcert.WithIssuer(inlineCertIssuer{sess: sess}),
+		fastcert.WithAllowLoopbackCA(true),
+	)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return s.Store.Apply(ctx, changes)
+	if _, err := m.UpsertCertificate(ctx, fastcert.CertificateRecord{
+		ID:                 "inline-cert",
+		Domains:            []string{"inline.example.test"},
+		CA:                 fastcert.CACustom,
+		CustomDirectoryURL: "https://127.0.0.1:14000/dir",
+		Enabled:            true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	op, err := m.Issue(ctx, "inline-cert", fastcert.IssueOptions{})
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if sess.downloadedURL != "inline://https://ca.example.test/finalize/1" {
+		t.Fatalf("expected DownloadCertificate to receive inline URL, got %q", sess.downloadedURL)
+	}
+	if op.Order.CertificateURL != "" {
+		t.Fatalf("expected inline:// URL not to be persisted in operation checkpoint, got %q", op.Order.CertificateURL)
+	}
+	b, err := m.GetBundle(ctx, "inline-cert", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.CertURL != "" {
+		t.Fatalf("expected inline:// URL not to be persisted in CertificateBundle, got %q", b.CertURL)
+	}
 }

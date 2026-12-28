@@ -63,14 +63,3 @@ func (c *testTLSCA) pairForHost(t *testing.T, dir string, serial int64, host str
 	tlsOK(t, err)
 	return tlsFile(t, filepath.Join(dir, "fullchain.pem"), testPEM("CERTIFICATE", der)), tlsFile(t, filepath.Join(dir, "privkey.pem"), testPEM("PRIVATE KEY", k))
 }
-
-func acmeTestOrigins(t *testing.T, hosts ...string) Origins {
-	t.Helper()
-	v := make([]string, len(hosts))
-	for i, h := range hosts {
-		v[i] = "https://" + h
-	}
-	o, e := NewOrigins(v)
-	tlsOK(t, e)
-	return o
-}

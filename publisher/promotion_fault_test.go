@@ -12,6 +12,18 @@ import (
 	"github.com/fastabc/fastkit/tlsstore"
 )
 
+// testBundle returns a self-signed fixture for host with the given validity
+// and publication generation.
+func testBundle(t *testing.T, host string, days int, generation uint64) fastcert.CertificateBundle {
+	t.Helper()
+	b, err := fastcert.GenerateSelfSigned([]string{host}, nil, fastcert.KeyTypeEC256, days, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Generation = generation
+	return b
+}
+
 func TestPromotionAfterRenameFailure(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -19,11 +31,7 @@ func TestPromotionAfterRenameFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := fastcert.GenerateSelfSigned([]string{"local.test"}, nil, fastcert.KeyTypeEC256, 30, "fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.Generation = 1
+	b := testBundle(t, "local.test", 30, 1)
 	one, err := p.Publish(ctx, dir, "", b)
 	if err != nil {
 		t.Fatal(err)
@@ -71,20 +79,12 @@ func TestPromoteRevalidatesCertificateWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := fastcert.GenerateSelfSigned([]string{"local.test"}, nil, fastcert.KeyTypeEC256, 60, "fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	old.Generation = 1
+	old := testBundle(t, "local.test", 60, 1)
 	first, err := pub.Publish(ctx, dir, "", old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := fastcert.GenerateSelfSigned([]string{"local.test"}, nil, fastcert.KeyTypeEC256, 1, "fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	next.Generation = 2
+	next := testBundle(t, "local.test", 1, 2)
 	stage, err := pub.Stage(ctx, dir, "", next)
 	if err != nil {
 		t.Fatal(err)
@@ -125,10 +125,7 @@ func TestFlatRetrySyncsVisibleGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := fastcert.GenerateSelfSigned([]string{host}, nil, fastcert.KeyTypeEC256, 30, "fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := testBundle(t, host, 30, 0)
 	export := func() (string, error) { return pub.ExportCertificate(t.Context(), host, b.FullchainPEM, b.KeyPEM) }
 	fault := errors.New("fixture directory sync failure")
 	pub.syncDir = func(path string) error {

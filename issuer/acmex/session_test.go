@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -39,32 +40,56 @@ type tripFunc func(*http.Request) (*http.Response, error)
 
 func (f tripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestCertificateDownloadUsesExactSessionCache(t *testing.T) {
-	const url = "https://ca.example.test"
-	const networkChain = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n"
+const fakeACMEBase = "https://ca.example.test"
+
+// fakeACMEClient returns an ACME client for fakeACMEBase whose directory and
+// nonce endpoints are served in memory. Every other request is answered by
+// handle, which may add response headers; a nil body is empty.
+func fakeACMEClient(t *testing.T, kid string, handle func(r *http.Request, h http.Header) (int, io.Reader, error)) *acme.Client {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var requests []string
-	client := &acme.Client{Key: key, KID: url + "/acct", DirectoryURL: url + "/dir", HTTPClient: &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
-		requests = append(requests, r.URL.Path)
+	return &acme.Client{Key: key, KID: acme.KeyID(kid), DirectoryURL: fakeACMEBase + "/dir", HTTPClient: &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
 		h := http.Header{"Replay-Nonce": {"nonce"}}
-		status, body := http.StatusOK, ""
+		status, body := http.StatusOK, io.Reader(strings.NewReader(""))
 		switch r.URL.Path {
 		case "/dir":
-			body = `{"newNonce":"https://ca.example.test/nonce","newAccount":"https://ca.example.test/account","newOrder":"https://ca.example.test/order"}`
-		case "/cert/other":
-			body = networkChain
-		case "/cert/missing":
-			status = http.StatusNotFound
-			body = `{"type":"urn:ietf:params:acme:error:malformed","detail":"fixture"}`
+			body = strings.NewReader(`{"newNonce":"` + fakeACMEBase + `/nonce","newAccount":"` + fakeACMEBase + `/account","newOrder":"` + fakeACMEBase + `/new-order"}`)
 		case "/nonce":
 		default:
-			t.Fatalf("unexpected request to %s", r.URL.Path)
+			var err error
+			if status, body, err = handle(r, h); err != nil {
+				return nil, err
+			}
+			if body == nil {
+				body = strings.NewReader("")
+			}
 		}
-		return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(body), Request: r}, nil
 	})}}
+}
+
+func TestCertificateDownloadUsesExactSessionCache(t *testing.T) {
+	const url = fakeACMEBase
+	const networkChain = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n"
+	var requests []string
+	client := fakeACMEClient(t, url+"/acct", func(r *http.Request, _ http.Header) (int, io.Reader, error) {
+		switch r.URL.Path {
+		case "/cert/other":
+			return http.StatusOK, strings.NewReader(networkChain), nil
+		case "/cert/missing":
+			return http.StatusNotFound, strings.NewReader(`{"type":"urn:ietf:params:acme:error:malformed","detail":"fixture"}`), nil
+		}
+		return 0, nil, fmt.Errorf("unexpected request to %s", r.URL.Path)
+	})
+	// Count every request, including directory and nonce fetches.
+	next := client.HTTPClient.Transport
+	client.HTTPClient.Transport = tripFunc(func(r *http.Request) (*http.Response, error) {
+		requests = append(requests, r.URL.Path)
+		return next.RoundTrip(r)
+	})
 	s := &session{client: client, certs: map[string][]byte{url + "/cert/cached": []byte("cached")}}
 	first, err := s.DownloadCertificate(t.Context(), url+"/cert/cached")
 	if err != nil {
@@ -97,7 +122,7 @@ func TestCertificateDownloadUsesExactSessionCache(t *testing.T) {
 // x/crypto can report observed terminal invalidity through a typed OrderError.
 // Retain the trusted exact-order fact; do not reinterpret unrelated responses.
 func TestFinalizeObservedOrderState(t *testing.T) {
-	const base = "https://ca.example.test"
+	const base = fakeACMEBase
 	for _, tc := range []struct {
 		name, location                    string
 		wantInvalid, validDownloadFailure bool
@@ -108,37 +133,27 @@ func TestFinalizeObservedOrderState(t *testing.T) {
 		{"certificate download failure", base + "/order/1", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			client := &acme.Client{Key: key, KID: base + "/acct", DirectoryURL: base + "/dir", HTTPClient: &http.Client{
-				Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
-					h := http.Header{"Replay-Nonce": {"nonce"}}
-					body := ""
-					switch r.URL.Path {
-					case "/dir":
-						body = `{"newNonce":"https://ca.example.test/nonce","newAccount":"https://ca.example.test/account","newOrder":"https://ca.example.test/new-order"}`
-					case "/nonce":
-					case "/finalize":
-						body = `{"status":"processing","finalize":"https://ca.example.test/finalize"}`
-					case "/order/1":
-						if tc.location != "" {
-							h.Set("Location", tc.location)
-						}
-						if tc.validDownloadFailure {
-							body = `{"status":"valid","certificate":"https://ca.example.test/cert/1"}`
-						} else {
-							body = `{"status":"invalid","error":{"type":"urn:ietf:params:acme:error:badCSR","detail":"synthetic rejected CSR","status":400}}`
-						}
-					case "/cert/1":
-						return &http.Response{StatusCode: http.StatusBadRequest, Header: h, Body: io.NopCloser(strings.NewReader(`{"type":"urn:ietf:params:acme:error:malformed","detail":"synthetic retrieval failure"}`)), Request: r}, nil
-					default:
-						return nil, errors.New("unexpected fixture request")
+			client := fakeACMEClient(t, base+"/acct", func(r *http.Request, h http.Header) (int, io.Reader, error) {
+				body := ""
+				switch r.URL.Path {
+				case "/finalize":
+					body = `{"status":"processing","finalize":"https://ca.example.test/finalize"}`
+				case "/order/1":
+					if tc.location != "" {
+						h.Set("Location", tc.location)
 					}
-					return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
-				}),
-			}}
+					if tc.validDownloadFailure {
+						body = `{"status":"valid","certificate":"https://ca.example.test/cert/1"}`
+					} else {
+						body = `{"status":"invalid","error":{"type":"urn:ietf:params:acme:error:badCSR","detail":"synthetic rejected CSR","status":400}}`
+					}
+				case "/cert/1":
+					return http.StatusBadRequest, strings.NewReader(`{"type":"urn:ietf:params:acme:error:malformed","detail":"synthetic retrieval failure"}`), nil
+				default:
+					return 0, nil, errors.New("unexpected fixture request")
+				}
+				return http.StatusOK, strings.NewReader(body), nil
+			})
 			s := &session{client: client, orderByFinal: map[string]string{base + "/finalize": base + "/order/1"}}
 			order, err := s.FinalizeOrder(t.Context(), base+"/finalize", []byte("synthetic"))
 			if tc.wantInvalid {
@@ -186,29 +201,16 @@ func (b canceledResponseBody) Read([]byte) (int, error) { b.cancel(); return 0, 
 func (b canceledResponseBody) Close() error             { return nil }
 
 func TestCertificateDownloadPreservesBodyCancellation(t *testing.T) {
-	const base = "https://ca.example.test"
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client := &acme.Client{Key: key, KID: base + "/acct", DirectoryURL: base + "/dir", HTTPClient: &http.Client{Transport: tripFunc(func(r *http.Request) (*http.Response, error) {
-		h := http.Header{"Replay-Nonce": {"nonce"}}
-		var body io.ReadCloser = io.NopCloser(strings.NewReader(""))
-		switch r.URL.Path {
-		case "/dir":
-			body = io.NopCloser(strings.NewReader(`{"newNonce":"https://ca.example.test/nonce","newAccount":"https://ca.example.test/account","newOrder":"https://ca.example.test/order"}`))
-		case "/nonce":
-		case "/cert":
-			body = canceledResponseBody{cancel}
-		default:
-			return nil, errors.New("unexpected fixture request")
+	client := fakeACMEClient(t, fakeACMEBase+"/acct", func(r *http.Request, _ http.Header) (int, io.Reader, error) {
+		if r.URL.Path != "/cert" {
+			return 0, nil, errors.New("unexpected fixture request")
 		}
-		return &http.Response{StatusCode: http.StatusOK, Header: h, Body: body, Request: r}, nil
-	})}}
+		return http.StatusOK, canceledResponseBody{cancel}, nil
+	})
 	s := &session{client: client}
-	got, err := s.DownloadCertificate(ctx, base+"/cert")
+	got, err := s.DownloadCertificate(ctx, fakeACMEBase+"/cert")
 	if len(got) != 0 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("response-body cancellation lost: bytes=%d error=%v", len(got), err)
 	}

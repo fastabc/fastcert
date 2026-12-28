@@ -13,7 +13,6 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/cmd/fastcert/internal/cli"
-	"github.com/fastabc/fastkit/fsx"
 	"github.com/fastabc/fastkit/objstore/file"
 )
 
@@ -53,21 +52,7 @@ func TestCLIExplicitZeroResetsStoredDNSTimings(t *testing.T) {
 		if code, _, diag := runCLI(t, args, cli.Runtime{}); code != 0 {
 			t.Fatal("self-signed fixture run:", diag)
 		}
-		store, err := file.OpenReadOnly(filepath.Join(dir, "state"), file.ReadOnlyOptions{Owner: fsx.OwnerCurrentUser})
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := fastcert.New(fastcert.WithStore(store))
-		if err != nil {
-			_ = store.Close()
-			t.Fatal(err)
-		}
-		s, err := m.GetSettings(t.Context())
-		_ = m.Shutdown(t.Context())
-		_ = store.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
+		s := readSettings(t, filepath.Join(dir, "state"))
 		got := [3]int{s.PropagationTimeoutSeconds, s.PollingIntervalSeconds, s.PropagationDelaySeconds}
 		if got != tc.want {
 			t.Fatalf("durations after %s: got %v want %v", tc.value, got, tc.want)
@@ -83,46 +68,22 @@ func TestCLIPreservesOmittedSettingsAndResetsExplicitFields(t *testing.T) {
 	if err := os.WriteFile(config, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := file.Open(filepath.Join(dir, "state"), file.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr, err := fastcert.New(fastcert.WithStore(store))
-	if err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	before, err := mgr.UpdateSettings(t.Context(), fastcert.Settings{
-		NetworkStack:              fastcert.NetworkStackIPv4Only,
-		PropagationMode:           fastcert.DNSPropagationDelayOnly,
-		PropagationTimeoutSeconds: 91, PollingIntervalSeconds: 7, PropagationDelaySeconds: 23,
-		RecursiveNameservers: []string{"192.0.2.53"},
+	stateDir := filepath.Join(dir, "state")
+	var before fastcert.Settings
+	withState(t, stateDir, func(store *file.Store) {
+		mgr := newStateManager(t, store)
+		defer mgr.Shutdown(t.Context())
+		var err error
+		before, err = mgr.UpdateSettings(t.Context(), fastcert.Settings{
+			NetworkStack:              fastcert.NetworkStackIPv4Only,
+			PropagationMode:           fastcert.DNSPropagationDelayOnly,
+			PropagationTimeoutSeconds: 91, PollingIntervalSeconds: 7, PropagationDelaySeconds: 23,
+			RecursiveNameservers: []string{"192.0.2.53"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	})
-	_ = mgr.Shutdown(t.Context())
-	if cerr := store.Close(); cerr != nil {
-		t.Fatal(cerr)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	get := func() fastcert.Settings {
-		t.Helper()
-		st, err := file.OpenReadOnly(filepath.Join(dir, "state"), file.ReadOnlyOptions{Owner: fsx.OwnerCurrentUser})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer st.Close()
-		m, err := fastcert.New(fastcert.WithStore(st))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer m.Shutdown(t.Context())
-		s, err := m.GetSettings(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
 	run := func(cmd, id string, settings ...string) {
 		t.Helper()
 		args := []string{cmd, "--path", dir, "--config", config, "--no-dotenv", "--quiet"}
@@ -137,11 +98,11 @@ func TestCLIPreservesOmittedSettingsAndResetsExplicitFields(t *testing.T) {
 		}
 	}
 	run("run", "preserve.test")
-	if got := get(); !reflect.DeepEqual(got, before) {
+	if got := readSettings(t, stateDir); !reflect.DeepEqual(got, before) {
 		t.Fatalf("implicit CLI config changed persisted settings: got DNS timing %d/%d/%d stack %s mode %s", got.PropagationTimeoutSeconds, got.PollingIntervalSeconds, got.PropagationDelaySeconds, got.NetworkStack, got.PropagationMode)
 	}
 	run("renew", "preserve.test", "--force")
-	if got := get(); !reflect.DeepEqual(got, before) {
+	if got := readSettings(t, stateDir); !reflect.DeepEqual(got, before) {
 		t.Fatal("implicit renewal changed persisted config or version")
 	}
 	// Explicit zero and auto reset only the named fields. Empty resolver list
@@ -150,7 +111,7 @@ func TestCLIPreservesOmittedSettingsAndResetsExplicitFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("run", "reset-only.test", "--dns.delay=0s", "--network-stack=auto")
-	got := get()
+	got := readSettings(t, stateDir)
 	if got.NetworkStack != fastcert.NetworkStackAuto || got.PropagationMode != fastcert.DNSPropagationDelayOnly ||
 		got.PropagationTimeoutSeconds != 91 || got.PollingIntervalSeconds != 7 || got.PropagationDelaySeconds != 15 ||
 		len(got.RecursiveNameservers) != 0 || got.ConfigVersion == before.ConfigVersion {

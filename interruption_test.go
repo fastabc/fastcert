@@ -3,6 +3,7 @@ package fastcert
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,14 +23,11 @@ type interruptionStore struct {
 }
 
 func (s *interruptionStore) Apply(ctx context.Context, changes []objstore.Change) (int64, error) {
-	for _, ch := range changes {
-		if ch.Delete || ch.CheckOnly || ch.Object.Key.Kind != CollOperations {
-			continue
-		}
-		var op Operation
-		if err := unmarshalJSON(ch.Object.Data, &op); err != nil {
-			return 0, err
-		}
+	ops, err := changedOperations(changes)
+	if err != nil {
+		return 0, err
+	}
+	for _, op := range ops {
 		if op.State == s.target && s.tripped.CompareAndSwap(false, true) {
 			select {
 			case s.entered <- op:
@@ -68,7 +66,7 @@ func TestCancelledCheckpointsBecomeDurableFailures(t *testing.T) {
 			}
 			if target == StateDeploying {
 				m.deployHook = func(_ context.Context, r DeployRequest) (DeployReceipt, error) {
-					return DeployReceipt{OperationID: r.OperationID, Generation: r.Generation, SHA256Fingerprint: r.Bundle.Info.SHA256Fingerprint}, nil
+					return exactReceipt(r), nil
 				}
 			}
 			configureTestCert(t, m, "interrupt", true)
@@ -129,7 +127,7 @@ func TestSynchronousCancelAfterReceiptPreservesCandidate(t *testing.T) {
 		if calls == 1 {
 			m.Broker().Cancel(r.CertID, r.OperationID)
 		}
-		return DeployReceipt{OperationID: r.OperationID, Generation: r.Generation, SHA256Fingerprint: r.Bundle.Info.SHA256Fingerprint}, nil
+		return exactReceipt(r), nil
 	}))
 	configureTestCert(t, m, "interrupt", true)
 	op, err := m.Issue(t.Context(), "interrupt", IssueOptions{})
@@ -162,19 +160,11 @@ func (s *uncertainCommitStore) Apply(ctx context.Context, changes []objstore.Cha
 	if target == "" {
 		target = StateAdopted
 	}
-	matched := false
-	for _, ch := range changes {
-		if ch.Delete || ch.CheckOnly || ch.Object.Key.Kind != CollOperations {
-			continue
-		}
-		var op Operation
-		if err := unmarshalJSON(ch.Object.Data, &op); err != nil {
-			return 0, err
-		}
-		if op.State == target {
-			matched = true
-		}
+	ops, err := changedOperations(changes)
+	if err != nil {
+		return 0, err
 	}
+	matched := slices.ContainsFunc(ops, func(op Operation) bool { return op.State == target })
 	rev, err := s.Store.Apply(ctx, changes)
 	if err == nil && matched && s.lost.CompareAndSwap(false, true) {
 		if s.onLost != nil {

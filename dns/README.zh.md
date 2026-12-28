@@ -2,7 +2,7 @@
 
 本文档汇总 `fastcert` 根模块、`dns/prop`、`dns/libdns`（含物理隔离重型子模块）及 `dns/lego` 各自支持的 DNS-01 提供商与传播探测组件，并附实测剥离后二进制体积增量。
 
-证书[标签](../docs/cookbook/management.zh.md#证书标签)是公开路由信息。DNS 凭据须单独存储，通过 `dns_credential_id` 引用。共享 Manager 的 HTTPS 证书源无需 DNS 构建标签。
+证书[标签](../docs/cookbook/management.zh.md#证书标签)是公开元数据，证书写入者可修改。DNS 凭据须单独存储，通过 `dns_credential_id` 引用。共享 Manager 的 HTTPS 证书源无需 DNS 构建标签。
 
 > **测量口径：** Go 1.27.5、`darwin/arm64`、`go build -ldflags="-s -w"`，在调用链中实际引用 `Present`/`CleanUp` 或 `AppendRecords`/`DeleteRecords` 以防止死代码消除。全部增量均基于已链接 `net/http`、`crypto/tls`、`encoding/json` 与 `libdns v1.1.1` 的真实基线（`6.04 MiB`）计算。多厂商合并打包会复用标准库与 `miekg/dns`，实际总增量小于单项相加。
 
@@ -27,7 +27,7 @@
 | `namecheap` | **`+168.6 KB`** | `+1.40 MiB`（`+1,437.4 KB`） | 约 **8.5×** 更小 |
 | 默认合集 | 26 家合计 **`+1.82 MiB`** | 精选 8 家合计 **`+5.04 MiB`** | 超 3 倍厂商数，体积仅约 36% |
 
-以下体积、导入数量为历史单驱动隔离测量，用于选型对比，实际体积取决于所选模块和编译参数。v0.3.5 候选依赖更新至 miekg/dns v1.1.74、OracleCloud v1.2.0；版本/体积列保留原始测量值，当前 Go floor 以 go.mod 为准。
+以下体积、导入数量为历史单驱动隔离测量，用于选型对比，实际体积取决于所选模块和编译参数。v0.3.5 依赖更新至 miekg/dns v1.1.74、OracleCloud v1.2.0；版本/体积列保留原始测量值，当前 Go floor 以 go.mod 为准。
 
 ---
 
@@ -41,7 +41,7 @@ Google Cloud DNS 只接受**服务账号 JSON 内容**（不接受任意宿主�
 
 - `fastcert.DNSProvider`（`Present`、`CleanUp`）
 - 可选扩展接口：`DNSCleanupProvider`、`DNSStatefulProvider`、`DNSPropagationProvider`、`DNSPropagator`
-- 注册与工具：`Manager.RegisterDNSProviderFactory`、`Manager.RegisterDNSProviderDescriptor`、`BuildDNSTarget`、`DNS01Value`
+- 注册与工具：`Manager.RegisterDNSProvider`（原子注册工厂与描述）、`Manager.RegisterDNSProviderFactory`、`Manager.RegisterDNSProviderDescriptor`、`BuildDNSTarget`、`DNS01Value`
 
 适合已有自研 HTTP DNS 客户端、追求极致二进制体积与零外部依赖的场景。
 
