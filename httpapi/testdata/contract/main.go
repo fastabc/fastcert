@@ -61,6 +61,25 @@ func main() {
 	}, func(map[string]string) (fastcert.DNSProvider, error) { return offlineZonedDNS{}, nil }); err != nil {
 		log.Fatal(err)
 	}
+	if err = m.RegisterDNSProvider(fastcert.DNSProviderDescriptor{
+		Name:         "offline-auto-zoned",
+		DisplayName:  "Offline auto-zoned fixture",
+		RequiresZone: true,
+		AutoZone:     true,
+		Fields: []fastcert.DNSCredentialField{
+			{Key: "token", Label: "Token", Secret: true, Required: true, Description: "Offline zoned synthetic credential"},
+		},
+	}, func(map[string]string) (fastcert.DNSProvider, error) { return offlineZonedDNS{auto: true}, nil }); err != nil {
+		log.Fatal(err)
+	}
+	if err = m.RegisterDNSProvider(fastcert.DNSProviderDescriptor{
+		Name: "offline-fixed-zone", DisplayName: "Offline host-fixed zone fixture", RequiresZone: true,
+		Fields: []fastcert.DNSCredentialField{{Key: "token", Label: "Token", Secret: true, Required: true}},
+	}, func(map[string]string) (fastcert.DNSProvider, error) {
+		return offlineZonedDNS{fixed: "example.test"}, nil
+	}); err != nil {
+		log.Fatal(err)
+	}
 	_, err = m.UpsertCertificate(context.Background(), fastcert.CertificateRecord{ID: "contract-failed", CA: fastcert.CASelfSigned, Domains: []string{"failed.example"}, Enabled: true})
 	if err != nil {
 		log.Fatal(err)
@@ -163,12 +182,32 @@ func (offlineDNS) CleanUp(context.Context, fastcert.DNSTarget) error {
 	return fastcert.ErrDNSUnavailable
 }
 
-type offlineZonedDNS struct{ offlineDNS }
+type offlineZonedDNS struct {
+	offlineDNS
+	fixed string
+	auto  bool
+}
+
+func (d offlineZonedDNS) DefaultZone() string { return d.fixed }
 
 func (offlineZonedDNS) ExactCleanup() bool { return false }
 
-func (offlineZonedDNS) PrepareTarget(target fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+func (d offlineZonedDNS) PrepareTarget(ctx context.Context, target fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+	if err := ctx.Err(); err != nil {
+		return fastcert.DNSTarget{}, err
+	}
 	zone := strings.ToLower(strings.TrimSpace(target.Zone))
+	if zone == "" && d.auto {
+		for _, candidate := range []string{"sub.example.test", "auth.example.test", "example.test", "other.test"} {
+			if target.EffectiveFQDN == candidate+"." || strings.HasSuffix(target.EffectiveFQDN, "."+candidate+".") {
+				zone = candidate
+				break
+			}
+		}
+		if zone == "" {
+			return fastcert.DNSTarget{}, &fastcert.DiagnosticError{Detail: "libdns: no managed DNS zone matches challenge owner", Err: fastcert.ErrValidation}
+		}
+	}
 	if zone == "" {
 		return fastcert.DNSTarget{}, &fastcert.DiagnosticError{Detail: "libdns: explicit DNS zone is required", Err: fastcert.ErrValidation}
 	}

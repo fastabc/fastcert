@@ -130,3 +130,60 @@ func TestPreflightNamedRecordUsesIndependentReadRoute(t *testing.T) {
 		t.Fatalf("outer route preflight: %d", w.Code)
 	}
 }
+
+type apiAutoZone struct {
+	dryDNS
+	prepared int
+}
+
+func (*apiAutoZone) ExactCleanup() bool { return false }
+func (p *apiAutoZone) PrepareTarget(ctx context.Context, target fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+	if err := ctx.Err(); err != nil {
+		return fastcert.DNSTarget{}, err
+	}
+	p.prepared++
+	if target.Zone == "" {
+		target.Zone = "example.test"
+	}
+	return target, nil
+}
+
+func TestNativeDNSAutoZoneProjection(t *testing.T) {
+	m, err := fastcert.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &apiAutoZone{}
+	if err := m.RegisterDNSProvider(fastcert.DNSProviderDescriptor{
+		Name: "auto", RequiresZone: true, AutoZone: true,
+	}, func(map[string]string) (fastcert.DNSProvider, error) { return p, nil }); err != nil {
+		t.Fatal(err)
+	}
+	h := httpapi.NewHandler(httpapi.Config{Manager: m})
+	w := request(h, "GET", "/dns/providers", "", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"requires_zone":true`) || !strings.Contains(w.Body.String(), `"auto_zone":true`) {
+		t.Fatalf("provider capabilities missing: status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = request(h, "POST", "/certificates/preflight", `{"domains":["*.example.test"],"ca":"letsencrypt","challenge_type":"dns-01","dns_provider":"auto"}`, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("preflight failed: status=%d body=%s", w.Code, w.Body.String())
+	}
+	var items []fastcert.PreflightItem
+	if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, item := range items {
+		if item.Check != "dns_zone" {
+			continue
+		}
+		count++
+		if item.Status != fastcert.PreflightStatusOK || len(item.DNSZones) != 1 ||
+			item.DNSZones[0] != (fastcert.DNSZoneResult{Identifier: "*.example.test", Zone: "example.test", EffectiveFQDN: "_acme-challenge.example.test."}) {
+			t.Fatalf("incorrect zone contract: %+v", item)
+		}
+	}
+	if count != 1 || p.prepared != 1 || strings.Contains(w.Body.String(), "preflight.check") || strings.Contains(w.Body.String(), "key_auth") {
+		t.Fatalf("preflight projection repeated or contains internal challenge material: count=%d prepared=%d", count, p.prepared)
+	}
+}

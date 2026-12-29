@@ -3,9 +3,9 @@ module github.com/fastabc/fastcert/dns/libdns/googleclouddns
 go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.3.5
-	github.com/fastabc/fastcert/dns/libdns v0.3.5
-	github.com/fastabc/fastkit v0.3.5
+	github.com/fastabc/fastcert v0.3.7
+	github.com/fastabc/fastcert/dns/libdns v0.3.7
+	github.com/fastabc/fastkit v0.3.7
 	github.com/libdns/googleclouddns v1.2.0
 	github.com/libdns/libdns v1.1.1
 )

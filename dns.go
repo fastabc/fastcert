@@ -44,13 +44,24 @@ func DNS01Value(keyAuth string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+// normalizeDNSRouteName canonicalizes presentation, not domain matching:
+// retain malformed labels (including the DNS root) so they are rejected,
+// never silently interpreted as a request for automatic discovery.
+func normalizeDNSRouteName(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "." {
+		return s
+	}
+	return strings.TrimSuffix(s, ".")
+}
+
 // BuildDNSTarget computes the canonical DNS-01 target FQDN, optional CNAME target,
 // and TXT value for a domain identifier.
 func BuildDNSTarget(identifier, keyAuth, zone, cnameTarget string, ttl int) DNSTarget {
 	clean := strings.TrimPrefix(domainmatch.NormalizeDomain(identifier), "*.")
 	fqdn := "_acme-challenge." + clean + "."
 	effective := fqdn
-	if c := domainmatch.NormalizeDomain(cnameTarget); c != "" {
+	if c := normalizeDNSRouteName(cnameTarget); c != "" {
 		effective = c + "."
 	}
 	if ttl <= 0 {
@@ -65,7 +76,7 @@ func BuildDNSTarget(identifier, keyAuth, zone, cnameTarget string, ttl int) DNST
 		Token:         token,
 		KeyAuth:       keyAuth,
 		Value:         DNS01Value(keyAuth),
-		Zone:          domainmatch.NormalizeDomain(zone),
+		Zone:          normalizeDNSRouteName(zone),
 		TTL:           ttl,
 	}
 }
@@ -99,6 +110,8 @@ type resolvedDNSProvider struct {
 	name              string
 	credentialVersion string
 	stateful          bool
+	requiresZone      bool
+	autoZone          bool
 }
 
 func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, credentialID string) (resolvedDNSProvider, error) {
@@ -144,7 +157,8 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 	if sp, ok := prov.(DNSStatefulProvider); ok {
 		stateful = sp.StatefulOnly()
 	}
-	return resolvedDNSProvider{provider: prov, name: key, credentialVersion: version, stateful: stateful}, nil
+	return resolvedDNSProvider{provider: prov, name: key, credentialVersion: version, stateful: stateful,
+		requiresZone: desc != nil && desc.RequiresZone, autoZone: desc != nil && desc.AutoZone}, nil
 }
 
 // A typed nil returned through the provider interface is not a usable driver.

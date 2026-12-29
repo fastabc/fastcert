@@ -58,6 +58,9 @@ func (r *DNSRegistry) register(desc DNSProviderDescriptor, factory DNSProviderFa
 	if desc.Name == "" {
 		return fmt.Errorf("%w: descriptor name is required", ErrValidation)
 	}
+	if desc.AutoZone && !desc.RequiresZone {
+		return fmt.Errorf("%w: auto zone requires a zone-based DNS provider", ErrValidation)
+	}
 	names := map[string]bool{desc.Name: true}
 	for i, alias := range desc.Aliases {
 		alias = normalizeProviderName(alias)

@@ -75,13 +75,18 @@ func validateACMESyntax(c Config, origins Origins) error {
 		}
 	case fastcert.ChallengeTLSALPN01:
 	case fastcert.ChallengeDNS01:
-		zones, _, e := fastcert.NormalizeTargets([]string{a.DNSZone}, nil)
-		if e != nil || len(zones) != 1 || zones[0] != a.DNSZone || strings.Contains(a.DNSZone, "*") {
-			return errors.New("https: DNS-01 requires an explicit canonical dns_zone")
-		}
-		for _, host := range hosts {
-			if host != a.DNSZone && !strings.HasSuffix(host, "."+a.DNSZone) {
-				return errors.New("https: every ACME domain must belong to the configured DNS zone")
+		// The shared libdns provider discovers the authoritative zone for
+		// each challenge if no explicit override was supplied. Syntax validation
+		// remains offline, and an override must cover all configured hosts.
+		if a.DNSZone != "" {
+			zones, _, e := fastcert.NormalizeTargets([]string{a.DNSZone}, nil)
+			if e != nil || len(zones) != 1 || zones[0] != a.DNSZone || strings.Contains(a.DNSZone, "*") {
+				return errors.New("https: invalid canonical dns_zone override")
+			}
+			for _, host := range hosts {
+				if host != a.DNSZone && !strings.HasSuffix(host, "."+a.DNSZone) {
+					return errors.New("https: every ACME domain must belong to the configured DNS zone")
+				}
 			}
 		}
 		if !supportedServingDNS(a.DNSProvider) || !filepath.IsAbs(a.DNSCredentialsFile) {

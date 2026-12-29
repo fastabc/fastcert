@@ -18,6 +18,8 @@ Certificate [labels](../docs/cookbook/management.md#certificate-labels) are publ
 
 The binary-size and import-count tables below are historical isolated-provider measurements; actual sizes depend on the selected modules and build flags. v0.3.5 uses miekg/dns v1.1.74 and OracleCloud v1.2.0. Version and size measurements below retain their historical provenance; current Go floors follow go.mod.
 
+In v0.3.7, provider descriptors expose `RequiresZone` (JSON `requires_zone`) and `AutoZone` (JSON `auto_zone`) separately: libdns needs a real authoritative zone but supports discovery when no explicit value is configured. The six isolated cloud drivers and registry use the same adapter capabilities. The acme-dns and DuckDNS adapters remain explicit-zone-only because their provider-specific routing cannot be inferred safely from SOA. Non-mutating preflight reports each resolved challenge owner and authoritative zone; discovery errors prompt the operator to specify the actual zone. If an explicit zone or configured CNAME delegation is supplied it takes precedence. Discovery does not guess the last two labels, and identifying a zone does not prove permission to write a record.
+
 For Tencent Cloud DNSPod (`tencentcloud`, aliases `tencent_cloud` and `dnspod`), the built-in adapter applies a minimum TXT TTL of 600 seconds during target preparation and record creation. Higher TTLs are preserved. The propagation timeout is configured separately.
 
 Google Cloud DNS requires **service-account JSON content**, not an arbitrary host path, or an empty credential for Application Default Credentials (ADC). The isolated adapter bridges the upstream file-only interface with an owner-only temporary file during each synchronous operation and removes it on return. Abrupt process termination can leave a temporary file; use a protected runtime temp location and normal host credential hygiene. The upstream driver still cannot guarantee cancellation of its background zone discovery.
@@ -53,7 +55,7 @@ Use this directly when you already maintain a custom DNS HTTP client and want ze
 
 Import module: `github.com/fastabc/fastcert/dns/libdns` (`go 1.26.0`).
 Build tags: `-tags dns_<name>` for a single provider, or `-tags all_dns` for all 26 (`+1.82 MiB` combined).  
-Adapters use `RecordAppender` / `RecordDeleter` to target one exact TXT value, not the sibling record set. Supply the actual authoritative zone explicitly (`dns_zone` / CLI `--dns.zone`, or adapter `WithZone`); no last-two-label guess. Only the RFC 2136 constructor currently opts into verified restart cleanup: its pinned implementation deletes the exact TXT value, confirmed against a private, TSIG-authenticated authoritative fixture. Do not assume that Cloudflare, TencentCloud or other drivers have that capability. A host may use `WithExactCleanup()` only when it has verified the driver's exact, idempotent deletion and error reporting.
+Adapters use `RecordAppender` / `RecordDeleter` to target one exact TXT value, not the sibling record set. Leave the certificate zone empty for automatic discovery, or use an explicit authoritative zone (`dns_zone` / CLI `--dns.zone`, or adapter `WithZone`). The manager prepares and checkpoints the exact resolved target before any write. Direct hosts must retain the result of `PrepareTarget(ctx, target)` for both Present and CleanUp; deletion never re-discovers a target. Only the RFC 2136 constructor currently opts into verified restart cleanup: its pinned implementation deletes the exact TXT value, confirmed against a private, TSIG-authenticated authoritative fixture. Do not assume that Cloudflare, TencentCloud or other drivers have that capability. A host may use `WithExactCleanup()` only when it has verified the driver's exact, idempotent deletion and error reporting.
 
 | # | Provider | Build Tag | Version | Size Delta | 3p Pkgs | Aliases |
 | ---: | :--- | :--- | :--- | ---: | ---: | :--- |
@@ -150,9 +152,13 @@ Native management `GET /dns/providers` returns only registered descriptors, thei
 
 Providers not built into `dns/libdns` (or `dns/lego`) can be registered at startup without modifying FastCert.
 
+**Custom adapter upgrade:** Implementations of the former context-free `DNSCleanupProvider.PrepareTarget(target)` must now accept `context.Context`. Add a compile-time interface assertion and use `WithExplicitZone()` with a raw descriptor (`RequiresZone: true, AutoZone: false`) if the custom adapter cannot discover its routing.
+
+For an embedded host with split DNS, `clibdns.WithZoneResolver` allows a trusted context-aware resolver to supply a verified authoritative zone. The default uses configured system recursive resolvers (not a public fallback); on a platform with unavailable or unsuitable resolver configuration, use an explicit zone. Existing delegated CNAME owners must be configured explicitly: discovery does not follow an unconfigured alias and never changes the effective record owner. Where the driver offers `ZoneLister`, discovery confirms that the resolved zone appears in its read-only listing; this is not a proof that updates are permitted. If the driver cannot list zones (for example a restricted credential or incomplete vendor pagination), explicitly specify the zone. A host-configured fixed `WithZone` default also takes precedence over discovery; a certificate's explicit zone wins over that default.
+
 ### Option 1: Wrap Any `libdns v1.x` Provider
 
-Install the driver in your application module (for example `github.com/libdns/ovh`), wrap it with `clibdns.NewProvider`, and register its factory and descriptor together on `Manager`. Descriptors drive native UI and server validation. Specify the actual authoritative DNS zone (certificate configuration or `WithZone`); the adapter does not guess the last two labels:
+Install the driver in your application module (for example `github.com/libdns/ovh`), wrap it with `clibdns.NewProvider`, and register its factory and descriptor together on `Manager`. Descriptors drive native UI and server validation. The adapter discovers a zone when not specified, or uses a certificate zone or `WithZone` override; it does not guess the last two labels:
 
 ```go
 package main
@@ -182,7 +188,7 @@ func registerOVH(mgr *fastcert.Manager) error {
 			ConsumerKey:       creds["consumer_key"],
 		})
 	}
-	return mgr.RegisterDNSProvider(desc, factory)
+	return mgr.RegisterDNSProvider(clibdns.Describe(desc), factory)
 }
 ```
 

@@ -52,7 +52,7 @@ type CLIConfig struct {
 type DNSCLIConfig struct {
 	Provider        string        `json:"provider" desc:"DNS-01 provider name or alias (e.g. cloudflare, alidns, route53, manual)"`
 	CredentialID    string        `json:"credential_id" desc:"Stored DNS credential record ID in local state store"`
-	Zone            string        `json:"zone" desc:"Explicit DNS zone override"`
+	Zone            string        `json:"zone" desc:"Authoritative DNS zone; omit only when the provider supports discovery or has a fixed zone"`
 	CNAMETarget     string        `json:"cname_target" desc:"Delegated _acme-challenge CNAME target"`
 	PropagationMode string        `json:"propagation_mode" default:"authoritative_only" fc:"oneof=authoritative_only|authoritative_and_recursive|delay_only" desc:"DNS-01 TXT propagation check mode"`
 	Resolvers       []string      `json:"resolvers" desc:"Custom recursive DNS resolvers (host or host:port)"`

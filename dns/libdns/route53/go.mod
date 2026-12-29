@@ -3,8 +3,8 @@ module github.com/fastabc/fastcert/dns/libdns/route53
 go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.3.5
-	github.com/fastabc/fastcert/dns/libdns v0.3.5
+	github.com/fastabc/fastcert v0.3.7
+	github.com/fastabc/fastcert/dns/libdns v0.3.7
 	github.com/libdns/route53 v1.6.3
 )
 
@@ -24,7 +24,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.52.0 // indirect
 	github.com/aws/smithy-go v1.28.9 // indirect
-	github.com/fastabc/fastkit v0.3.5 // indirect
+	github.com/fastabc/fastkit v0.3.7 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/libdns/acmedns v0.5.0 // indirect
 	github.com/libdns/alidns v1.0.7 // indirect

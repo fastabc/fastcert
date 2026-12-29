@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
 
 # Pin a specific version and custom install directory
-curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.0 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.7 --dir /usr/local/bin
 ```
 
 Supported flags / env vars in [`get.sh`](../../get.sh): `--full` / `--lite` (`FASTCERT_VARIANT`), `--version` (`FASTCERT_VERSION`), `--dir` (`FASTCERT_INSTALL_DIR`), `--base-url` (`FASTCERT_RELEASE_BASE_URL` for private mirrors).
@@ -35,24 +35,24 @@ Prebuilt archives for `linux`, `darwin`, and `windows` (`amd64` / `arm64`) are p
 
 ### Build from Source
 
-Run from the repository root with Go 1.27.5+, Python 3.11+ and Git. The candidate build uses a temporary module proxy and writes to the absolute output paths below. It works before the v0.3.5 tags are available.
+Run from the repository root with Go 1.27.5+, Python 3.11+ and Git. The candidate build uses a temporary module proxy and writes to the absolute output paths below. It works before the v0.3.7 tags are available.
 
 ```sh
 out="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -o "$out/fastcert" .
-python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
+python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -o "$out/fastcert" .
+python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
 "$out/fastcert" version
 "$out/fastcert-lite" version
 ```
 
 ### Install a published source version
 
-Use these commands once both the SDK and CLI v0.3.5 tags are published. Substitute `v0.3.0` for the previous release. After publication, `make build-cli VERSION=v0.3.5` also works from the matching checkout.
+Use these commands once both the SDK and CLI v0.3.7 tags are published. Substitute `v0.3.5` for the previous release. After publication, `make build-cli VERSION=v0.3.7` also works from the matching checkout.
 
 ```sh
-go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.5
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
 # Or install Lite instead
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.5
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
 ```
 
 Release archives carry the stamped version. A plain Go source install may display `dev` in the CLI; `go version -m $(command -v fastcert)` reports its actual module version.
@@ -78,7 +78,7 @@ fastcert dns env cloudflare >> .env
 # Edit .env and fill in CLOUDFLARE_DNS_API_TOKEN
 
 # Obtain apex + wildcard certificate (automatically loads .env and process env)
-fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare --dns.zone example.com
+fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare
 ```
 
 Or pass credentials inline via process environment (same ergonomics as `lego`):
@@ -87,6 +87,8 @@ Or pass credentials inline via process environment (same ergonomics as `lego`):
 CLOUDFLARE_DNS_API_TOKEN=your_token \
   fastcert --email ops@example.com --dns cloudflare --dns.zone example.com -d example.com -d '*.example.com' run
 ```
+
+Omit `--dns.zone` for discovery (first example), or supply it to override discovery (second example). Run `fastcert preflight` with the same configuration to inspect each resolved zone and challenge owner; if discovery fails, specify the actual authoritative zone.
 
 ### 2. Standalone HTTP-01 & TLS-ALPN-01
 
@@ -193,7 +195,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 Internal ACME accounts, crash-safe order checkpoints, archived bundle versions (default 20 per certificate), run history, and saved DNS credentials live in `<path>/state` (a `0700` `fastkit/objstore/file` Snapshot+WAL store with exclusive directory locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry. For full `objstore` and `publisher` layout and recovery contracts, see [docs/cookbook/storage.md](../../docs/cookbook/storage.md).
 
-In v0.3.5, `inspect --json` returns history under `operations`. After an interrupted rollback, compare deployed files with the recorded operation and current generation. Use `fastcert reset <id>` only after reconciling the external result and deciding to abandon the operation. Reset does not undo file writes.
+Since v0.3.5, `inspect --json` returns history under `operations`. After an interrupted rollback, compare deployed files with the recorded operation and current generation. Use `fastcert reset <id>` only after reconciling the external result and deciding to abandon the operation. Reset does not undo file writes.
 
 With the matching SDK, `list --json` and `inspect --json` include nonempty [certificate labels](../../docs/cookbook/management.md#certificate-labels). Manage these public routing values through the SDK or Web API. The CLI preserves existing labels and has no label flag.
 
@@ -331,7 +333,7 @@ See [dns/README.md](../../dns/README.md) for binary size benchmarks and library-
 | `--dns` | — | DNS-01 provider name, alias, or `manual` |
 | `--dns.cred` | — | Inline `key=value` DNS credential override (repeatable) |
 | `--dns.cred-id` | — | Saved DNS credential profile ID in the local state store |
-| `--dns.zone` / `--dns.cname-target` | — | Explicit DNS zone or delegated `_acme-challenge` CNAME target |
+| `--dns.zone` / `--dns.cname-target` | — | Optional authoritative-zone discovery override or explicit delegated `_acme-challenge` CNAME target |
 | `--dns.propagation-mode` | `authoritative_only` | `authoritative_only`, `authoritative_and_recursive`, `delay_only` |
 | `--dns.resolvers` | system | Custom recursive DNS resolvers (`host` or `host:port`) |
 | `--dns.timeout` / `--dns.interval` / `--dns.delay` | `120s` / `2s` / `15s` | DNS-01 propagation timing controls; nonnegative whole seconds, `0s` restores the server default |

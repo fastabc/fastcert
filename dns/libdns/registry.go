@@ -9,9 +9,24 @@ import (
 
 var registry fastcert.DNSRegistry
 
-// Register adds a descriptor and factory atomically, rejecting alias conflicts.
-// Built-in libdns adapters require an explicit authoritative DNS zone unless
-// constructed with WithZone, so RequiresZone is advertised automatically.
+// Describe applies the common libdns adapter capabilities to a descriptor.
+// Direct host registration and the built-in registry use this same metadata.
+func Describe(desc fastcert.DNSProviderDescriptor) fastcert.DNSProviderDescriptor {
+	desc.RequiresZone = true
+	switch strings.ToLower(strings.TrimSpace(desc.Name)) {
+	case "acmedns", "duckdns":
+		// These vendors can route writes by a credential account or a
+		// vendor-specific main domain independently of the DNS SOA zone.
+		desc.AutoZone = false
+	default:
+		desc.AutoZone = true
+	}
+	return desc
+}
+
+// Register adds a zone-based descriptor and factory, rejecting alias conflicts.
+// An external factory opts into discovery through AutoZone; enabling discovery
+// by provider name alone would misrepresent a WithExplicitZone factory.
 func Register(desc fastcert.DNSProviderDescriptor, factory fastcert.DNSProviderFactory) error {
 	desc.RequiresZone = true
 	return registry.Register(desc, factory)
@@ -20,7 +35,7 @@ func Register(desc fastcert.DNSProviderDescriptor, factory fastcert.DNSProviderF
 // mustRegister reports invalid built-in declarations immediately; unlike
 // user-supplied registration, these indicate programmer errors.
 func mustRegister(desc fastcert.DNSProviderDescriptor, factory fastcert.DNSProviderFactory) {
-	if err := Register(desc, factory); err != nil {
+	if err := Register(Describe(desc), factory); err != nil {
 		panic(err)
 	}
 }

@@ -3,18 +3,19 @@ module github.com/fastabc/fastcert/cmd/fastcert
 go 1.27.5
 
 require (
-	github.com/fastabc/fastcert v0.3.5
-	github.com/fastabc/fastcert/dns/libdns v0.3.5
-	github.com/fastabc/fastcert/dns/libdns/azure v0.3.5
-	github.com/fastabc/fastcert/dns/libdns/googleclouddns v0.3.5
-	github.com/fastabc/fastcert/dns/libdns/linode v0.3.5
-	github.com/fastabc/fastcert/dns/libdns/netlify v0.3.5
-	github.com/fastabc/fastcert/dns/libdns/oraclecloud v0.3.5
-	github.com/fastabc/fastcert/dns/libdns/route53 v0.3.5
-	github.com/fastabc/fastcert/dns/prop v0.3.5
-	github.com/fastabc/fastcert/issuer/acmex v0.3.5
+	github.com/fastabc/fastcert v0.3.7
+	github.com/fastabc/fastcert/dns/libdns v0.3.7
+	github.com/fastabc/fastcert/dns/libdns/azure v0.3.7
+	github.com/fastabc/fastcert/dns/libdns/googleclouddns v0.3.7
+	github.com/fastabc/fastcert/dns/libdns/linode v0.3.7
+	github.com/fastabc/fastcert/dns/libdns/netlify v0.3.7
+	github.com/fastabc/fastcert/dns/libdns/oraclecloud v0.3.7
+	github.com/fastabc/fastcert/dns/libdns/route53 v0.3.7
+	github.com/fastabc/fastcert/dns/prop v0.3.7
+	github.com/fastabc/fastcert/issuer/acmex v0.3.7
 	github.com/fastabc/fastconf v1.11.0
-	github.com/fastabc/fastkit v0.3.5
+	github.com/fastabc/fastkit v0.3.7
+	github.com/libdns/libdns v1.1.1
 )
 
 require (
@@ -87,7 +88,6 @@ require (
 	github.com/libdns/hetzner v1.0.0 // indirect
 	github.com/libdns/huaweicloud v1.0.1 // indirect
 	github.com/libdns/ionos v1.3.0 // indirect
-	github.com/libdns/libdns v1.1.1 // indirect
 	github.com/libdns/linode v0.5.0 // indirect
 	github.com/libdns/namecheap v1.0.0 // indirect
 	github.com/libdns/namesilo v1.1.1 // indirect

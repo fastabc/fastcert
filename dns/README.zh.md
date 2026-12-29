@@ -35,6 +35,8 @@
 
 Google Cloud DNS 只接受**服务账号 JSON 内容**（不接受任意宿主文件路径），或空凭据以使用 Application Default Credentials（ADC）。隔离驱动在每次同步操作期间用仅所有者可读写的短期文件桥接上游接口，返回时清理。进程被强制终止仍可能留下临时文件，应使用受保护的运行时临时目录。上游的后台 zone discovery 暂不能保证取消。
 
+v0.3.7 将描述符的 `RequiresZone`（JSON `requires_zone`）和 `AutoZone`（JSON `auto_zone`）分开表达：libdns 实际写入必须有权威区，但未显式配置时可自动发现。六个独立云驱动的描述符与注册表统一。acme-dns 与 DuckDNS 因厂商自身的路由语义不能由 SOA 安全推断，保留显式 Zone 模式。无写入的预检逐域名展示挑战记录和解析出的权威区；发现错误时提示手工指定。显式 Zone/CNAME 委托优先，不靠截取最后两段猜测，发现权威区也不等同于已验证写权限。
+
 ## 1. `fastcert` 根模块 SPI（零依赖自定义提供商）
 
 根模块（`github.com/fastabc/fastcert`）不内置任何 DNS 厂商 SDK（`+0 KB`），仅提供抽象接口与辅助函数：
@@ -53,7 +55,7 @@ Google Cloud DNS 只接受**服务账号 JSON 内容**（不接受任意宿主�
 
 模块路径：`github.com/fastabc/fastcert/dns/libdns`（`go 1.26.0`）。
 构建标签：`-tags dns_<name>` 按需编译单家，或 `-tags all_dns` 启用全部 26 家（合并净增 **`+1.82 MiB`**）。  
-适配器使用 `RecordAppender` / `RecordDeleter`，操作单个确切 TXT 值而非整个记录组。必须明确真实权威 DNS zone（`dns_zone` / CLI `--dns.zone` 或 adapter `WithZone`），不猜测末两级。目前仅 RFC 2136 构造器显式启用跨进程精确清理：固定版本驱动在本地 TSIG 权威 DNS 夹具中验证了按 TXT 值删除且保留同名其他值。Cloudflare、腾讯云等不能因实现相同接口而获得这项资格；宿主核实驱动真正精确、幂等删除和正确报错后方可显式 `WithExactCleanup()`。
+适配器使用 `RecordAppender` / `RecordDeleter`，操作单个确切 TXT 值而非整个记录组。证书 Zone 留空即自动发现，也可用 `dns_zone` / CLI `--dns.zone` 或 adapter `WithZone` 显式指定实际权威区。Manager 在写入前保存解析得到的确切记录。直接使用适配器的宿主须保留 `PrepareTarget(ctx, target)` 返回值用于 Present 和 CleanUp；清理绝不重新发现目标。目前仅 RFC 2136 构造器显式启用跨进程精确清理：固定版本驱动在本地 TSIG 权威 DNS 夹具中验证了按 TXT 值删除且保留同名其他值。Cloudflare、腾讯云等不能因实现相同接口而获得这项资格；宿主核实驱动真正精确、幂等删除和正确报错后方可显式 `WithExactCleanup()`。
 
 | # | 提供商 | 构建标签 | 版本 | 净增量 | 3p 运行包 | 别名 |
 | ---: | :--- | :--- | :--- | ---: | ---: | :--- |
@@ -150,9 +152,13 @@ FastCert 提供三种构建模式：
 
 对于 `dns/libdns` 或 `dns/lego` 未内置的厂商，可在应用启动时直接注册，无需修改 FastCert 源码。
 
+**自定义适配器升级：** 原不带 Context 的 `DNSCleanupProvider.PrepareTarget(target)` 现在须接受 `context.Context`，建议保留编译期接口断言。若自定义驱动不能安全自动发现，则使用 `WithExplicitZone()` 与原始描述符（`RequiresZone: true, AutoZone: false`）。
+
+宿主使用 split DNS 时，可通过 `clibdns.WithZoneResolver` 注入可信、支持 context 的解析器，返回已验证的权威区。默认只使用系统配置的递归 DNS，不回退到公共 DNS；平台无法获得适用递归解析器时请显式指定。已有 CNAME 委托须配置目标：自动发现不会跟随未配置的 CNAME，也不会改变实际记录名。对于支持 `ZoneLister` 的驱动，自动发现会确认该 Zone 出现在只读列表中，但这并不证明写权限。凭据无列举权限或厂商列表分页不完整时，显式指定 Zone 即可避免依赖列表。宿主固定 `WithZone` 默认值优先于自动发现，证书显式 Zone 优先于宿主默认值。
+
 ### 方式一：接入任意 `libdns v1.x` 提供商
 
-在业务模块中引入对应驱动（例如 `github.com/libdns/ovh`），使用 `clibdns.NewProvider` 包装后向 `Manager` 同时注册工厂和表单描述。描述供原生 UI/服务端验证共用；须指定实际权威 DNS zone（证书配置或 `WithZone`），不自动猜测最后两段：
+在业务模块中引入对应驱动（例如 `github.com/libdns/ovh`），使用 `clibdns.NewProvider` 包装后向 `Manager` 同时注册工厂和表单描述。描述供原生 UI/服务端验证共用；适配器默认自动发现权威 Zone，也允许证书配置或 `WithZone` 显式覆盖，不猜测最后两段：
 
 ```go
 package main
@@ -182,7 +188,7 @@ func registerOVH(mgr *fastcert.Manager) error {
 			ConsumerKey:       creds["consumer_key"],
 		})
 	}
-	return mgr.RegisterDNSProvider(desc, factory)
+	return mgr.RegisterDNSProvider(clibdns.Describe(desc), factory)
 }
 ```
 

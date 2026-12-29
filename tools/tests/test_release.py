@@ -130,7 +130,7 @@ class PublicationTest(unittest.TestCase):
         self.bundle.mkdir()
         self.commit = "a" * 40
         self.info = {"version": VERSION, "commit": self.commit, "prerelease": False,
-                     "sdk": {"title": VERSION + " (SDK)", "tag": VERSION},
+                     "sdk": {"title": VERSION, "tag": VERSION},
                      "cli": {"title": VERSION + " (CLI)", "tag": "cmd/fastcert/" + VERSION}}
         self.bodies = {"sdk": "SDK note\n", "cli": "CLI note\n"}
         (self.bundle / "SDK.md").write_text(self.bodies["sdk"], encoding="utf-8")
@@ -307,7 +307,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("Changed later", release.notes(self.root, VERSION, "sdk", "HEAD"))
         stable = release.metadata(self.root, VERSION, self.commit)
         prerelease = release.metadata(self.root, VERSION + "-alpha.1", self.commit)
-        self.assertEqual(stable["sdk"]["title"], VERSION + " (SDK)")
+        self.assertEqual(stable["sdk"]["title"], VERSION)
         self.assertEqual(stable["cli"]["title"], VERSION + " (CLI)")
         self.assertTrue(stable["cli"]["latest"])
         self.assertFalse(stable["sdk"]["latest"])

@@ -16,9 +16,16 @@ import (
 )
 
 type captureChallenge struct {
-	target fastcert.DNSTarget
-	err    error
+	target  fastcert.DNSTarget
+	err     error
+	prepare func(context.Context, fastcert.DNSTarget) (fastcert.DNSTarget, error)
 }
+
+func (d *captureChallenge) PrepareTarget(ctx context.Context, t fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+	return d.prepare(ctx, t)
+}
+
+func (d *captureChallenge) ExactCleanup() bool { return false }
 
 func (d *captureChallenge) Present(_ context.Context, t fastcert.DNSTarget) error {
 	d.target = t
@@ -33,7 +40,24 @@ func TestACMEDNSAdapter(t *testing.T) {
 	driver := &captureChallenge{}
 	guard := servingDNSDriver{driver}
 	tgt := fastcert.DNSTarget{FQDN: "_acme-challenge.control.example.test.", Value: "fixture-token", Zone: "example.test", TTL: 60}
-	tlsOK(t, guard.Present(t.Context(), tgt))
+	// Model a provider that selects the zone from an isolated resolver. The
+	// host must forward the original target/context, preserve the selected
+	// zone and normalize its TTL before the manager checkpoints the intent.
+	driver.prepare = func(ctx context.Context, got fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+		if ctx != t.Context() || got.Zone != "" || got.FQDN != tgt.FQDN {
+			t.Fatal("host changed the unresolved target or context")
+		}
+		got.Zone = tgt.Zone
+		return got, nil
+	}
+	unresolved := tgt
+	unresolved.Zone = ""
+	prepared, err := guard.PrepareTarget(t.Context(), unresolved)
+	tlsOK(t, err)
+	if prepared.Zone != tgt.Zone || prepared.TTL != 600 || prepared.Value != tgt.Value {
+		t.Fatal("host changed the prepared target or lost the discovered zone")
+	}
+	tlsOK(t, guard.Present(t.Context(), prepared))
 	if driver.target.TTL != 600 || driver.target.Value != tgt.Value || driver.target.Zone != tgt.Zone {
 		t.Fatal("invalid publication")
 	}
@@ -42,10 +66,19 @@ func TestACMEDNSAdapter(t *testing.T) {
 		t.Fatal("cleanup changed TXT identity")
 	}
 	driver.err = errors.New("upstream credential=must-not-appear")
-	for _, e := range []error{guard.Present(t.Context(), tgt), guard.CleanUp(t.Context(), tgt)} {
+	driver.prepare = func(ctx context.Context, got fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+		return fastcert.DNSTarget{}, driver.err
+	}
+	_, prepareErr := guard.PrepareTarget(t.Context(), unresolved)
+	for _, e := range []error{prepareErr, guard.Present(t.Context(), tgt), guard.CleanUp(t.Context(), tgt)} {
 		if e == nil || strings.Contains(e.Error(), "credential") {
 			t.Fatal("provider error leaked")
 		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := guard.PrepareTarget(ctx, unresolved); !errors.Is(err, context.Canceled) {
+		t.Fatal("host lost discovery cancellation")
 	}
 }
 

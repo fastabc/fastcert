@@ -136,7 +136,9 @@ func (p *exactCleanupFixture) CleanUp(_ context.Context, t DNSTarget) error {
 
 func (*exactCleanupFixture) ExactCleanup() bool { return true }
 
-func (*exactCleanupFixture) PrepareTarget(t DNSTarget) (DNSTarget, error) { return t, nil }
+func (*exactCleanupFixture) PrepareTarget(_ context.Context, t DNSTarget) (DNSTarget, error) {
+	return t, nil
+}
 
 func (b *OperationBroker) hasActiveOperation(certID, operationID string) bool {
 	b.mu.Lock()

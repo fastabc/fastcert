@@ -164,6 +164,39 @@ func TestACMEAdoptionSealedPersistenceAndSingleWriter(t *testing.T) {
 	}
 }
 
+// Doctor reads a point-in-time encrypted snapshot. Even with a live writer,
+// a renewal becomes observable only to a newly opened diagnostic reader.
+func TestACMEDoctorSnapshotAcrossRenewal(t *testing.T) {
+	c, ca := localACMEFixture(t)
+	origins := testOrigins(t, testDNS)
+	open := func(serving bool) *acmeSource {
+		t.Helper()
+		src, err := newACME(c, origins, serving)
+		tlsOK(t, err)
+		t.Cleanup(src.Close)
+		return src
+	}
+	assertGeneration := func(src *acmeSource, want fastcert.CertificateBundle) {
+		t.Helper()
+		slot := src.slots[testDNS]
+		tlsOK(t, src.adopt(t.Context(), slot))
+		got := slot.current.Load()
+		if got == nil || got.generation != want.Generation || got.fingerprint != want.Info.SHA256Fingerprint {
+			t.Fatalf("doctor did not observe the certificate for generation %d", want.Generation)
+		}
+	}
+	writer := open(true)
+	id := acmeCertID(testDNS)
+	first := putACMEFixture(t, writer, c, ca, testDNS, id, 1, 201, 24*time.Hour)
+	reader := open(false)
+	second := putACMEFixture(t, writer, c, ca, testDNS, id, 2, 202, 48*time.Hour)
+
+	// Reader has not yet loaded a TLS slot: observing generation 1 is a
+	// property of the underlying snapshot, not a cached certificate.
+	assertGeneration(reader, first)
+	assertGeneration(open(false), second)
+}
+
 // A different identifier in a dedicated state directory must never be adopted,
 // overwritten, or renewed under a different host. This path cannot reach a CA.
 func TestACMERejectForeignStateBeforeIssuance(t *testing.T) {

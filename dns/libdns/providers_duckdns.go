@@ -22,6 +22,6 @@ func init() {
 			APIToken:       credential(creds, "api_token", "token"),
 			OverrideDomain: credential(creds, "override_domain"),
 			Resolver:       credential(creds, "resolver"),
-		})
+		}, WithExplicitZone())
 	})
 }

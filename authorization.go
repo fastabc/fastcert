@@ -131,8 +131,11 @@ func (run *flight) prepareDNS01Challenges(ctx context.Context, pending []pending
 				Err:    ErrChallengeUnavailable,
 			}
 		}
+		if err := run.assertOwnership(ctx); err != nil {
+			return cleanup, err
+		}
 		target := BuildDNSTarget(pa.auth.Identifier, pa.ch.KeyAuthorization, run.cert.DNSZone, run.cert.DNSCNAMETarget, 60)
-		rec, target, err := prepareDNSRecord(resolved, run.cert.DNSCredentialID, target)
+		rec, target, err := prepareDNSRecord(ctx, resolved, run.cert.DNSCredentialID, target)
 		if err != nil {
 			return cleanup, err
 		}

@@ -229,7 +229,7 @@ python3 tools/fastcert.py release push "$VERSION" --commit "$FULL_SHA" --compone
    artifact bundle. The publish job rechecks it and compares the notes against
    C, not new branch HEAD files. Manual dispatch verifies dry-run archives only,
    even on a tag ref; it does not create a publication bundle or Release.
-   SDK title: `vX.Y.Z (SDK)` (not Latest); CLI title: `vX.Y.Z (CLI)` (Latest
+   SDK title: `vX.Y.Z` (not Latest); CLI title: `vX.Y.Z (CLI)` (Latest
    only for stable versions). The release pages link to each other, and their
    version-specific notes use pinned source links. For the workflow, use
    `dist bundle --published` with the exact commit, version and two rendered

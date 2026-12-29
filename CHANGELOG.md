@@ -2,6 +2,20 @@
 
 [Release qualification](#release-qualification)
 
+## [v0.3.7] — 2026-12-29
+
+### SDK
+
+- **Foundation.** Upgrade all 15 Go modules to the published FastKit v0.3.7. The root stays on Go 1.25.5 with no third-party module other than FastKit; optional SDKs stay on Go 1.26.0. Do not install optional FastKit Geo or storage adapters just to update the root.
+- **DNS-01 zone discovery.** Supported libdns drivers default to authoritative zone discovery when the zone is omitted; an explicit certificate zone or adapter default wins. Provider metadata advertises zone requirements and auto-discovery separately; acme-dns and DuckDNS remain explicit-zone-only because their credential-bound routing differs from ordinary authoritative zones. Non-mutating preflight reports each resolved challenge owner and zone, and issuance persists the selected record identity before writing; restart cleanup never re-discovers a different zone. Missing, ambiguous or inconsistent results fail closed and allow a manual override.
+- **Custom DNS adapter API.** `DNSCleanupProvider.PrepareTarget(ctx, target)` now accepts a context for bounded discovery and cancellation. Host implementations of the former context-free method must update their signature and confirm the compile-time interface assertion (`var _ fastcert.DNSCleanupProvider = (*Provider)(nil)`) before upgrading; otherwise they will not participate in prepared-target or exact-cleanup handling.
+- **Lifecycle diagnostics.** Read-only file diagnostics hold a coherent snapshot even as leases expire or certificates renew. Reopening shows the state at the new open; watch synchronization must recover the current authoritative certificate view on reconnect. No storage migration is required.
+
+### CLI
+
+- **DNS configuration.** Provider discovery and preflight report whether the zone is automatically discoverable. Users can omit the zone by default for supported providers or specify the actual authoritative zone with `--dns.zone`. Match the CLI to the same-version SDK and DNS driver modules; do not mix a new source checkout with older published descriptors.
+- **Build and install.** Keep FastConf v1.11.0 and upgrade FastKit to v0.3.7. Full/Lite candidate builds and SDK consumption use the exact proposed cohort; actual CLI publication follows SDK verification. The SDK Release title is v0.3.7 and the CLI title is v0.3.7 (CLI).
+
 ## [v0.3.5] — 2026-12-28
 
 ### SDK
@@ -76,6 +90,6 @@ The CLI matrix supports Full and Lite across Linux, macOS and Windows on amd64 a
 
 ### Actual source and CLI publication (separate authorization)
 
-For future versions, select one explicit version and approved signed source commit; prepare and verify the candidate and its exact, non-empty SDK and CLI changelog sections before any tag is created. SDK tags go first as an atomic batch, followed by verified real source consumption, then the separate CLI trigger tag `cmd/fastcert/vX.Y.Z`. The release workflow verifies their common commit independently and uses the approved version's notes and verified archives. SDK Release title is `vX.Y.Z (SDK)` (not Latest); CLI title is `vX.Y.Z (CLI)` (Latest only for a stable version). Manual workflow dispatch does not publish.
+For future versions, select one explicit version and approved signed source commit; prepare and verify the candidate and its exact, non-empty SDK and CLI changelog sections before any tag is created. SDK tags go first as an atomic batch, followed by verified real source consumption, then the separate CLI trigger tag `cmd/fastcert/vX.Y.Z`. The release workflow verifies their common commit independently and uses the approved version's notes and verified archives. SDK Release title is `vX.Y.Z` (not Latest); CLI title is `vX.Y.Z (CLI)` (Latest only for a stable version). Manual workflow dispatch does not publish.
 
 The already published v0.2.0 followed the earlier dependency-ordered release process. Its tags legitimately point at different reviewed commits; the future shared-commit rules are not retroactive. Public tags are immutable: a failed upload can be retried with the same verified source and artifacts; a source correction after tag publication requires a new version. Do not retag, force push, or publish just because a candidate passes.

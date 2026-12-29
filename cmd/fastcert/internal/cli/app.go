@@ -349,12 +349,13 @@ Commands:
   version               Show CLI version and built-in provider count
 
 Quick Examples:
-  # 1. DNS-01 wildcard with Cloudflare (env var or .env with 'export ...')
-  fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare --dns.zone example.com
+  # 1. DNS-01 wildcard with automatic zone discovery (env var or .env with 'export ...')
+  fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare
 
   # 2. Generate a template and fill in the required credentials before running
   fastcert dns env alidns >> .env
-  fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns alidns --dns.zone example.com
+  fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns alidns
+  # Use --dns.zone example.com to override automatic discovery.
 
   # 3. Standalone HTTP-01 or TLS-ALPN-01
   fastcert run -m ops@example.com -d example.com --http
@@ -383,7 +384,7 @@ Key Flags:
   --domains, -d <name>      Domain SAN (repeatable or comma-separated)
   --ip <addr>               Public IP SAN (repeatable or comma-separated)
   --dns <provider>          DNS-01 provider (%d libdns providers + manual)
-  --dns.zone <zone>         Authoritative zone for libdns challenges
+  --dns.zone <zone>         Authoritative DNS zone; see fastcert dns info <provider> for discovery support
   --dns.cred <k=v>          Inline DNS credential override (repeatable)
   --http [--http.port :80]  Standalone HTTP-01 challenge listener
   --tls  [--tls.port :443]  Standalone TLS-ALPN-01 challenge listener

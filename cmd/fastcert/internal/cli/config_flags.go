@@ -131,7 +131,7 @@ func newFlagSpec(name string) *flagSpec {
 	fs.StringVar(&s.dnsProvider, "dns", "", "DNS-01 provider name or alias (e.g. cloudflare, alidns, route53, manual)")
 	fs.StringVar(&s.dnsCredID, "dns.cred-id", "", "Stored DNS credential profile ID")
 	fs.Var(&s.dnsCreds, "dns.cred", "Inline DNS credential key=value (repeatable, overrides env/.env)")
-	fs.StringVar(&s.dnsZone, "dns.zone", "", "Explicit DNS zone override")
+	fs.StringVar(&s.dnsZone, "dns.zone", "", "Authoritative DNS zone; omit only when the provider supports discovery or has a fixed zone")
 	fs.StringVar(&s.dnsCNAMETarget, "dns.cname-target", "", "Delegated _acme-challenge CNAME target")
 	fs.StringVar(&s.dnsPropMode, "dns.propagation-mode", "", "DNS propagation mode: authoritative_only, authoritative_and_recursive, delay_only")
 	fs.Var(&s.resolvers, "dns.resolvers", "Custom recursive DNS resolvers (repeatable or comma-separated)")

@@ -3,7 +3,7 @@ module github.com/fastabc/fastcert/dns/libdns
 go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.3.5
+	github.com/fastabc/fastcert v0.3.7
 	github.com/libdns/acmedns v0.5.0
 	github.com/libdns/alidns v1.0.7
 	github.com/libdns/cloudflare v0.2.2
@@ -32,14 +32,14 @@ require (
 	github.com/libdns/volcengine v0.0.1
 	github.com/libdns/westcn v1.0.2
 	github.com/miekg/dns v1.1.74
+	golang.org/x/net v0.65.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
-	github.com/fastabc/fastkit v0.3.5 // indirect
+	github.com/fastabc/fastkit v0.3.7 // indirect
 	github.com/mittwald/go-powerdns v0.6.6 // indirect
-	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )

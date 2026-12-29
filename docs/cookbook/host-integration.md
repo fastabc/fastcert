@@ -158,7 +158,7 @@ Select `http_listen` to match the ingress topology; the example assumes a local 
 | --- | --- |
 | HTTP-01 (default) | Public TCP 80 for every name, forwarding `/.well-known/acme-challenge/` unmodified, including Host, to the challenge listener. No DNS credentials; unsuitable for wildcard DNS certificates. |
 | TLS-ALPN-01 | Set `challenge: "tls-alpn-01"` and omit `http_listen`. Public TCP 443 must carry the original TLS handshake with `acme-tls/1` to this server, not be terminated by an HTTP reverse proxy. No DNS credentials; no wildcard. |
-| DNS-01 | Set `challenge: "dns-01"`, omit `http_listen`; specify `dns_provider`, `dns_zone` and `dns_credentials_file`. No public challenge listener. Use one actual authoritative parent zone for all configured names, and the compiled driver. |
+| DNS-01 | Set `challenge: "dns-01"`, omit `http_listen`; specify `dns_provider` and `dns_credentials_file`, with optional `dns_zone` override. No public challenge listener. Without an override, the compiled driver discovers the zone for each hostname; with one, all configured names must belong to that zone. |
 
 For DNS-01 use an owner-only JSON string-object credential file (absolute path), with fields `api_token` for Cloudflare or `secret_id` and `secret_key` for TencentCloud. Use the matching `dns_cloudflare` or `dns_tencentcloud` build tag. TXT TTL is 600 s; scope DNS credentials to the required zone operations. Do not put real credentials in example config or logs.
 

@@ -10,13 +10,13 @@ import (
 
 // Descriptor describes the Netlify DNS credential schema.
 func Descriptor() fastcert.DNSProviderDescriptor {
-	return fastcert.DNSProviderDescriptor{
+	return clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "netlify",
 		DisplayName: "Netlify DNS",
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "personal_access_token", Aliases: []string{"api_token", "token"}, Label: "Personal Access Token", Secret: true, Required: true, EnvFallback: "NETLIFY_TOKEN"},
 		},
-	}
+	})
 }
 
 // New constructs a Netlify DNS fastcert.DNSProvider from credential fields.

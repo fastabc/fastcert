@@ -22,7 +22,7 @@ func TestDNSCleanupRetryAndNonExactManualReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	tgt := BuildDNSTarget("*.app.example.test", "synthetic.token", "delegated.example.test", "challenge.delegated.example.test", 60)
-	rec, _, err := prepareDNSRecord(resolvedDNSProvider{provider: provider, name: "fixture"}, "", tgt)
+	rec, _, err := prepareDNSRecord(ctx, resolvedDNSProvider{provider: provider, name: "fixture"}, "", tgt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestDNSCleanupCredentialReplacementNotReplayed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, _, err := prepareDNSRecord(r, "cred", BuildDNSTarget("app.example.test", "token.digest", "example.test", "", 60))
+	rec, _, err := prepareDNSRecord(ctx, r, "cred", BuildDNSTarget("app.example.test", "token.digest", "example.test", "", 60))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestDNSCleanupClaimAcrossManagers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rec, _, err := prepareDNSRecord(resolvedDNSProvider{provider: p, name: "fixture"}, "", BuildDNSTarget("app.example.test", "fixture.digest", "example.test", "", 60))
+	rec, _, err := prepareDNSRecord(ctx, resolvedDNSProvider{provider: p, name: "fixture"}, "", BuildDNSTarget("app.example.test", "fixture.digest", "example.test", "", 60))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestDNSCleanupSurvivesEncryptedStoreRekey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, _, err := prepareDNSRecord(r, "cred", BuildDNSTarget("app.example.test", "token.digest", "example.test", "", 60))
+	rec, _, err := prepareDNSRecord(ctx, r, "cred", BuildDNSTarget("app.example.test", "token.digest", "example.test", "", 60))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestDNSCleanupRetryDiscardsLosingClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := BuildDNSTarget("app.example.test", "synthetic.thumb", "example.test", "", 60)
-	pending, _, err := prepareDNSRecord(resolvedDNSProvider{provider: dns, name: "test"}, "", target)
+	pending, _, err := prepareDNSRecord(ctx, resolvedDNSProvider{provider: dns, name: "test"}, "", target)
 	if err != nil {
 		t.Fatal(err)
 	}

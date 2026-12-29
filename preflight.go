@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,9 +23,18 @@ const (
 // Check is one of: clock, configuration, targets, directory, domain_proof,
 // issuer, eab, dns_credentials, dns_zone, challenge.
 type PreflightItem struct {
-	Check  string `json:"check"`
-	Status string `json:"status"` // ok | warning | error
-	Detail string `json:"detail,omitempty"`
+	Check    string          `json:"check"`
+	Status   string          `json:"status"` // ok | warning | error
+	Detail   string          `json:"detail,omitempty"`
+	DNSZones []DNSZoneResult `json:"dns_zones,omitempty"`
+}
+
+// DNSZoneResult describes a resolved challenge route, not proof of DNS
+// update permissions. It intentionally carries no credential or TXT value.
+type DNSZoneResult struct {
+	Identifier    string `json:"identifier"`
+	Zone          string `json:"zone"`
+	EffectiveFQDN string `json:"effective_fqdn"`
 }
 
 // supportedCA defines the selectors shared by global defaults and certificate specs.
@@ -188,7 +198,13 @@ func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]Prefl
 			if detail == "" {
 				detail = "identifier ownership verification failed"
 			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			items = append(items, PreflightItem{Check: "domain_proof", Status: PreflightStatusError, Detail: detail})
+			// Like issuance, do not consult DNS or a credential-backed
+			// zone lister for identifiers the host has not authorized.
+			return items, nil
 		} else {
 			items = append(items, PreflightItem{Check: "domain_proof", Status: PreflightStatusOK})
 		}
@@ -214,19 +230,23 @@ func (m *Manager) Preflight(ctx context.Context, rec CertificateRecord) ([]Prefl
 	case ChallengeDNS01:
 		resolved, err := m.resolveDNSProviderDetails(ctx, rec.DNSProvider, rec.DNSCredentialID)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			items = append(items, PreflightItem{Check: "dns_credentials", Status: PreflightStatusError, Detail: "DNS-01 provider or credentials unavailable"})
 		} else {
 			items = append(items, PreflightItem{Check: "dns_credentials", Status: PreflightStatusOK})
-			if prep, ok := resolved.provider.(DNSCleanupProvider); ok {
-				if err := checkDNSTargets(prep, domains, rec.DNSZone, rec.DNSCNAMETarget); err != nil {
-					detail := FailureDetail(err)
-					if detail == "" {
-						detail = "DNS-01 target zone validation failed"
-					}
-					items = append(items, PreflightItem{Check: "dns_zone", Status: PreflightStatusError, Detail: detail})
-				} else {
-					items = append(items, PreflightItem{Check: "dns_zone", Status: PreflightStatusOK})
+			zone, err := resolved.configuredZone(normalizeDNSRouteName(rec.DNSZone))
+			if err != nil {
+				items = append(items, PreflightItem{Check: "dns_zone", Status: PreflightStatusError, Detail: FailureDetail(err)})
+			} else if prep, ok := resolved.provider.(DNSCleanupProvider); ok {
+				check, err := checkDNSTargets(ctx, prep, domains, zone, rec.DNSCNAMETarget, resolved.requiresZone)
+				if err != nil {
+					return nil, err
 				}
+				items = append(items, check)
+			} else if resolved.requiresZone {
+				items = append(items, checkExplicitDNSZone(domains, zone, rec.DNSCNAMETarget))
 			}
 		}
 	case ChallengeTLSALPN01:
@@ -255,14 +275,92 @@ func (m *Manager) SupportedChallenges() []string {
 	return types
 }
 
-func checkDNSTargets(prep DNSCleanupProvider, domains []string, zone, cnameTarget string) error {
+func checkDNSTargets(ctx context.Context, prep DNSCleanupProvider, domains []string, zone, cnameTarget string, requireZone bool) (PreflightItem, error) {
+	item := PreflightItem{Check: "dns_zone", Status: PreflightStatusOK}
+	lookupCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	for _, domain := range domains {
 		target := BuildDNSTarget(domain, "preflight.check", zone, cnameTarget, 60)
-		if _, err := prep.PrepareTarget(target); err != nil {
-			return err
+		prepared, err := prepareDNSTarget(lookupCtx, prep, target, requireZone || prep.ExactCleanup())
+		if err != nil {
+			if ctx.Err() != nil {
+				return PreflightItem{}, ctx.Err()
+			}
+			if lookupCtx.Err() != nil {
+				item.Status = PreflightStatusError
+				item.Detail = "DNS zone preflight timed out; configure an explicit DNS zone and retry"
+				return item, nil
+			}
+			if item.Status != PreflightStatusError {
+				item.Status = PreflightStatusError
+				item.Detail = FailureDetail(err)
+				if item.Detail == "" {
+					item.Detail = "DNS-01 target zone validation failed"
+				}
+			}
+			// Continue to show successfully resolved SANs as well as the
+			// first safe diagnostic; a partial result is still an error.
+			continue
+		}
+		if prepared.Zone != "" {
+			item.DNSZones = append(item.DNSZones, DNSZoneResult{
+				Identifier: domain, Zone: prepared.Zone, EffectiveFQDN: prepared.EffectiveFQDN,
+			})
 		}
 	}
-	return nil
+	if item.Status == PreflightStatusError {
+		return item, nil
+	}
+	if len(item.DNSZones) != len(domains) {
+		item.Status = PreflightStatusWarning
+		item.Detail = "DNS-01 provider manages its own routing; no concrete zone verified"
+	} else if zone != "" {
+		item.Detail = dnsZoneDetail("Configured DNS zone", item.DNSZones)
+	} else {
+		item.Detail = dnsZoneDetail("Resolved DNS zones", item.DNSZones)
+	}
+	return item, nil
+}
+
+// Keep CLI text useful without unbounded output; the structured projection
+// retains the complete per-SAN routing result.
+func dnsZoneDetail(prefix string, resolved []DNSZoneResult) string {
+	zones := make([]string, 0, len(resolved))
+	for _, r := range resolved {
+		zones = append(zones, r.Zone)
+	}
+	slices.Sort(zones)
+	zones = slices.Compact(zones)
+	var detail strings.Builder
+	detail.WriteString(prefix)
+	detail.WriteString(": ")
+	for i, zone := range zones {
+		if i > 0 {
+			detail.WriteString(", ")
+		}
+		if detail.Len()+len(zone) > 380 {
+			fmt.Fprintf(&detail, "+%d more", len(zones)-i)
+			break
+		}
+		detail.WriteString(zone)
+	}
+	detail.WriteString("; DNS write permissions not checked")
+	return detail.String()
+}
+
+// Zone-requiring drivers without PrepareTarget can validate explicit routes
+// without claiming discovery or DNS write readiness.
+func checkExplicitDNSZone(domains []string, zone, cnameTarget string) PreflightItem {
+	item := PreflightItem{Check: "dns_zone", Status: PreflightStatusOK}
+	for _, domain := range domains {
+		target := BuildDNSTarget(domain, "preflight.check", zone, cnameTarget, 60)
+		if err := validatePreparedDNSTarget(target, target, true); err != nil {
+			return PreflightItem{Check: "dns_zone", Status: PreflightStatusError, Detail: FailureDetail(err)}
+		}
+		item.DNSZones = append(item.DNSZones, DNSZoneResult{Identifier: domain, Zone: target.Zone, EffectiveFQDN: target.EffectiveFQDN})
+	}
+	item.Detail = dnsZoneDetail("Configured DNS zone", item.DNSZones)
+	return item
 }
 
 func containsWildcard(domains []string) bool {

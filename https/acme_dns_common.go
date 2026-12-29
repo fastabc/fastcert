@@ -5,6 +5,7 @@ package https
 import (
 	"context"
 	"errors"
+
 	"github.com/fastabc/fastcert"
 )
 
@@ -30,14 +31,17 @@ func (d servingDNSDriver) ExactCleanup() bool {
 	p, ok := d.DNSProvider.(fastcert.DNSCleanupProvider)
 	return ok && p.ExactCleanup()
 }
-func (d servingDNSDriver) PrepareTarget(t fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+func (d servingDNSDriver) PrepareTarget(ctx context.Context, t fastcert.DNSTarget) (fastcert.DNSTarget, error) {
 	p, ok := d.DNSProvider.(fastcert.DNSCleanupProvider)
 	if !ok {
 		return t, nil
 	}
-	t, err := p.PrepareTarget(t)
+	t, err := p.PrepareTarget(ctx, t)
 	if err != nil {
-		return fastcert.DNSTarget{}, errors.New("https: DNS zone and challenge target do not match")
+		if ctx.Err() != nil {
+			return fastcert.DNSTarget{}, ctx.Err()
+		}
+		return fastcert.DNSTarget{}, errors.New("https: cannot resolve or validate DNS challenge zone")
 	}
 	t.TTL = 600
 	return t, nil

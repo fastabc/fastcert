@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
 
 # 指定版本与安装目录
-curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.0 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.7 --dir /usr/local/bin
 ```
 
 [`get.sh`](../../get.sh) 支持的参数与环境变量：`--full` / `--lite`（`FASTCERT_VARIANT`）、`--version`（`FASTCERT_VERSION`）、`--dir`（`FASTCERT_INSTALL_DIR`）、`--base-url`（`FASTCERT_RELEASE_BASE_URL`，便于内网镜像源部署）。
@@ -35,24 +35,24 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 
 ### 从源码构建
 
-在仓库根目录运行。候选构建需要 Go 1.27.5+、Python 3.11+ 和 Git。工具使用临时模块代理，输出写到指定的绝对路径，构建时无需公开的 v0.3.5 标签。
+在仓库根目录运行。候选构建需要 Go 1.27.5+、Python 3.11+ 和 Git。工具使用临时模块代理，输出写到指定的绝对路径，构建时无需公开的 v0.3.7 标签。
 
 ```sh
 out="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -o "$out/fastcert" .
-python3 tools/fastcert.py candidate run v0.3.5 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
+python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -o "$out/fastcert" .
+python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
 "$out/fastcert" version
 "$out/fastcert-lite" version
 ```
 
 ### 安装已发布的源码版本
 
-以下命令需要 SDK 与 CLI 的 v0.3.5 标签均已发布。此前可将版本替换为 `v0.3.0` 安装上一版。标签发布后，也可在对应版本的仓库根目录运行 `make build-cli VERSION=v0.3.5`。
+以下命令需要 SDK 与 CLI 的 v0.3.7 标签均已发布。此前可将版本替换为 `v0.3.5` 安装上一版。标签发布后，也可在对应版本的仓库根目录运行 `make build-cli VERSION=v0.3.7`。
 
 ```sh
-go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.5
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
 # 或改用 Lite
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.5
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
 ```
 
 Release 预编译制品带有版本标记；直接通过 Go 源码安装的 CLI 可能显示 `dev`，用 `go version -m $(command -v fastcert)` 可确认真实模块版本。
@@ -78,7 +78,7 @@ fastcert dns env cloudflare >> .env
 # 编辑 .env 填入 CLOUDFLARE_DNS_API_TOKEN
 
 # 申请根域 + 泛域名证书（自动加载 .env 与进程环境变量）
-fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare --dns.zone example.com
+fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudflare
 ```
 
 也可以像 `lego` 一样直接通过命令行前缀环境变量运行：
@@ -87,6 +87,8 @@ fastcert run -m ops@example.com -d example.com -d '*.example.com' --dns cloudfla
 CLOUDFLARE_DNS_API_TOKEN=your_token \
   fastcert --email ops@example.com --dns cloudflare --dns.zone example.com -d example.com -d '*.example.com' run
 ```
+
+默认留空 `--dns.zone` 自动发现权威区；后一示例提供显式覆盖。先运行 `fastcert preflight`（同一份配置）查看每个域名的挑战记录和解析出的 Zone；如发现失败，请手工填写真实权威区。
 
 ### 2. 独立 HTTP-01 与 TLS-ALPN-01 监听
 
@@ -193,7 +195,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 内部 ACME 账号、崩溃安全检查点、证书历史版本归档（每证书默认 20 代）、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带排他目录锁的 `fastkit/objstore/file` Snapshot+WAL 存储）。证书文件通过 `DeployHook` + `DeployReceipt` 校验后原子落盘；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。完整的 `objstore` 与发布器磁盘契约见 [docs/cookbook/storage.zh.md](../../docs/cookbook/storage.zh.md)。
 
-v0.3.5 的 `inspect --json` 使用 `operations` 返回操作历史。若回滚部署中断，先核对目标文件、操作状态和当前代次。确认外部结果并决定放弃该操作后，才执行 `fastcert reset <id>`。重置不会撤销已经写入的文件。
+自 v0.3.5 起，`inspect --json` 使用 `operations` 返回操作历史。若回滚部署中断，先核对目标文件、操作状态和当前代次。确认外部结果并决定放弃该操作后，才执行 `fastcert reset <id>`。重置不会撤销已经写入的文件。
 
 配合同版 SDK，`list --json` 和 `inspect --json` 会返回非空[证书标签](../../docs/cookbook/management.zh.md#证书标签)。这些公开路由信息通过 SDK 或 Web API 管理。CLI 保留已有标签，不提供标签参数。
 
@@ -331,7 +333,7 @@ Google Cloud DNS 的 CLI 接受受权限保护的本地 JSON 文件。执行 `dn
 | `--dns` | — | DNS-01 提供商名称、别名或 `manual` |
 | `--dns.cred` | — | 内联 `key=value` DNS 凭据覆盖（可重复） |
 | `--dns.cred-id` | — | 本地状态库中已保存的 DNS 凭据档 ID |
-| `--dns.zone` / `--dns.cname-target` | — | 显式指定 DNS Zone 或 `_acme-challenge` CNAME 委托目标 |
+| `--dns.zone` / `--dns.cname-target` | — | 可选覆盖自动发现的权威 DNS Zone，或显式设置 `_acme-challenge` CNAME 委托目标 |
 | `--dns.propagation-mode` | `authoritative_only` | `authoritative_only`、`authoritative_and_recursive`、`delay_only` |
 | `--dns.resolvers` | 系统默认 | 自定义递归 DNS 解析器（`host` 或 `host:port`） |
 | `--dns.timeout` / `--dns.interval` / `--dns.delay` | `120s` / `2s` / `15s` | DNS-01 传播等待超时、轮询间隔与固定延时；仅非负整秒，`0s` 恢复服务默认值 |

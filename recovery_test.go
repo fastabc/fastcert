@@ -16,7 +16,7 @@ func TestRecoverProtectsActiveOperationsAndCleansInterruptedDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := BuildDNSTarget("app.example.test", "synthetic.thumb", "example.test", "", 60)
-	pending, _, err := prepareDNSRecord(resolvedDNSProvider{provider: dns, name: "test"}, "", target)
+	pending, _, err := prepareDNSRecord(ctx, resolvedDNSProvider{provider: dns, name: "test"}, "", target)
 	if err != nil {
 		t.Fatal(err)
 	}

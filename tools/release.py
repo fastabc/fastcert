@@ -84,7 +84,7 @@ def metadata(root, value, ref):
     commit = resolve_commit(root, ref)
     pre = "-" in value
     return {"version": value, "commit": commit, "prerelease": pre,
-            "sdk": {"title": f"{value} (SDK)", "tag": value, "latest": False},
+            "sdk": {"title": value, "tag": value, "latest": False},
             "cli": {"title": f"{value} (CLI)", "tag": f"{CLI_DIR}/{value}", "latest": not pre}}
 
 

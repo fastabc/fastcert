@@ -5,7 +5,7 @@ set -eu
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
-#   curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.5 --dir /usr/local/bin
+#   curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.7 --dir /usr/local/bin
 
 REPO="${FASTCERT_REPO:-fastabc/fastcert}"
 VARIANT="${FASTCERT_VARIANT:-full}"

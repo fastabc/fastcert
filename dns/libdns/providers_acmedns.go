@@ -24,6 +24,6 @@ func init() {
 			Password:  credential(creds, "password"),
 			Subdomain: credential(creds, "subdomain"),
 			ServerURL: credential(creds, "server_url", "endpoint"),
-		})
+		}, WithExplicitZone())
 	})
 }

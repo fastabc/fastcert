@@ -67,11 +67,12 @@ func run(check bool) error {
 			return fmt.Errorf("%s: unexpected registration", name)
 		}
 		call.Fun = &ast.SelectorExpr{X: ast.NewIdent("clibdns"), Sel: ast.NewIdent("Register")}
+		call.Args[0] = &ast.CallExpr{Fun: &ast.SelectorExpr{X: ast.NewIdent("clibdns"), Sel: ast.NewIdent("Describe")}, Args: []ast.Expr{call.Args[0]}}
 		ast.Inspect(call, func(n ast.Node) bool {
 			if c, ok := n.(*ast.CallExpr); ok {
 				if id, ok := c.Fun.(*ast.Ident); ok {
 					switch id.Name {
-					case "NewProvider", "WithExactCleanup", "WithMinTTL":
+					case "NewProvider", "WithExactCleanup", "WithMinTTL", "WithExplicitZone":
 						c.Fun = &ast.SelectorExpr{X: ast.NewIdent("clibdns"), Sel: ast.NewIdent(id.Name)}
 					case "credential":
 						c.Fun = &ast.SelectorExpr{X: ast.NewIdent("clibdns"), Sel: ast.NewIdent("Credential")}

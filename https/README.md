@@ -15,11 +15,11 @@ Ordinary builds use FastKit’s `github.com/fastabc/fastkit/tlsstore` without a 
 
 ## Embed it
 
-Use the [standalone public-API example](examples/server/main.go). For the v0.3.5 candidate, run these commands from the repository root with Python 3.11+, Git and Go 1.27.5+. The candidate tool resolves unpublished modules locally. The HTTPS module itself requires Go 1.26.0.
+Use the [standalone public-API example](examples/server/main.go). For the v0.3.7 candidate, run these commands from the repository root with Python 3.11+, Git and Go 1.27.5+. The candidate tool resolves unpublished modules locally. The HTTPS module itself requires Go 1.26.0.
 
 ```sh
-python3 tools/fastcert.py candidate run v0.3.5 -- go -C https run ./examples/server -config examples/server/proxy.json -check
-python3 tools/fastcert.py candidate run v0.3.5 -- go -C https run ./examples/server -config examples/server/proxy.json
+python3 tools/fastcert.py candidate run v0.3.7 -- go -C https run ./examples/server -config examples/server/proxy.json -check
+python3 tools/fastcert.py candidate run v0.3.7 -- go -C https run ./examples/server -config examples/server/proxy.json
 # Diagnostic two-origin HTTP backend at 127.0.0.1:8089 only.
 ```
 
@@ -113,7 +113,7 @@ The default CA is Let's Encrypt production. `directory_url` and optional `direct
 | --- | --- |
 | `http-01` (default) | For each configured name, public TCP 80 routes `/.well-known/acme-challenge/` to the dedicated listener (default `0.0.0.0:80`; use an unprivileged internal port with correct edge routing). No DNS API credentials. |
 | `tls-alpn-01` | For each configured name, public TCP 443 routes the original TLS handshake and `acme-tls/1` to this HTTPS listener; no prior HTTP TLS termination. No DNS API credentials. |
-| `dns-01` | Compile the needed driver, remove `http_listen`, configure `dns_provider`, one explicit managed parent `dns_zone` encompassing all configured DNS names, and an absolute owner-only `dns_credentials_file`. |
+| `dns-01` | Compile the needed driver, remove `http_listen`, configure `dns_provider`, an absolute owner-only `dns_credentials_file`, and optionally one explicit `dns_zone` encompassing all configured DNS names. When omitted, discovery runs per hostname during DNS challenge preparation (not static config validation). |
 
 For DNS-01 the credential file is a strict JSON object with string fields. Canonical providers: `cloudflare` (`api_token`) and `tencentcloud` (`secret_id`, `secret_key`), enabled by corresponding `dns_*` tags. TXT record TTL is 600s. Restrict credentials to required zone operations, never place credentials into application config, and do not expose secret values, challenges or PEM keys in logs. A stale generation or a changed fingerprint under the same generation never replaces the last verified certificate; a legitimate rollback must use a new generation. The runtime keeps an independent adopted certificate and renewal record for each configured concrete canonical DNS name, with a shared issuer configuration and state lock; renewal uses the existing serialized manager rather than concurrent CA orders. An existing single-name record for the same hostname and issuer is retained. Removing an allowed name disables its managed record and renewal while preserving encrypted state and keys; re-adding the same name reuses the record. Foreign/ambiguous records or issuer mismatch reject state adoption. HTTP-01 matches the named allowlisted challenge Host; ALPN matches the named allowlisted SNI and challenge protocol. It does not do wildcard, IP ACME, on-demand issuing, shared-state HA or automatic fallback to plaintext.
 

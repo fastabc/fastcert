@@ -38,7 +38,7 @@ import (
 
 // Register adds the generated built-in provider definitions.
 func Register() error {
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "acmedns",
 		DisplayName: "acme-dns",
 		Aliases:     []string{"acme_dns"},
@@ -48,17 +48,17 @@ func Register() error {
 			{Key: "subdomain", Label: "Subdomain", Required: true, EnvFallback: "ACME_DNS_SUBDOMAIN"},
 			{Key: "server_url", Aliases: []string{"endpoint"}, Label: "Server URL", Required: true, EnvFallback: "ACME_DNS_API_BASE"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&acmedns.Provider{
 			Username:  clibdns.Credential(creds, "username", "user"),
 			Password:  clibdns.Credential(creds, "password"),
 			Subdomain: clibdns.Credential(creds, "subdomain"),
 			ServerURL: clibdns.Credential(creds, "server_url", "endpoint"),
-		})
+		}, clibdns.WithExplicitZone())
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "alidns",
 		DisplayName: "Aliyun DNS",
 		Aliases:     []string{"alicloud", "aliyun"},
@@ -68,7 +68,7 @@ func Register() error {
 			{Key: "region_id", Aliases: []string{"region", "regionID"}, Label: "Region ID", EnvFallback: "ALICLOUD_REGION_ID"},
 			{Key: "security_token", Aliases: []string{"session_token", "token"}, Label: "Security Token", Secret: true, EnvFallback: "ALICLOUD_SECURITY_TOKEN"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&alidns.Provider{CredentialInfo: alidns.CredentialInfo{
 			AccessKeyID:     clibdns.Credential(creds, "access_key_id", "accessKeyID", "accessKeyId"),
 			AccessKeySecret: clibdns.Credential(creds, "access_key_secret", "accessKeySecret"),
@@ -78,7 +78,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "cloudflare",
 		DisplayName: "Cloudflare",
 		Aliases:     []string{"cf"},
@@ -86,7 +86,7 @@ func Register() error {
 			{Key: "api_token", Aliases: []string{"auth_token", "token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "CLOUDFLARE_DNS_API_TOKEN"},
 			{Key: "zone_token", Label: "Zone Token", Secret: true, EnvFallback: "CLOUDFLARE_ZONE_API_TOKEN"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&cloudflare.Provider{
 			APIToken:  clibdns.Credential(creds, "api_token", "auth_token", "token"),
 			ZoneToken: clibdns.Credential(creds, "zone_token"),
@@ -94,7 +94,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "cloudns",
 		DisplayName: "ClouDNS",
 		Fields: []fastcert.DNSCredentialField{
@@ -103,7 +103,7 @@ func Register() error {
 			{Key: "sub_auth_user", Aliases: []string{"subAuthUser"}, Label: "Sub Auth User", EnvFallback: "CLOUDNS_SUB_AUTH_USER"},
 			{Key: "auth_password", Aliases: []string{"password"}, Label: "Auth Password", Secret: true, Required: true, EnvFallback: "CLOUDNS_AUTH_PASSWORD"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&cloudns.Provider{
 			AuthId:       clibdns.Credential(creds, "auth_id", "authId"),
 			SubAuthId:    clibdns.Credential(creds, "sub_auth_id", "subAuthId"),
@@ -113,7 +113,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "duckdns",
 		DisplayName: "DuckDNS",
 		Aliases:     []string{"duck_dns"},
@@ -122,29 +122,29 @@ func Register() error {
 			{Key: "override_domain", Label: "Override Domain", EnvFallback: "DUCKDNS_OVERRIDE_DOMAIN"},
 			{Key: "resolver", Label: "Resolver", EnvFallback: "DUCKDNS_RESOLVER"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&duckdns.Provider{
 			APIToken:       clibdns.Credential(creds, "api_token", "token"),
 			OverrideDomain: clibdns.Credential(creds, "override_domain"),
 			Resolver:       clibdns.Credential(creds, "resolver"),
-		})
+		}, clibdns.WithExplicitZone())
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "dynv6",
 		DisplayName: "dynv6",
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "token", Aliases: []string{"api_token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "DYNV6_HTTP_TOKEN"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&dynv6.Provider{
 			Token: clibdns.Credential(creds, "token", "api_token"),
 		})
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "easydns",
 		DisplayName: "easyDNS",
 		Fields: []fastcert.DNSCredentialField{
@@ -152,7 +152,7 @@ func Register() error {
 			{Key: "api_key", Label: "API Key", Secret: true, Required: true, EnvFallback: "EASYDNS_KEY"},
 			{Key: "api_url", Label: "API URL", EnvFallback: "EASYDNS_ENDPOINT"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&easydns.Provider{
 			APIToken: clibdns.Credential(creds, "api_token", "token"),
 			APIKey:   clibdns.Credential(creds, "api_key"),
@@ -161,7 +161,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "edgeone",
 		DisplayName: "Tencent Cloud EdgeOne",
 		Aliases:     []string{"tencent_edgeone", "edge_one"},
@@ -171,7 +171,7 @@ func Register() error {
 			{Key: "session_token", Aliases: []string{"token"}, Label: "Session Token", Secret: true, EnvFallback: "EDGEONE_SESSION_TOKEN"},
 			{Key: "region", Label: "Region", EnvFallback: "EDGEONE_REGION"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&edgeone.Provider{
 			SecretId:     clibdns.Credential(creds, "secret_id", "secretId"),
 			SecretKey:    clibdns.Credential(creds, "secret_key", "secretKey"),
@@ -181,14 +181,14 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "gandi",
 		DisplayName: "Gandi LiveDNS",
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "bearer_token", Aliases: []string{"api_token", "token"}, Label: "Bearer Token", Secret: true, Required: true, EnvFallback: "GANDI_BEARER_TOKEN"},
 			{Key: "sharing_id", Aliases: []string{"sharingId"}, Label: "Sharing ID", EnvFallback: "GANDI_SHARING_ID"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&gandi.Provider{
 			BearerToken: clibdns.Credential(creds, "bearer_token", "api_token", "token"),
 			SharingId:   clibdns.Credential(creds, "sharing_id", "sharingId"),
@@ -196,46 +196,46 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "godaddy",
 		DisplayName: "GoDaddy",
 		Aliases:     []string{"go_daddy"},
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "api_token", Aliases: []string{"token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "GODADDY_API_TOKEN"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&godaddy.Provider{
 			APIToken: clibdns.Credential(creds, "api_token", "token"),
 		})
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "he",
 		DisplayName: "Hurricane Electric",
 		Aliases:     []string{"hurricane", "hurricane_electric"},
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "api_key", Aliases: []string{"token"}, Label: "DDNS API Key", Secret: true, Required: true, EnvFallback: "HURRICANE_API_KEY"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&he.Provider{
 			APIKey: clibdns.Credential(creds, "api_key", "token"),
 		})
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "hetzner",
 		DisplayName: "Hetzner DNS",
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "auth_api_token", Aliases: []string{"api_token", "token"}, Label: "Auth API Token", Secret: true, Required: true, EnvFallback: "HETZNER_API_KEY"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(hetzner.New(clibdns.Credential(creds, "auth_api_token", "api_token", "token")))
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "huaweicloud",
 		DisplayName: "Huawei Cloud DNS",
 		Aliases:     []string{"huawei", "huawei_cloud"},
@@ -244,7 +244,7 @@ func Register() error {
 			{Key: "secret_access_key", Aliases: []string{"secretAccessKey"}, Label: "Secret Access Key", Secret: true, Required: true, EnvFallback: "HUAWEICLOUD_SECRET_ACCESS_KEY"},
 			{Key: "region_id", Aliases: []string{"region", "regionId"}, Label: "Region ID", EnvFallback: "HUAWEICLOUD_REGION"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&huaweicloud.Provider{
 			AccessKeyId:     clibdns.Credential(creds, "access_key_id", "accessKeyId", "accessKeyID"),
 			SecretAccessKey: clibdns.Credential(creds, "secret_access_key", "secretAccessKey"),
@@ -253,20 +253,20 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "ionos",
 		DisplayName: "IONOS",
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "auth_api_token", Aliases: []string{"api_token", "token"}, Label: "Auth API Token", Secret: true, Required: true, EnvFallback: "IONOS_API_KEY"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&ionos.Provider{
 			AuthAPIToken: clibdns.Credential(creds, "auth_api_token", "api_token", "token"),
 		})
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "namecheap",
 		DisplayName: "Namecheap",
 		Fields: []fastcert.DNSCredentialField{
@@ -275,7 +275,7 @@ func Register() error {
 			{Key: "api_endpoint", Aliases: []string{"endpoint"}, Label: "API Endpoint", EnvFallback: "NAMECHEAP_API_ENDPOINT"},
 			{Key: "client_ip", Aliases: []string{"clientIP"}, Label: "Client IP", EnvFallback: "NAMECHEAP_CLIENT_IP"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&namecheap.Provider{
 			APIKey:      clibdns.Credential(creds, "api_key", "apiKey"),
 			User:        clibdns.Credential(creds, "user", "username"),
@@ -285,20 +285,20 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "namesilo",
 		DisplayName: "NameSilo",
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "api_token", Aliases: []string{"api_key", "token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "NAMESILO_API_KEY"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&namesilo.Provider{
 			APIToken: clibdns.Credential(creds, "api_token", "api_key", "token"),
 		})
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "netcup",
 		DisplayName: "netcup",
 		Fields: []fastcert.DNSCredentialField{
@@ -306,7 +306,7 @@ func Register() error {
 			{Key: "api_key", Label: "API Key", Required: true, EnvFallback: "NETCUP_API_KEY"},
 			{Key: "api_password", Aliases: []string{"password"}, Label: "API Password", Secret: true, Required: true, EnvFallback: "NETCUP_API_PASSWORD"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&netcup.Provider{
 			CustomerNumber: clibdns.Credential(creds, "customer_number", "customer_id"),
 			APIKey:         clibdns.Credential(creds, "api_key"),
@@ -315,14 +315,14 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "porkbun",
 		DisplayName: "Porkbun",
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "api_key", Aliases: []string{"apiKey"}, Label: "API Key", Required: true, EnvFallback: "PORKBUN_API_KEY"},
 			{Key: "api_secret_key", Aliases: []string{"apiSecretKey", "secret_key"}, Label: "API Secret Key", Secret: true, Required: true, EnvFallback: "PORKBUN_SECRET_API_KEY"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&porkbun.Provider{
 			APIKey:       clibdns.Credential(creds, "api_key", "apiKey"),
 			APISecretKey: clibdns.Credential(creds, "api_secret_key", "apiSecretKey", "secret_key"),
@@ -330,7 +330,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "powerdns",
 		DisplayName: "PowerDNS",
 		Aliases:     []string{"pdns"},
@@ -339,7 +339,7 @@ func Register() error {
 			{Key: "server_id", Label: "Server ID", EnvFallback: "PDNS_SERVER_ID"},
 			{Key: "api_token", Aliases: []string{"api_key", "token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "PDNS_API_KEY"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&powerdns.Provider{
 			ServerURL: clibdns.Credential(creds, "server_url", "api_url"),
 			ServerID:  clibdns.Credential(creds, "server_id"),
@@ -348,7 +348,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "rfc2136",
 		DisplayName: "RFC 2136 (TSIG)",
 		Aliases:     []string{"bind", "tsig"},
@@ -358,7 +358,7 @@ func Register() error {
 			{Key: "key", Aliases: []string{"tsig_secret", "secret"}, Label: "TSIG Secret", Secret: true, Required: true, EnvFallback: "RFC2136_TSIG_SECRET"},
 			{Key: "server", Aliases: []string{"nameserver"}, Label: "Nameserver", Required: true, EnvFallback: "RFC2136_NAMESERVER"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&rfc2136.Provider{
 			KeyName: clibdns.Credential(creds, "key_name"),
 			KeyAlg:  clibdns.Credential(creds, "key_alg", "tsig_algorithm"),
@@ -368,7 +368,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "spaceship",
 		DisplayName: "Spaceship",
 		Fields: []fastcert.DNSCredentialField{
@@ -376,7 +376,7 @@ func Register() error {
 			{Key: "api_secret", Aliases: []string{"apiSecret", "secret_key"}, Label: "API Secret", Secret: true, Required: true, EnvFallback: "SPACESHIP_API_SECRET"},
 			{Key: "base_url", Label: "Base URL", EnvFallback: "SPACESHIP_BASE_URL"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&spaceship.Provider{
 			APIKey:    clibdns.Credential(creds, "api_key", "apiKey"),
 			APISecret: clibdns.Credential(creds, "api_secret", "apiSecret", "secret_key"),
@@ -385,7 +385,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "tencentcloud",
 		DisplayName: "Tencent Cloud DNS",
 		Aliases:     []string{"tencent_cloud", "dnspod"},
@@ -395,7 +395,7 @@ func Register() error {
 			{Key: "session_token", Aliases: []string{"token"}, Label: "Session Token", Secret: true, EnvFallback: "TENCENTCLOUD_SESSION_TOKEN"},
 			{Key: "region", Label: "Region", EnvFallback: "TENCENTCLOUD_REGION"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&tencentcloud.Provider{
 			SecretId:     clibdns.Credential(creds, "secret_id", "secretId"),
 			SecretKey:    clibdns.Credential(creds, "secret_key", "secretKey"),
@@ -405,7 +405,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "unifi",
 		DisplayName: "UniFi Network",
 		Fields: []fastcert.DNSCredentialField{
@@ -413,7 +413,7 @@ func Register() error {
 			{Key: "site_id", Aliases: []string{"siteId"}, Label: "Site ID", Required: true, EnvFallback: "UNIFI_SITE_ID"},
 			{Key: "base_url", Aliases: []string{"baseUrl", "server_url"}, Label: "Base URL", Required: true, EnvFallback: "UNIFI_BASE_URL"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&unifi.Provider{
 			ApiKey:  clibdns.Credential(creds, "api_key", "apiKey", "token"),
 			SiteId:  clibdns.Credential(creds, "site_id", "siteId"),
@@ -422,20 +422,20 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "vercel",
 		DisplayName: "Vercel",
 		Fields: []fastcert.DNSCredentialField{
 			{Key: "auth_api_token", Aliases: []string{"api_token", "token"}, Label: "API Token", Secret: true, Required: true, EnvFallback: "VERCEL_API_TOKEN"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&vercel.Provider{
 			AuthAPIToken: clibdns.Credential(creds, "auth_api_token", "api_token", "token"),
 		})
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "volcengine",
 		DisplayName: "Volcengine DNS",
 		Aliases:     []string{"volc", "volc_engine", "bytedance"},
@@ -446,7 +446,7 @@ func Register() error {
 			{Key: "zid", Type: "integer", Description: "Optional numeric zone ID.", Label: "Zone ID (ZID)", EnvFallback: "VOLC_ZID"},
 			{Key: "zone", Label: "Zone", EnvFallback: "VOLC_ZONE"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		zid, _ := strconv.ParseInt(clibdns.Credential(creds, "zid"), 10, 64)
 		return clibdns.NewProvider(&volcengine.Provider{
 			CredentialInfo: volcengine.CredentialInfo{
@@ -460,7 +460,7 @@ func Register() error {
 	}); err != nil {
 		return err
 	}
-	if err := clibdns.Register(fastcert.DNSProviderDescriptor{
+	if err := clibdns.Register(clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "westcn",
 		DisplayName: "West.cn",
 		Aliases:     []string{"west_cn", "west"},
@@ -468,7 +468,7 @@ func Register() error {
 			{Key: "username", Aliases: []string{"user"}, Label: "Username", Required: true, EnvFallback: "WESTCN_USERNAME"},
 			{Key: "api_password", Aliases: []string{"password"}, Label: "API Password", Secret: true, Required: true, EnvFallback: "WESTCN_API_PASSWORD"},
 		},
-	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
+	}), func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return clibdns.NewProvider(&westcn.Provider{
 			Username:    clibdns.Credential(creds, "username", "user"),
 			APIPassword: clibdns.Credential(creds, "api_password", "password"),

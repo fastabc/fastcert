@@ -10,7 +10,7 @@ import (
 
 // Descriptor describes the Linode DNS credential schema.
 func Descriptor() fastcert.DNSProviderDescriptor {
-	return fastcert.DNSProviderDescriptor{
+	return clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "linode",
 		DisplayName: "Linode (Akamai Cloud)",
 		Aliases:     []string{"akamai_linode"},
@@ -19,7 +19,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 			{Key: "api_url", Label: "API URL", EnvFallback: "LINODE_API_URL"},
 			{Key: "api_version", Label: "API Version", EnvFallback: "LINODE_API_VERSION"},
 		},
-	}
+	})
 }
 
 // New constructs a Linode fastcert.DNSProvider from credential fields.

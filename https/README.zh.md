@@ -15,11 +15,11 @@
 
 ## 独立嵌入
 
-参考[采用公开 API 的独立示例](examples/server/main.go)。验证 v0.3.5 候选版时，在仓库根目录使用 Python 3.11+、Git 和 Go 1.27.5+ 执行下列命令，工具会从本地源码解析尚未发布的模块。HTTPS 子模块自身的最低版本为 Go 1.26.0。
+参考[采用公开 API 的独立示例](examples/server/main.go)。验证 v0.3.7 候选版时，在仓库根目录使用 Python 3.11+、Git 和 Go 1.27.5+ 执行下列命令，工具会从本地源码解析尚未发布的模块。HTTPS 子模块自身的最低版本为 Go 1.26.0。
 
 ```sh
-python3 tools/fastcert.py candidate run v0.3.5 -- go -C https run ./examples/server -config examples/server/proxy.json -check
-python3 tools/fastcert.py candidate run v0.3.5 -- go -C https run ./examples/server -config examples/server/proxy.json
+python3 tools/fastcert.py candidate run v0.3.7 -- go -C https run ./examples/server -config examples/server/proxy.json -check
+python3 tools/fastcert.py candidate run v0.3.7 -- go -C https run ./examples/server -config examples/server/proxy.json
 # 仅 127.0.0.1:8089 的双域诊断 HTTP 后端
 ```
 
@@ -113,7 +113,7 @@ return serve(listener)
 | --- | --- |
 | `http-01`（默认） | 每个配置名称的公网 TCP80 的 `/.well-known/acme-challenge/` 抵达独立验证监听（默认 `0.0.0.0:80`；可用高端口配合正确转发），无需 DNS API 凭据。 |
 | `tls-alpn-01` | 每个配置名称的公网 TCP443 原始 TLS 握手和 `acme-tls/1` 抵达本监听；不能先由 HTTP 反代终止 TLS，无需 DNS 凭据。 |
-| `dns-01` | 编入需要的驱动，删除 `http_listen`，填 `dns_provider`、覆盖所有配置域名的同一个实际托管父区 `dns_zone` 和仅所有者可访问的绝对路径 `dns_credentials_file`。 |
+| `dns-01` | 编入需要的驱动，删除 `http_listen`，填 `dns_provider`、仅所有者可访问的绝对路径 `dns_credentials_file`；可选指定覆盖所有配置域名的真实权威区 `dns_zone`。留空时在准备 DNS 挑战时逐域名发现，静态配置校验不访问 DNS。 |
 
 DNS 凭据文件是严格的 JSON 字符串字段对象。服务商仅支持规范名 `cloudflare`（`api_token`）及 `tencentcloud`（`secret_id`、`secret_key`）并加相应的 `dns_*` 标签。TXT TTL 为 600 秒。采用最小区域权限，不把凭据值写入应用配置，不在日志输出凭据、挑战或 PEM 私钥。本运行时为白名单中的具体规范域名分别维护采纳证书与续签记录，共享签发配置和单写者状态锁；沿用 Manager 串行签发/续签，并非并行下单。原单域、相同名称与签发器的有效记录原位保留。移除域名时停止该记录的管理与续签、保留加密状态及私钥，重新加入同一域名可复用记录。异属/重复名称或签发器不符拒绝采纳状态。HTTP-01 按白名单内挑战 Host 匹配，ALPN 按对应 SNI 和挑战协议匹配，不支持通配符、IP ACME、按需签发、跨机共享签发状态或自动降级明文。 已采纳的证书不会被较旧代次或同一代次不同指纹的数据覆盖；正常回滚使用新的代次。
 

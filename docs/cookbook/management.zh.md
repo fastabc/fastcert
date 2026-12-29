@@ -44,6 +44,8 @@ POST 只创建（重复 ID 返回 409）；GET/list 返回 `version`，单条 GE
 
 `GET /dns/providers`（`dns.read`）返回已注册定义、可用性和安全字段元数据。客户端仅允许选择真实可用的定义；表单读取字段 key、label、type、required/secret、aliases、default 与提示，由已知 Schema 校验凭据写入；仅注册工厂的驱动标记 `schema_known=false`，使用通用键值表单。禁止依赖脱敏凭据回填，也不能在描述中暴露真实密钥。
 
+服务商定义分别返回 `requires_zone` 和 `auto_zone`。支持自动发现的 DNS-01 驱动留空或清空 `dns_zone` 即发现权威区，显式填写即覆盖。非写入预检的 `dns_zone` 检查返回结构化 `dns_zones`（`identifier`、`zone`、`effective_fqdn`），每个成功解析的 SAN 都有对应行；错误或部分成功不等于可直接签发。客户端不得将自动发现结果保存为证书配置；正式签发重新校验目标，并在写入前持久化实际权威区和记录名。发现权威区不代表验证了凭据写权限。
+
 ### 发布、历史版本与私钥
 
 Issue 与运行历史不返回私钥。`POST /certificates/{id}/export-key` 需要宿主二次授权（未配置钩子返回 403），并经由 `Manager` 统一记录单条 `certificate.export_key` 审计事件。宿主可通过 `GET /certificates/{id}/publish-targets` 提供命名发布目标，`POST /certificates/{id}/publish` 使用 `target_id`、`expected_generation`、`expected_fingerprint` 校验，包含私钥还需 `certificates.publish_key` 权限及独立二次授权。UI 不接受任意服务器路径；宿主未配置目标则不提供发布选项。

@@ -158,7 +158,7 @@ HTTP-01 配置（验证监听端口与公开 HTTPS 端口相互独立）：
 | --- | --- |
 | HTTP-01（默认） | 每个域名的公网 TCP 80，将 `/.well-known/acme-challenge/` 与原始 Host 不改写地转发到验证监听；无需 DNS 凭据；不能签发通配符 DNS 证书。 |
 | TLS-ALPN-01 | 设 `challenge: "tls-alpn-01"`，省略 `http_listen`；公网 TCP 443 的原始 TLS 握手与 `acme-tls/1` 必须抵达本服务，不能先由 HTTP 反代终止 TLS；无需 DNS 凭据，不支持通配符。 |
-| DNS-01 | 设 `challenge: "dns-01"`，省略 `http_listen`；配置 `dns_provider`、`dns_zone`、`dns_credentials_file`；无需公开验证监听。所有域名必须属于同一个实际托管父区，且服务商驱动须编入。 |
+| DNS-01 | 设 `challenge: "dns-01"`，省略 `http_listen`；配置 `dns_provider`、`dns_credentials_file`，可选显式 `dns_zone`；无需公开验证监听。默认逐域名自动发现；显式指定时所有域名须属于该权威区，服务商驱动须编入。 |
 
 DNS-01 凭据文件为仅所有者可访问的绝对路径 JSON 字符串键值对象：Cloudflare 使用 `api_token`；TencentCloud 使用 `secret_id`、`secret_key`。分别使用 `dns_cloudflare`、`dns_tencentcloud` 标签。TXT TTL 为 600 秒，凭据仅授权所需域名区域的操作；不要在示例配置或日志填入真实密钥。
 

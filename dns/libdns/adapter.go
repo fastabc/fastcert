@@ -20,6 +20,9 @@ type Provider struct {
 	appender     libdns.RecordAppender
 	deleter      libdns.RecordDeleter
 	zone         string
+	zoneResolver func(context.Context, string) (string, error)
+	zoneLister   libdns.ZoneLister
+	explicitZone bool
 	exactCleanup bool
 	minTTL       time.Duration
 }
@@ -36,6 +39,30 @@ func WithZone(zone string) Option {
 		p.zone = normalizeZone(zone)
 	}
 }
+
+// DefaultZone reports the host-configured DNS zone, without a trailing dot.
+// It does not consult the resolver or driver; an empty string means none was set.
+func (p *Provider) DefaultZone() string {
+	if p.zone == "." { // An invalid explicit root is not an absent default.
+		return p.zone
+	}
+	return strings.TrimSuffix(p.zone, ".")
+}
+
+// WithZoneResolver overrides SOA discovery for a host's trusted resolver or
+// split DNS environment. The argument is the canonical effective owner FQDN.
+// The host must return a verified authoritative zone, not a guessed suffix.
+func WithZoneResolver(resolve func(context.Context, string) (string, error)) Option {
+	return func(p *Provider) {
+		if resolve != nil {
+			p.zoneResolver = resolve
+		}
+	}
+}
+
+// WithExplicitZone disables automatic zone discovery for drivers whose
+// credential-specific vendor routing cannot be inferred from DNS SOA records.
+func WithExplicitZone() Option { return func(p *Provider) { p.explicitZone = true } }
 
 // WithExactCleanup opts a verified driver into restart recovery. Use only
 // when its deletion is exact and idempotent and errors are reliably reported.
@@ -54,10 +81,50 @@ func WithMinTTL(d time.Duration) Option {
 // ExactCleanup reports an explicit host guarantee, not a guess about SDK state.
 func (p *Provider) ExactCleanup() bool { return p.exactCleanup }
 
-// PrepareTarget resolves the actual configured zone before the write
-// checkpoint. Do not guess the zone from the last two domain labels.
-func (p *Provider) PrepareTarget(target fastcert.DNSTarget) (fastcert.DNSTarget, error) {
-	zone, _, err := splitZoneAndName(target, p.zone)
+// PrepareTarget resolves and pins the exact zone before the durable write
+// checkpoint. Explicit target.Zone overrides WithZone; discovery is used only
+// when neither is supplied. Explicit zones never trigger network operations.
+func (p *Provider) PrepareTarget(ctx context.Context, target fastcert.DNSTarget) (fastcert.DNSTarget, error) {
+	if err := ctx.Err(); err != nil {
+		return fastcert.DNSTarget{}, err
+	}
+	if strings.TrimSpace(target.Zone) == "" {
+		target.Zone = p.zone
+	}
+	if strings.TrimSpace(target.Zone) == "" {
+		if p.explicitZone {
+			return fastcert.DNSTarget{}, zoneError("explicit DNS zone is required for this provider")
+		}
+		owner, err := effectiveOwner(target)
+		if err != nil {
+			return fastcert.DNSTarget{}, err
+		}
+		discoveryCtx, cancel := context.WithTimeout(ctx, zoneDiscoveryTimeout)
+		defer cancel()
+		resolved, err := p.zoneResolver(discoveryCtx, owner)
+		if timeout := zoneContextError(ctx, discoveryCtx); timeout != nil {
+			return fastcert.DNSTarget{}, timeout
+		}
+		if err != nil {
+			return fastcert.DNSTarget{}, zoneError("unable to discover authoritative DNS zone; configure DNS zone explicitly")
+		}
+		if !validAutoZone(normalizeZone(resolved)) {
+			return fastcert.DNSTarget{}, zoneError("unable to discover authoritative DNS zone; configure DNS zone explicitly")
+		}
+		target.Zone = resolved
+		zone, _, err := splitZoneAndName(target)
+		if err != nil {
+			return fastcert.DNSTarget{}, err
+		}
+		err = p.confirmZone(discoveryCtx, zone)
+		if timeout := zoneContextError(ctx, discoveryCtx); timeout != nil {
+			return fastcert.DNSTarget{}, timeout
+		}
+		if err != nil {
+			return fastcert.DNSTarget{}, err
+		}
+	}
+	zone, _, err := splitZoneAndName(target)
 	if err != nil {
 		return fastcert.DNSTarget{}, err
 	}
@@ -70,6 +137,37 @@ func (p *Provider) PrepareTarget(target fastcert.DNSTarget) (fastcert.DNSTarget,
 	return target, nil
 }
 
+func zoneContextError(parent, discovery context.Context) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	if discovery.Err() != nil {
+		return zoneError("DNS zone discovery timed out; configure DNS zone explicitly")
+	}
+	return nil
+}
+
+// confirmZone checks available zones when the driver offers that read-only
+// capability. Listing never implies that writes are authorized.
+func (p *Provider) confirmZone(ctx context.Context, zone string) error {
+	if p.zoneLister == nil {
+		return nil
+	}
+	zones, err := p.zoneLister.ListZones(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return zoneError("unable to confirm DNS zone with provider; configure DNS zone explicitly")
+	}
+	for _, candidate := range zones {
+		if normalizeZone(candidate.Name) == zone {
+			return nil
+		}
+	}
+	return zoneError("discovered DNS zone is not listed by provider; configure DNS zone explicitly")
+}
+
 // NewProvider wraps any value implementing both libdns.RecordAppender and libdns.RecordDeleter.
 func NewProvider(drv any, opts ...Option) (*Provider, error) {
 	if nilDriver(drv) {
@@ -80,7 +178,8 @@ func NewProvider(drv any, opts ...Option) (*Provider, error) {
 	if !ok1 || !ok2 {
 		return nil, errors.New("libdns: driver must implement libdns.RecordAppender and libdns.RecordDeleter")
 	}
-	p := &Provider{appender: app, deleter: del}
+	p := &Provider{appender: app, deleter: del, zoneResolver: discoverSystemZone}
+	p.zoneLister, _ = drv.(libdns.ZoneLister)
 	for _, opt := range opts {
 		if opt != nil {
 			opt(p)
@@ -102,12 +201,17 @@ func nilDriver(drv any) bool {
 	}
 }
 
-// Present appends a TXT record without overwriting sibling TXT records sharing the same owner name.
+// Present appends a TXT record without overwriting sibling TXT records sharing
+// the same owner name. Call PrepareTarget first when neither target.Zone
+// nor a fixed WithZone default is available.
 func (p *Provider) Present(ctx context.Context, target fastcert.DNSTarget) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	zone, relName, err := splitZoneAndName(target, p.zone)
+	if strings.TrimSpace(target.Zone) == "" {
+		target.Zone = p.zone
+	}
+	zone, relName, err := splitZoneAndName(target)
 	if err != nil {
 		return err
 	}
@@ -131,12 +235,16 @@ func (p *Provider) Present(ctx context.Context, target fastcert.DNSTarget) error
 	return err
 }
 
-// CleanUp deletes only the exact TXT value created by Present.
+// CleanUp deletes only the exact TXT value created by Present, using its
+// pinned zone or deterministic WithZone default. It must never rediscover DNS routing.
 func (p *Provider) CleanUp(ctx context.Context, target fastcert.DNSTarget) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	zone, relName, err := splitZoneAndName(target, p.zone)
+	if strings.TrimSpace(target.Zone) == "" {
+		target.Zone = p.zone
+	}
+	zone, relName, err := splitZoneAndName(target)
 	if err != nil {
 		return err
 	}
@@ -163,26 +271,36 @@ func normalizeZone(z string) string {
 	return s
 }
 
-func splitZoneAndName(target fastcert.DNSTarget, defaultZone string) (zone, relName string, err error) {
-	fqdn := strings.ToLower(strings.TrimSpace(target.EffectiveFQDN))
-	if fqdn == "" {
-		fqdn = strings.ToLower(strings.TrimSpace(target.FQDN))
+func zoneError(detail string) error {
+	return &fastcert.DiagnosticError{Detail: "libdns: " + detail, Err: fastcert.ErrValidation}
+}
+
+func effectiveOwner(target fastcert.DNSTarget) (string, error) {
+	raw := target.EffectiveFQDN
+	if strings.TrimSpace(raw) == "" {
+		raw = target.FQDN
 	}
-	if fqdn == "" {
-		return "", "", &fastcert.DiagnosticError{Detail: "libdns: target FQDN is empty", Err: fastcert.ErrValidation}
+	owner := normalizeZone(raw)
+	if !validDNSName(owner) {
+		return "", zoneError("invalid DNS challenge owner")
 	}
-	if !strings.HasSuffix(fqdn, ".") {
-		fqdn += "."
+	return owner, nil
+}
+
+func splitZoneAndName(target fastcert.DNSTarget) (zone, relName string, err error) {
+	fqdn, err := effectiveOwner(target)
+	if err != nil {
+		return "", "", err
 	}
 	zone = normalizeZone(target.Zone)
 	if zone == "" {
-		zone = defaultZone
+		return "", "", zoneError("DNS zone is required; prepare the target before mutating DNS")
 	}
-	if zone == "" {
-		return "", "", &fastcert.DiagnosticError{Detail: "libdns: explicit DNS zone is required", Err: fastcert.ErrValidation}
+	if !validDNSName(zone) {
+		return "", "", zoneError("invalid DNS zone")
 	}
-	if fqdn != zone && !strings.HasSuffix(fqdn, "."+zone) {
-		return "", "", &fastcert.DiagnosticError{Detail: "libdns: challenge owner is outside configured DNS zone", Err: fastcert.ErrValidation}
+	if !containsDNSName(zone, fqdn) {
+		return "", "", zoneError("challenge owner is outside configured DNS zone")
 	}
 	relName = libdns.RelativeName(fqdn, zone)
 	if relName == "" {

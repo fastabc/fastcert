@@ -95,7 +95,6 @@ func TestACMEDNSCredentialsBySelectedBuild(t *testing.T) {
 	c, _ := localACMEFixture(t)
 	a := c.ACME
 	a.Challenge = "dns-01"
-	a.DNSZone = "example.test"
 	a.DNSCredentialsFile = filepath.Join(t.TempDir(), "dns")
 	for _, tc := range []struct{ name, body string }{{"cloudflare", `{"api_token":"fixture"}`}, {"tencentcloud", `{"secret_id":"fixture-id","secret_key":"fixture-key"}`}} {
 		a.DNSProvider = tc.name
@@ -107,10 +106,25 @@ func TestACMEDNSCredentialsBySelectedBuild(t *testing.T) {
 			}
 			continue
 		}
-		tlsOK(t, validateACME(c, testOrigins(t, testDNS)))
+		origins := testOrigins(t, testDNS)
+		tlsOK(t, validateACME(c, origins))
 		if _, e := a.dnsDriver(); e != nil {
 			t.Fatal(e)
 		}
+		// Configuring the serving state preserves the omitted zone and does
+		// not perform discovery at startup. The manager prepares the actual
+		// target before each issuance; validate remains offline.
+		src, err := newACME(c, origins, true)
+		tlsOK(t, err)
+		rows, err := src.resolveState(t.Context())
+		tlsOK(t, err)
+		tlsOK(t, src.configureState(t.Context(), *a, rows))
+		rec, err := src.m.GetCertificateRecord(t.Context(), acmeCertID(testDNS))
+		tlsOK(t, err)
+		if rec.DNSZone != "" {
+			t.Fatal("HTTPS host prematurely selected a zone")
+		}
+		src.Close()
 		for _, bad := range []string{"{}", tc.body + " {}", `{"secret_key":"x","secret_key":"y"}`, `{"ignored":"must-not-appear"}`} {
 			tlsOK(t, os.WriteFile(a.DNSCredentialsFile, []byte(bad), 0600))
 			if _, e := a.dnsDriver(); e == nil || strings.Contains(e.Error(), "must-not-appear") {
@@ -137,5 +151,13 @@ func TestACMEDNSZoneCoversAllDomains(t *testing.T) {
 	bad := testOrigins(t, testDNS, "foreign.test")
 	if err := validateACMESyntax(c, bad); err == nil || !strings.Contains(err.Error(), "every ACME domain") {
 		t.Fatal("accepted multi-zone certificate request or skipped zone validation")
+	}
+	c.ACME.DNSZone = ""
+	if err := validateACMESyntax(c, bad); built != (err == nil) {
+		t.Fatal("automatic discovery should accept multiple explicitly configured origins")
+	}
+	c.ACME.DNSZone = "*.example.test"
+	if err := validateACMESyntax(c, ok); err == nil {
+		t.Fatal("accepted wildcard zone override")
 	}
 }

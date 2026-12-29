@@ -47,13 +47,24 @@ type DNSStatefulProvider interface {
 	StatefulOnly() bool
 }
 
+// DNSDefaultZoneProvider optionally supplies a fixed zone already configured
+// by the host. It returns a canonical lowercase zone without the trailing dot,
+// or an empty string when unset. DefaultZone must not perform I/O.
+// A certificate-specific zone always takes precedence.
+type DNSDefaultZoneProvider interface {
+	DefaultZone() string
+}
+
 // DNSCleanupProvider explicitly declares recoverable record semantics.
-// PrepareTarget resolves the actual zone and record identity before Present,
-// without mutating the DNS service. ExactCleanup promises deletion by exact
+// PrepareTarget resolves and validates the zone before Present, without
+// mutating DNS. It may discover a zone when target.Zone is empty and adjust
+// TTL, but must preserve the challenge identity and record owner. An explicit
+// zone must never be replaced or trigger discovery, including during cleanup.
+// ExactCleanup promises deletion by exact
 // name and value is safe and idempotent with a freshly constructed provider.
 // Providers without this capability require manual cleanup on interruption.
 type DNSCleanupProvider interface {
-	PrepareTarget(DNSTarget) (DNSTarget, error)
+	PrepareTarget(context.Context, DNSTarget) (DNSTarget, error)
 	ExactCleanup() bool
 }
 
@@ -86,7 +97,8 @@ type DNSProviderDescriptor struct {
 	Aliases      []string             `json:"aliases,omitempty"`
 	Fields       []DNSCredentialField `json:"fields,omitempty"`
 	Stateful     bool                 `json:"stateful,omitempty"`
-	RequiresZone bool                 `json:"requires_zone,omitempty"`
+	RequiresZone bool                 `json:"requires_zone,omitempty"` // the driver needs a concrete zone
+	AutoZone     bool                 `json:"auto_zone,omitempty"`     // an empty zone can be discovered
 	SchemaKnown  bool                 `json:"schema_known"`
 	Available    bool                 `json:"available"`
 }

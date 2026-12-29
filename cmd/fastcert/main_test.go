@@ -43,8 +43,11 @@ func TestRegisteredLibdnsProviders(t *testing.T) {
 		t.Fatalf("help must report the compiled provider count (%d)", len(names))
 	}
 	for _, provider := range []string{"cloudflare", "alidns"} {
-		if !strings.Contains(stdout.String(), "--dns "+provider+" --dns.zone example.com") {
-			t.Errorf("missing authoritative zone in %s example", provider)
+		if !strings.Contains(stdout.String(), "--dns "+provider+"\n") {
+			t.Errorf("missing automatic zone discovery example for %s", provider)
 		}
+	}
+	if !strings.Contains(stdout.String(), "Authoritative DNS zone; see fastcert dns info <provider> for discovery support") {
+		t.Fatal("help must point to provider-specific DNS zone support")
 	}
 }

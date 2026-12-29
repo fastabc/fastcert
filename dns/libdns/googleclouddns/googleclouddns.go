@@ -10,7 +10,7 @@ import (
 
 // Descriptor describes the Google Cloud DNS credential schema.
 func Descriptor() fastcert.DNSProviderDescriptor {
-	return fastcert.DNSProviderDescriptor{
+	return clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "googleclouddns",
 		DisplayName: "Google Cloud DNS",
 		Aliases:     []string{"google_cloud_dns", "gcloud"},
@@ -18,7 +18,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 			{Key: "gcp_project", Aliases: []string{"project"}, Label: "GCP Project ID", Required: true, EnvFallback: "GCE_PROJECT"},
 			{Key: "service_account_json", Aliases: []string{"gcp_application_default", "credentials_json"}, Label: "Service Account JSON", Description: "Service account JSON content (not a host file path); leave empty for Application Default Credentials.", Secret: true, EnvFallback: "GCE_SERVICE_ACCOUNT"},
 		},
-	}
+	})
 }
 
 // New constructs a Google Cloud DNS fastcert.DNSProvider from credential fields.

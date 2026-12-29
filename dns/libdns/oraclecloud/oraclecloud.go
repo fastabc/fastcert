@@ -13,7 +13,7 @@ import (
 
 // Descriptor describes the Oracle Cloud Infrastructure DNS credential schema.
 func Descriptor() fastcert.DNSProviderDescriptor {
-	return fastcert.DNSProviderDescriptor{
+	return clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "oraclecloud",
 		DisplayName: "Oracle Cloud DNS",
 		Aliases:     []string{"oci", "oci_dns", "oracle_cloud"},
@@ -32,7 +32,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 			{Key: "view_id", Label: "Private View ID", EnvFallback: "OCI_VIEW_ID"},
 			{Key: "compartment_id", Label: "Compartment ID", EnvFallback: "OCI_COMPARTMENT_OCID"},
 		},
-	}
+	})
 }
 
 // New constructs an Oracle Cloud DNS fastcert.DNSProvider from credential fields.

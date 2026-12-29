@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -20,19 +21,28 @@ const (
 	dnsCleanupTimeout  = 15 * time.Second
 )
 
-func prepareDNSRecord(r resolvedDNSProvider, credentialID string, target DNSTarget) (PendingDNSRecord, DNSTarget, error) {
+func prepareDNSRecord(ctx context.Context, r resolvedDNSProvider, credentialID string, target DNSTarget) (PendingDNSRecord, DNSTarget, error) {
+	zone, err := r.configuredZone(target.Zone)
+	if err != nil {
+		return PendingDNSRecord{}, DNSTarget{}, err
+	}
+	target.Zone = zone
 	mode := dnsCleanupManual
 	if r.stateful {
 		mode = dnsCleanupProcess
 	}
 	if p, ok := r.provider.(DNSCleanupProvider); ok {
 		var err error
-		target, err = p.PrepareTarget(target)
+		target, err = prepareDNSTarget(ctx, p, target, r.requiresZone || p.ExactCleanup())
 		if err != nil {
 			return PendingDNSRecord{}, DNSTarget{}, err
 		}
 		if !r.stateful && p.ExactCleanup() && (credentialID == "" || r.credentialVersion != "") {
 			mode = dnsCleanupExact
+		}
+	} else if r.requiresZone {
+		if err := validatePreparedDNSTarget(target, target, true); err != nil {
+			return PendingDNSRecord{}, DNSTarget{}, err
 		}
 	}
 	rec := PendingDNSRecord{
@@ -46,6 +56,85 @@ func prepareDNSRecord(r resolvedDNSProvider, credentialID string, target DNSTarg
 		}
 	}
 	return rec, target, nil
+}
+
+// configuredZone binds an explicitly configured routing decision before
+// asking any provider to prepare a target. Recovery already has the recorded
+// explicit zone and therefore never needs the current host default.
+func (r resolvedDNSProvider) configuredZone(zone string) (string, error) {
+	if zone == "" {
+		if p, ok := r.provider.(DNSDefaultZoneProvider); ok {
+			zone = p.DefaultZone()
+		}
+	}
+	if zone != "" && !validDNSRouteZone(zone) {
+		return "", &DiagnosticError{Detail: "DNS-01 configured zone is invalid", Err: ErrValidation}
+	}
+	if zone == "" && r.requiresZone && !r.autoZone {
+		return "", explicitDNSZoneRequired()
+	}
+	return zone, nil
+}
+
+func validDNSRouteZone(zone string) bool {
+	// A DNS authority is a record owner, not a certificate SAN. It may,
+	// for example, be delegated at _acme-challenge.example.test itself.
+	if _, err := netip.ParseAddr(zone); err == nil {
+		return false
+	}
+	return validDNSCleanupOwner(zone + ".")
+}
+
+func explicitDNSZoneRequired() error {
+	return &DiagnosticError{Detail: "DNS-01 provider: explicit DNS zone is required", Err: ErrValidation}
+}
+
+// prepareDNSTarget is shared by preflight, issuance and recovery. Never
+// accept a preparer that silently replaces an explicit zone, TXT identity or
+// effective owner. Only a previously empty zone and TTL may be supplied.
+func prepareDNSTarget(ctx context.Context, p DNSCleanupProvider, target DNSTarget, requireZone bool) (DNSTarget, error) {
+	if err := ctx.Err(); err != nil {
+		return DNSTarget{}, err
+	}
+	if err := validatePreparedDNSTarget(target, target, false); err != nil {
+		return DNSTarget{}, err
+	}
+	prepared, err := p.PrepareTarget(ctx, target)
+	if err != nil {
+		return DNSTarget{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return DNSTarget{}, err
+	}
+	if err := validatePreparedDNSTarget(target, prepared, requireZone); err != nil {
+		return DNSTarget{}, err
+	}
+	return prepared, nil
+}
+
+func validatePreparedDNSTarget(original, prepared DNSTarget, requireZone bool) error {
+	identity := prepared
+	identity.Zone, identity.TTL = original.Zone, original.TTL
+	if identity != original || (original.Zone != "" && prepared.Zone != original.Zone) {
+		return &DiagnosticError{Detail: "DNS-01 provider changed the requested challenge target", Err: ErrValidation}
+	}
+	if !validDNSCleanupOwner(prepared.EffectiveFQDN) {
+		return &DiagnosticError{Detail: "DNS-01 effective challenge owner is invalid", Err: ErrValidation}
+	}
+	if prepared.Zone == "" {
+		if requireZone {
+			return &DiagnosticError{Detail: "DNS-01 provider did not resolve a zone; configure an explicit DNS zone", Err: ErrValidation}
+		}
+		return nil
+	}
+	zone := prepared.Zone
+	if !validDNSRouteZone(zone) {
+		return &DiagnosticError{Detail: "DNS-01 provider zone is invalid", Err: ErrValidation}
+	}
+	if prepared.EffectiveFQDN != zone+"." && !strings.HasSuffix(prepared.EffectiveFQDN, "."+zone+".") {
+		return &DiagnosticError{Detail: "DNS-01 challenge owner is outside configured DNS zone", Err: ErrValidation}
+	}
+	return nil
 }
 
 // exactTarget rebuilds only the non-secret identity needed by an exact TXT
@@ -64,7 +153,7 @@ func (r PendingDNSRecord) exactTarget() (DNSTarget, bool) {
 	if name, err := normalizeCertDNSName(r.Identifier); err != nil || name != r.Identifier {
 		return DNSTarget{}, false
 	}
-	if zone, err := normalizeCertDNSName(r.Zone); err != nil || zone != r.Zone || strings.Contains(zone, "*") {
+	if !validDNSRouteZone(r.Zone) {
 		return DNSTarget{}, false
 	}
 	if !validDNSCleanupOwner(r.EffectiveFQDN) || !validDNSCleanupOwner(r.FQDN) {
@@ -193,8 +282,12 @@ func (m *Manager) recoverDNSRecords(ctx context.Context, op Operation) error {
 		default:
 			if p, ok := r.provider.(DNSCleanupProvider); !ok || !p.ExactCleanup() {
 				manualReason = "manual DNS cleanup required; exact deletion not supported"
-			} else if prepared, err := p.PrepareTarget(target); err != nil || prepared.Zone != target.Zone || prepared.EffectiveFQDN != target.EffectiveFQDN || prepared.Value != target.Value {
-				manualReason = "manual DNS cleanup required; target no longer matches provider routing"
+			} else if _, err := prepareDNSTarget(cleanCtx, p, target, true); err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					cleanupErr = err
+				} else {
+					manualReason = "manual DNS cleanup required; target no longer matches provider routing"
+				}
 			} else {
 				cleanupErr = r.provider.CleanUp(cleanCtx, target)
 			}

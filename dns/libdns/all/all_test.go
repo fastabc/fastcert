@@ -2,11 +2,11 @@ package all_test
 
 import (
 	"errors"
-	"github.com/fastabc/fastcert"
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/fastabc/fastcert"
 	clibdns "github.com/fastabc/fastcert/dns/libdns"
 	"github.com/fastabc/fastcert/dns/libdns/all"
 )
@@ -38,13 +38,35 @@ func TestRegisterAllLightweightProviders(t *testing.T) {
 		}
 	}
 	for _, desc := range clibdns.Descriptors() {
-		if !desc.RequiresZone {
-			t.Errorf("provider %q is missing RequiresZone=true", desc.Name)
+		wantAuto := desc.Name != "acmedns" && desc.Name != "duckdns"
+		if !desc.RequiresZone || desc.AutoZone != wantAuto {
+			t.Errorf("provider %q is missing DNS zone capabilities", desc.Name)
 		}
 		for _, f := range desc.Fields {
 			if f.EnvFallback == "" {
 				t.Errorf("provider %q field %q is missing EnvFallback", desc.Name, f.Key)
 			}
+		}
+	}
+}
+
+func TestExplicitZoneProviders(t *testing.T) {
+	if err := all.Register(); err != nil {
+		t.Fatal(err)
+	}
+	fixtures := map[string]map[string]string{
+		"duckdns": {"api_token": "synthetic"},
+		"acmedns": {"username": "synthetic", "password": "synthetic", "subdomain": "synthetic", "server_url": "https://example.invalid"},
+	}
+	for name, fields := range fixtures {
+		p, err := clibdns.New(name, fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := fastcert.BuildDNSTarget("app.example.test", "tok.thumb", "", "", 60)
+		_, err = p.(fastcert.DNSCleanupProvider).PrepareTarget(t.Context(), target)
+		if !errors.Is(err, fastcert.ErrValidation) || fastcert.FailureDetail(err) != "libdns: explicit DNS zone is required for this provider" {
+			t.Fatalf("%s: must not attempt discovery: %v", name, err)
 		}
 	}
 }

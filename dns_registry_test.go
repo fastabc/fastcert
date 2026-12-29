@@ -310,7 +310,7 @@ type preflightZoneFixture struct {
 
 func (preflightZoneFixture) Present(context.Context, DNSTarget) error { return nil }
 func (preflightZoneFixture) CleanUp(context.Context, DNSTarget) error { return nil }
-func (f preflightZoneFixture) PrepareTarget(t DNSTarget) (DNSTarget, error) {
+func (f preflightZoneFixture) PrepareTarget(_ context.Context, t DNSTarget) (DNSTarget, error) {
 	return f.prepare(t)
 }
 func (preflightZoneFixture) ExactCleanup() bool { return false }

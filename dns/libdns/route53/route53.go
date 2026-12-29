@@ -14,7 +14,7 @@ import (
 
 // Descriptor describes the Route 53 credential schema.
 func Descriptor() fastcert.DNSProviderDescriptor {
-	return fastcert.DNSProviderDescriptor{
+	return clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "route53",
 		DisplayName: "AWS Route 53",
 		Aliases:     []string{"aws_route53"},
@@ -30,7 +30,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 			{Key: "skip_route53_sync_on_delete", Type: "boolean", Label: "Skip Sync on Delete", EnvFallback: "AWS_SKIP_ROUTE53_SYNC_ON_DELETE"},
 			{Key: "hosted_zone_id", Aliases: []string{"zone_id"}, Label: "Hosted Zone ID", EnvFallback: "AWS_HOSTED_ZONE_ID"},
 		},
-	}
+	})
 }
 
 // New constructs a Route 53 fastcert.DNSProvider from credential fields.

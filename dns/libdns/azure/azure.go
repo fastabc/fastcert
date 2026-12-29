@@ -10,7 +10,7 @@ import (
 
 // Descriptor describes the Azure DNS credential schema.
 func Descriptor() fastcert.DNSProviderDescriptor {
-	return fastcert.DNSProviderDescriptor{
+	return clibdns.Describe(fastcert.DNSProviderDescriptor{
 		Name:        "azure",
 		DisplayName: "Azure DNS",
 		Aliases:     []string{"azure_dns", "azuredns"},
@@ -21,7 +21,7 @@ func Descriptor() fastcert.DNSProviderDescriptor {
 			{Key: "client_id", Aliases: []string{"clientId"}, Label: "Client ID", EnvFallback: "AZURE_CLIENT_ID"},
 			{Key: "client_secret", Aliases: []string{"clientSecret"}, Label: "Client Secret", Secret: true, EnvFallback: "AZURE_CLIENT_SECRET"},
 		},
-	}
+	})
 }
 
 // New constructs an Azure DNS fastcert.DNSProvider from credential fields.
