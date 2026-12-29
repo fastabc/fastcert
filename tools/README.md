@@ -55,7 +55,7 @@ FastCert root, ACME issuers and DNS packages. The independent consumer exercises
 shared Manager adoption, TLS handshakes, rotation, rollback and withdrawal. ACME-only excludes DNS, and optional DNS
 combinations include only their selected drivers. CLI production import checks
 distinguish Full/Lite from test-only imports; the DNS gate retains the explicit
-Linux x/net allowlist. Go feature tests, root builds/tests for six OS/architecture
+exact x/net DNS allowlist (including publicsuffix only for DNS-enabled HTTPS, to reject bare ICANN suffixes). Go feature tests, root builds/tests for six OS/architecture
 targets and isolated Pebble tests are separate checks. Cross-target compilation
 does not demonstrate runtime support; SQL backend integrations need isolated
 test services and explicit opt-in.

@@ -71,15 +71,16 @@ class DependencyGates(unittest.TestCase):
             with self.subTest(dep=dep), self.assertRaises(ValueError):
                 checks.assert_https_packages(paths | {dep}, "")
 
-    def test_linux_dns_socket_exception_is_exact_and_tagged(self):
+    def test_dns_socket_and_public_suffix_exceptions_are_exact_and_tagged(self):
         for tags in ("", "fastcert_acme"):
             for path in checks.X_NET_DNS:
                 with self.assertRaises(ValueError):
                     checks.assert_https_packages(self.https_paths(tags) | {path}, tags)
         for tags in checks.HTTPS_TAGS[2:]:
             checks.assert_https_packages(self.https_paths(tags) | checks.X_NET_DNS, tags)
-            with self.assertRaises(ValueError):
-                checks.assert_https_packages(self.https_paths(tags) | {"golang.org/x/net/ipv4/extra"}, tags)
+            for forbidden in ("golang.org/x/net/ipv4/extra", "golang.org/x/net/publicsuffix/extra", "golang.org/x/net/http2"):
+                with self.subTest(tags=tags, forbidden=forbidden), self.assertRaises(ValueError):
+                    checks.assert_https_packages(self.https_paths(tags) | {forbidden}, tags)
 
     def test_provider_must_be_included_only_for_declared_tag(self):
         for tags, provider, other in (("fastcert_acme,dns_cloudflare", "cloudflare", "tencentcloud"),

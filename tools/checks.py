@@ -29,7 +29,7 @@ TAG_MATRIX = {
     "cmd/fastcert": CLI_TAGS,
 }
 X_NET_DNS = frozenset("golang.org/x/net/" + p for p in
-                     ("bpf", "internal/iana", "internal/socket", "ipv4", "ipv6"))
+                     ("bpf", "internal/iana", "internal/socket", "ipv4", "ipv6", "publicsuffix"))
 PLATFORMS = ("linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64",
              "windows/amd64", "windows/arm64")
 LEGO_DNS_FORBIDDEN = re.compile(
