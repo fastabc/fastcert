@@ -310,8 +310,7 @@ The generic inventory/plan/status, API diff and SDK artifact qualification are
 FastRelease commands. Do not remove the FastCert-specific gates or add another
 role policy. GitHub Release publication itself stays in the protected workflow.
 
-**Development release API policy:** FastCert v0.3.0 and further development
-releases do not maintain historical API compatibility or compatibility shims.
+**Development release API policy:** FastCert development releases do not maintain historical API compatibility or compatibility shims.
 `make api-check` defaults to `BASE=none` and explicitly prints “not evaluated”;
 neither CI nor the release workflow invokes it as a gate. This does not relax
 current SDK/CLI contracts, FastUI coordination, exact floor/feature tests,
@@ -321,7 +320,7 @@ The optional diagnostic for historical v0.2.0 uses the checked-in
 [`tools/baselines/v0.2.0.json`](baselines/v0.2.0.json) for the historical side
 only. Its staged tags and old fixture path were verified against the published
 cohort; the candidate retains the current same-commit policy. Run
-`make api-check BASE=v0.2.0 API_VERSION=v0.3.0 API_PREFETCH=1` on a frozen
+`make api-check BASE=v0.2.0 API_VERSION=v0.4.0 API_PREFETCH=1` on a frozen
 candidate to investigate historical differences (including removals); it may
 exit nonzero and is **not** a release prerequisite. Do not change immutable
 historical tags or weaken candidate provenance to get a diagnostic pass.

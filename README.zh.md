@@ -27,10 +27,10 @@ FastCert 不是 CA 服务、反向代理、身份管理平台或后台任务服�
 
 ### 1. 为现有 Go 服务接入 HTTPS
 
-在仓库根目录用 Python 3.11+、Git 和 Go 1.27.5+ 运行自带的[公共 API 示例](https/examples/server/main.go)。以下命令仅检查本地 proxy 模式配置，不监听端口、不访问外部 CA 或 DNS：
+在对应 v0.4.0 的源码目录中，SDK 标签可下载后，使用 Go 1.26.0 或更新版本运行自带的[公共 API 示例](https/examples/server/main.go)。以下命令仅检查本地 proxy 模式配置，不监听端口、不访问外部 CA 或 DNS：
 
 ```sh
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C https run ./examples/server -config examples/server/proxy.json -check
+GOWORK=off go -C https run ./examples/server -config examples/server/proxy.json -check
 # valid TLS mode: proxy; origins=2
 ```
 
@@ -38,7 +38,7 @@ python3 tools/fastcert.py candidate run v0.4.0 -- go -C https run ./examples/ser
 
 ### 2. 直接使用证书生命周期内核
 
-当前源码使用已正式发布的 FastKit v0.4.0，FastCert **v0.4.0 候选版**正在验收，最新正式发布的 SDK 仍为 **v0.3.7**。支持自动发现的 libdns 服务商在未填写 DNS Zone 时识别权威区；高级配置可显式覆盖，预检展示每个域名的解析结果。从 v0.3.0 升级时，将 `webapi`、`issuer/xacme` 的导入路径改为 `httpapi`、`issuer/acmex`，并同步更新操作历史和 SSE 客户端。详见[升级说明](CHANGELOG.md)。
+FastCert **v0.4.0** 使用 FastKit v0.4.0，所有 SDK 模块的最低版本均为 Go 1.26.0。支持自动发现的 libdns 服务商在未填写 DNS Zone 时识别权威区；高级配置可显式覆盖，预检展示每个域名的解析结果。
 
 在本仓库根目录可直接运行下方 Go 示例。独立应用请等所需模块的标签都已发布后，再在应用模块里执行以下命令。仅使用内核时只需第一条。
 
@@ -47,7 +47,7 @@ go get github.com/fastabc/fastcert@v0.4.0
 go get github.com/fastabc/fastcert/https@v0.4.0
 ```
 
-已发布版本可查阅 [v0.3.7 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.3.7) 与 [v0.3.7 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.7)。
+发布参考：[v0.4.0 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.4.0) · [v0.4.0 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.4.0) · [更新日志](CHANGELOG.md)。对应标签尚不可下载时，请使用[开发指南](tools/README.md)中的隔离候选验证流程。
 
 以下示例直接使用内存账本，在本地离线签发一张**开发用自签名证书**，不需要外部签发器、DNS 驱动或网络监听，也不会建立公网受信任的证书。
 
@@ -99,11 +99,11 @@ func main() {
 
 ### 3. 使用独立 CLI
 
-从仓库根目录使用 Go 1.27.5+ 和 Python 3.11+ 构建候选 CLI，并在临时目录离线自签。候选工具从本地源码装配同版本模块，无需等待 v0.4.0 标签。
+使用 Go 1.27.5 或更新版本从对应发布标签安装 v0.4.0 CLI，并在临时目录离线自签。直接下载预编译制品则无需 Go 编译环境。
 
 ```sh
 work="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$work/fastcert" .
+GOBIN="$work" go install github.com/fastabc/fastcert/cmd/fastcert@v0.4.0
 "$work/fastcert" run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
 ```
 
@@ -124,7 +124,7 @@ python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$
 - 崩溃安全的签发账本：通过事务围栏保证恢复材料单一归属，CA 下单/提交 CSR 结果不明确时阻止盲目重复；部署失败复用已验证的候选证书，配置部署钩子时必须收到匹配的部署回执才能采纳。
 - 多 DNS SAN、RFC 8738 公网 IP 证书、ACME Profile 与 EAB；标准库实现 HTTP-01 和 TLS-ALPN-01 验证处理，可选 DNS-01 适配器。
 - 基于 [`fastkit/tlsstore`](https://github.com/fastabc/fastkit) 的无锁 SNI 快照、严格证书 Slot（支持 `SlotOptions.TrustRoots`、`VerifyPolicy.AllowAnyServerName`）、mTLS 安全的 `InstallACMEHandshake` 与 PEM 热加载；On-Demand TLS 默认拒绝准入，支持 SSRF 安全 Ask 请求、并发去重、限流与 `Manager.IssueOnDemand`。
-- 无 shell 的原子版本化/扁平发布器（`root` 运行时保持非 root 服务目录的属主/属组）；统一接入 [`fastkit/objstore`](https://github.com/fastabc/fastkit) 存储（`memory`、单机 Snapshot+WAL `file`、分布式 `etcd`、透明 AES-256-GCM `encrypted` 加密、零解密 `ListMeta`、`file.OpenReadOnly` / `objstore.NewReadOnly` 只读诊断、`WithWatchSync` 基于 `objstore.Follow` 的亚秒级推送同步与 `objstore.LeaseStore`），并内置证书历史版本归档（每证书默认保留最近 20 代，支持单调代次回滚）。
+- 无 shell 的 versioned 整代原子切换与 flat 逐文件原子发布（`root` 运行时保持非 root 服务目录的属主/属组）；统一接入 [`fastkit/objstore`](https://github.com/fastabc/fastkit) 存储（`memory`、单机 Snapshot+WAL `file`、分布式 `etcd`、透明 AES-256-GCM `encrypted` 加密、零解密 `ListMeta`、`file.OpenReadOnly` / `objstore.NewReadOnly` 只读诊断、`WithWatchSync` 基于 `objstore.Follow` 的亚秒级推送同步与 `objstore.LeaseStore`），并内置证书历史版本归档（每证书默认保留最近 20 代，支持单调代次回滚）。
 - 可嵌入管理 API（`httpapi.AllActions()`）、历史版本查询与单调回滚接口、持久化运行结果、SSE 进度、脱敏诊断，以及统一的宿主授权/二次认证/审计钩子（`WithAuditHook` / `Manager.EmitAudit`）。
 
 ## 模块布局
@@ -134,7 +134,7 @@ python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$
 | 核心包 | 职责 |
 | --- | --- |
 | `fastcert` | `Manager`、生命周期、证书历史版本归档/回滚、挑战处理器、Issuer/DNS 接口及 `objstore` 乐观事务引擎 |
-| [`publisher`](publisher) | 版本化与扁平原子文件发布 |
+| [`publisher`](publisher) | versioned 整代、flat 逐文件原子发布 |
 | [`ondemand`](ondemand) | 安全准入的 On-Demand TLS |
 | [`httpapi`](httpapi) | `net/http` 管理 API 和 SSE |
 

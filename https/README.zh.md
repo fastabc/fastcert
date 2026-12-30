@@ -15,11 +15,11 @@
 
 ## 独立嵌入
 
-参考[采用公开 API 的独立示例](examples/server/main.go)。验证 v0.4.0 候选版时，在仓库根目录使用 Python 3.11+、Git 和 Go 1.27.5+ 执行下列命令，工具会从本地源码解析尚未发布的模块。HTTPS 子模块自身的最低版本为 Go 1.26.0。
+在宿主 Go 模块中执行 `go get github.com/fastabc/fastcert/https@v0.4.0` 引入独立 HTTPS 子模块。SDK 标签可下载后，在对应 v0.4.0 源码目录使用 Go 1.26.0+ 运行[公开 API 独立示例](examples/server/main.go)。标签尚未发布时参见[隔离候选验证](../tools/README.md#candidate-vs-published-source)。
 
 ```sh
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C https run ./examples/server -config examples/server/proxy.json -check
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C https run ./examples/server -config examples/server/proxy.json
+GOWORK=off go -C https run ./examples/server -config examples/server/proxy.json -check
+GOWORK=off go -C https run ./examples/server -config examples/server/proxy.json
 # 仅 127.0.0.1:8089 的双域诊断 HTTP 后端
 ```
 

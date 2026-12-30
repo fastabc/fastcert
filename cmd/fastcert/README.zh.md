@@ -16,11 +16,11 @@
 # 完整版（默认，内置全部 32 家 libdns 提供商）
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 
-# 轻量版（26 家轻量 libdns 提供商，约 13 MiB）
+# 轻量版（26 家轻量 libdns 提供商）
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
 
 # 指定版本与安装目录
-curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.7 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.4.0 --dir /usr/local/bin
 ```
 
 [`get.sh`](../../get.sh) 支持的参数与环境变量：`--full` / `--lite`（`FASTCERT_VARIANT`）、`--version`（`FASTCERT_VERSION`）、`--dir`（`FASTCERT_INSTALL_DIR`）、`--base-url`（`FASTCERT_RELEASE_BASE_URL`，便于内网镜像源部署）。
@@ -35,24 +35,24 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 
 ### 从源码构建
 
-在仓库根目录运行。候选构建需要 Go 1.27.5+、Python 3.11+ 和 Git。工具使用临时模块代理，输出写到指定的绝对路径，构建时无需公开的 v0.4.0 标签。
+在对应 v0.4.0 的源码目录中使用 Go 1.27.5+ 构建，要求 SDK 标签已可下载。发布前可使用[开发指南](../../tools/README.md#candidate-vs-published-source)中的临时模块代理构建、验证隔离候选版本。
 
 ```sh
 out="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$out/fastcert" .
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
+GOWORK=off go -C cmd/fastcert build -o "$out/fastcert" .
+GOWORK=off go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
 "$out/fastcert" version
 "$out/fastcert-lite" version
 ```
 
 ### 安装已发布的源码版本
 
-以下命令安装已发布的 v0.3.7。等 SDK 和 CLI 的 v0.4.0 标签均发布后，才能替换为 `v0.4.0`；现在请用上面的命令构建候选。
+以下命令按 v0.4.0 发布标签安装源码，CLI 自身与它引用的全部 SDK 模块均须有对应标签。
 
 ```sh
-go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.4.0
 # 或改用 Lite
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.4.0
 ```
 
 Release 预编译制品带有版本标记；直接通过 Go 源码安装的 CLI 可能显示 `dev`，用 `go version -m $(command -v fastcert)` 可确认真实模块版本。
@@ -195,7 +195,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 内部 ACME 账号、崩溃安全检查点、证书历史版本归档（每证书默认 20 代）、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带排他目录锁的 `fastkit/objstore/file` Snapshot+WAL 存储）。单个 PEM 文件原子替换；需要同时切换整套证书时请选择 `versioned`。FastCert 在 `DeployHook` 完成后校验 `DeployReceipt`；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。完整的 `objstore` 与发布器磁盘契约见 [docs/cookbook/storage.zh.md](../../docs/cookbook/storage.zh.md)。
 
-自 v0.3.5 起，`inspect --json` 使用 `operations` 返回操作历史。若回滚部署中断，先核对目标文件、操作状态和当前代次。确认外部结果并决定放弃该操作后，才执行 `fastcert reset <id>`。重置不会撤销已经写入的文件。
+`inspect --json` 使用 `operations` 返回操作历史。若回滚部署中断，先核对目标文件、操作状态和当前代次。确认外部结果并决定放弃该操作后，才执行 `fastcert reset <id>`。重置不会撤销已经写入的文件。
 
 配合同版 SDK，`list --json` 和 `inspect --json` 会返回非空[证书标签](../../docs/cookbook/management.zh.md#证书标签)。这些公开路由信息通过 SDK 或 Web API 管理。CLI 保留已有标签，不提供标签参数。
 
@@ -306,7 +306,7 @@ Google Cloud DNS 的 CLI 接受受权限保护的本地 JSON 文件。执行 `dn
 | `config dump` | `show` | 输出合并后的生效配置（`--format yaml\|json\|toml`，默认脱敏，`--unredacted` 可显示明文） |
 | `config explain <path>` | — | 追溯指定配置路径的生效来源层（密钥保持脱敏） |
 | `config template` | `init`, `schema` | 生成配置模板（`--format env\|export\|yaml\|jsonschema`） |
-| `env [id]` | — | 输出 POSIX 安全转义的 `export FASTCERT_*=...` 供 `eval` 消费 |
+| `env [id]` | — | 输出 POSIX 安全转义的 `export` 与 `unset` 供 `eval` 消费；不存在的签发者或叶证书路径将被清除 |
 | `export [id]` | — | 将已采纳证书按 `--layout` 重新导出到 `--out`（非加锁只读访问，不阻塞活动写者） |
 | `versions [id]` | — | 按代次倒序列出证书的归档历史版本（只读） |
 | `rollback <id> <gen>` | — | 校验并将指定历史版本单调晋升为 `CurrentGeneration + 1`，同步重新导出 |

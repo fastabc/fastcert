@@ -92,15 +92,16 @@ Implemented in [`publisher/flat.go`](../../publisher/flat.go).
 
 ### 2.3 CLI Export and Default Paths
 
-Implemented in [`cmd/fastcert/internal/cli/config_schema.go`](../../cmd/fastcert/internal/cli/config_schema.go), [`config_flags.go`](../../cmd/fastcert/internal/cli/config_flags.go), [`config_loader.go`](../../cmd/fastcert/internal/cli/config_loader.go), [`manager.go`](../../cmd/fastcert/internal/cli/manager.go), and [`output.go`](../../cmd/fastcert/internal/cli/output.go).
+Implemented in [`cmd/fastcert/internal/cli/config_schema.go`](../../cmd/fastcert/internal/cli/config_schema.go), [`config_flags.go`](../../cmd/fastcert/internal/cli/config_flags.go), [`config_loader.go`](../../cmd/fastcert/internal/cli/config_loader.go), [`manager.go`](../../cmd/fastcert/internal/cli/manager.go), [`output.go`](../../cmd/fastcert/internal/cli/output.go), and [`export_lego.go`](../../cmd/fastcert/internal/cli/export_lego.go).
 
 - Default `--path` is `.fastcert`; the internal `objstore/file` state lives at `<path>/state/` (optionally wrapped with `objstore/encrypted` via `--state-key-file`, `--state-key-env`, or `--state-keyring-dir` + `--state-key-scope`).
 - Export directory `--out` defaults to `--path` and supports `--layout lego|flat|versioned`:
   - **`lego` (CLI default)**: writes to `<out>/certificates/` (`0700`, wildcard `*` sanitized to `_`):
     - `<base>.crt` (`0644`, fullchain PEM)
     - `<base>.key` (`0600`, private key PEM)
-    - `<base>.issuer.crt` (`0644`, intermediate chain when present)
+    - `<base>.issuer.crt` (`0644`, optional issuer chain; removed when the new bundle has none)
     - `<base>.json` (`0644`, metadata including `domain`, `cert_id`, `certUrl`, `generation`, `sans`, `ips`, `key_type`, `issuer`, `not_before`, `not_after`, `sha256_fingerprint`)
+    - Each file is replaced atomically within an owner-only directory; existing file backups are bounded, a conflicting slot owner or stale generation is rejected, and a detected write or directory-sync failure attempts rollback. Choose another layout for primary names ending with `.issuer`.
   - **`flat`** and **`versioned`**: delegate directly to `publisher.FlatPublisher` and `publisher.VersionedPublisher`.
 - See [cmd/fastcert/README.md](../../cmd/fastcert/README.md) for CLI flags and export commands.
 

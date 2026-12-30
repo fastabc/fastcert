@@ -16,11 +16,11 @@ Download the prebuilt binary for your OS/arch directly from [GitHub Releases](ht
 # Full edition (default, all 32 libdns providers)
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 
-# Lite edition (26 lightweight libdns providers, ~13 MiB)
+# Lite edition (26 lightweight libdns providers)
 curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --lite
 
 # Pin a specific version and custom install directory
-curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.3.7 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh -s -- --version cmd/fastcert/v0.4.0 --dir /usr/local/bin
 ```
 
 Supported flags / env vars in [`get.sh`](../../get.sh): `--full` / `--lite` (`FASTCERT_VARIANT`), `--version` (`FASTCERT_VERSION`), `--dir` (`FASTCERT_INSTALL_DIR`), `--base-url` (`FASTCERT_RELEASE_BASE_URL` for private mirrors).
@@ -35,24 +35,24 @@ Prebuilt archives for `linux`, `darwin`, and `windows` (`amd64` / `arm64`) are p
 
 ### Build from Source
 
-Run from the repository root with Go 1.27.5+, Python 3.11+ and Git. The candidate build uses a temporary module proxy and writes to the absolute output paths below. It works before the v0.4.0 tags are available.
+Run from the matching v0.4.0 checkout with Go 1.27.5+ after the SDK tags are available. Before publication, use the temporary proxy in the [developer guide](../../tools/README.md#candidate-vs-published-source) to build and test an isolated candidate.
 
 ```sh
 out="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$out/fastcert" .
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
+GOWORK=off go -C cmd/fastcert build -o "$out/fastcert" .
+GOWORK=off go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
 "$out/fastcert" version
 "$out/fastcert-lite" version
 ```
 
 ### Install a published source version
 
-The published version is v0.3.7. Once the SDK and CLI v0.4.0 tags are both published, substitute `v0.4.0` below; until then, use the candidate build above.
+Use the v0.4.0 release tags for source installation. The CLI module requires its own tag as well as all referenced SDK tags.
 
 ```sh
-go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
+go install github.com/fastabc/fastcert/cmd/fastcert@v0.4.0
 # Or install Lite instead
-# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
+# go install -tags fastcert_lite github.com/fastabc/fastcert/cmd/fastcert@v0.4.0
 ```
 
 Release archives carry the stamped version. A plain Go source install may display `dev` in the CLI; `go version -m $(command -v fastcert)` reports its actual module version.
@@ -195,7 +195,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 Internal ACME accounts, crash-safe order checkpoints, archived bundle versions (default 20 per certificate), run history, and saved DNS credentials live in `<path>/state` (a `0700` `fastkit/objstore/file` Snapshot+WAL store with exclusive directory locking). Each exported PEM file is replaced atomically. Use `versioned` when readers must switch the entire bundle together. FastCert verifies `DeployReceipt` after `DeployHook`; failed writes keep the candidate certificate for zero-cost retry. For full `objstore` and `publisher` layout and recovery contracts, see [docs/cookbook/storage.md](../../docs/cookbook/storage.md).
 
-Since v0.3.5, `inspect --json` returns history under `operations`. After an interrupted rollback, compare deployed files with the recorded operation and current generation. Use `fastcert reset <id>` only after reconciling the external result and deciding to abandon the operation. Reset does not undo file writes.
+`inspect --json` returns history under `operations`. After an interrupted rollback, compare deployed files with the recorded operation and current generation. Use `fastcert reset <id>` only after reconciling the external result and deciding to abandon the operation. Reset does not undo file writes.
 
 With the matching SDK, `list --json` and `inspect --json` include nonempty [certificate labels](../../docs/cookbook/management.md#certificate-labels). Manage these public routing values through the SDK or Web API. The CLI preserves existing labels and has no label flag.
 
@@ -306,7 +306,7 @@ See [dns/README.md](../../dns/README.md) for binary size benchmarks and library-
 | `config dump` | `show` | Dump effective merged config (`--format yaml\|json\|toml`, `--unredacted`) |
 | `config explain <path>` | — | Show which config/env/flag layer wrote a dotted path (redacted) |
 | `config template` | `init`, `schema` | Generate config template (`--format env\|export\|yaml\|jsonschema`) |
-| `env [id]` | — | Print POSIX-escaped `export FASTCERT_*=...` variables for `eval` |
+| `env [id]` | — | Print POSIX-escaped `export` and `unset` statements for `eval`; absent issuer/leaf paths are unset |
 | `export [id]` | — | Re-export an adopted certificate from state to `--out` in `--layout` (non-locking read-only state access) |
 | `versions [id]` | — | List archived adopted bundle generations for a certificate (newest first, read-only) |
 | `rollback <id> <gen>` | — | Validate and monotonically promote an archived generation as `CurrentGeneration + 1` and re-export |

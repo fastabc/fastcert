@@ -10,7 +10,7 @@
 
 管理 API 路径均相对于实际挂载地址。
 
-v0.4.0 候选版仅通过 `features` 表达能力，移除旧的顶层 `supports_*` 重复字段。概览为轻量投影，并非完整证书记录；配置显式 AuthHook 时，近期操作详情与批量动作执行资源级授权。
+v0.4.0 仅通过 `features` 表达能力，移除旧的顶层 `supports_*` 重复字段。概览为轻量投影，并非完整证书记录；配置显式 AuthHook 时，近期操作详情与批量动作执行资源级授权。
 
 ### 条件写入
 
@@ -31,6 +31,8 @@ POST 只创建（重复 ID 返回 409）；GET/list 返回 `version`，单条 GE
 ### 签发
 
 `POST /certificates/{id}/issue` 返回 202 和持久化的 `operation_id`，不代表证书已签发完成。通过 `GET /certificates/{id}/operations/{operationId}` 或其 `/events` 流确认结果，断流不算成功。涉及已有操作的 409 仅在对应证书获得独立的操作历史读取授权时披露操作 ID 和状态；本次新受理的 202 仍返回自己的操作回执。重置必须指定确切可重置的 `operation_id`，取消必须指定对应的活动 `operation_id`。`Manager.Issue` 是同步接口。`OperationBroker` 每次运行最多回放 64 条事件，超过 256 个运行时优先淘汰最早的非活动运行；持久化历史用 `ListOperations` 查询。
+
+全局台账 `GET /operations` 使用独立的 `purpose`（如 `issue`、`renew`、`rollback`）与 `trigger`（如 `api`、`cli`、`scheduler`）筛选，待清理 DNS 使用 `has_dns_cleanup`；不保留 `kind` 别名。批量变更需 `certificates.write`，批量签发/删除另外要求相应授权（每次最多 100 个 ID）。
 
 ### 读模型
 

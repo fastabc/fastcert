@@ -92,15 +92,16 @@ FastCert 将持久化、WAL 崩溃恢复、静态加密与分布式选主租约�
 
 ### 3. CLI 导出与默认目录
 
-实现见 [`cmd/fastcert/internal/cli/config_schema.go`](../../cmd/fastcert/internal/cli/config_schema.go)、[`config_flags.go`](../../cmd/fastcert/internal/cli/config_flags.go)、[`config_loader.go`](../../cmd/fastcert/internal/cli/config_loader.go)、[`manager.go`](../../cmd/fastcert/internal/cli/manager.go) 与 [`output.go`](../../cmd/fastcert/internal/cli/output.go)。
+实现见 [`cmd/fastcert/internal/cli/config_schema.go`](../../cmd/fastcert/internal/cli/config_schema.go)、[`config_flags.go`](../../cmd/fastcert/internal/cli/config_flags.go)、[`config_loader.go`](../../cmd/fastcert/internal/cli/config_loader.go)、[`manager.go`](../../cmd/fastcert/internal/cli/manager.go)、[`output.go`](../../cmd/fastcert/internal/cli/output.go) 与 [`export_lego.go`](../../cmd/fastcert/internal/cli/export_lego.go)。
 
 - 默认工作目录 `--path` 为 `.fastcert`，内部 `objstore/file` 状态库位于 `<path>/state/`（可通过 `--state-key-file`、`--state-key-env` 或 `--state-keyring-dir` + `--state-key-scope` 启用 `objstore/encrypted` AES-256-GCM 静态加密）。
 - 导出根目录 `--out` 默认与 `--path` 相同，支持 `--layout lego|flat|versioned`：
   - **`lego`（CLI 默认）**：写入 `<out>/certificates/`（`0700`，泛域名 `*` 替换为 `_`）：
     - `<base>.crt`（`0644`，fullchain PEM）
     - `<base>.key`（`0600`，私钥 PEM）
-    - `<base>.issuer.crt`（`0644`，中间链，存在时写入）
+    - `<base>.issuer.crt`（`0644`，可选签发者证书链；新 bundle 不包含证书链时清除旧文件）
     - `<base>.json`（`0644`，含 `domain`、`cert_id`、`certUrl`、`generation`、`sans`、`ips`、`key_type`、`issuer`、`not_before`、`not_after`、`sha256_fingerprint`）
+    - 在私有目录逐文件原子替换，限制备份文件读取大小、拒绝跨证书槽位或陈旧代次覆盖；检测到写入或目录同步失败时尝试回滚。以 `.issuer` 结尾的主域名请选其他布局。
   - **`flat`** / **`versioned`**：分别直接委托给 `publisher.FlatPublisher` 与 `publisher.VersionedPublisher`。
 - CLI 的具体参数与导出命令参见 [cmd/fastcert/README.zh.md](../../cmd/fastcert/README.zh.md)。
 

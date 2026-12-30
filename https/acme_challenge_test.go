@@ -5,6 +5,7 @@ package https
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -122,10 +123,9 @@ func TestACMEWhitelistHTTPAndALPN(t *testing.T) {
 	defer src.Close()
 	const token = "fixture-0123456789abcdef"
 	for _, host := range []string{testDNS, second, "unlisted.example.test"} {
-		// Keep token unique so validation cannot accidentally serve another
-		// name's challenge. FastCert's own HTTP handler still checks name and token.
-		tok := token + host
-		// Domain dots are safe IDs for the manager's HTTP challenge.
+		// Generate a unique RFC 8555 base64url token without padding.
+		// FastCert's HTTP handler still checks the exact host and token.
+		tok := base64.RawURLEncoding.EncodeToString([]byte(token + host))
 		ch := map[string]any{"host": host, "key_auth": tok + ".fixture", "owner": "local-test", "expires": time.Now().Add(5 * time.Minute)}
 		putACMEState(t, src, fastcert.CollHTTP01, tok, ch)
 		for _, h := range []string{host, host + ":80", host + ":bad"} {

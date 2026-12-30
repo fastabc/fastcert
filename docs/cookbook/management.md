@@ -10,7 +10,7 @@ Construct an `http.Handler` with `httpapi.NewHandler(httpapi.Config{...})` and m
 
 All management API paths are relative to the actual mount.
 
-The v0.4.0 candidate exposes capability flags in `features`; previous duplicate top-level `supports_*` fields are removed. The overview is a compact projection, not a full certificate record. Where an explicit AuthHook is configured, recent operation details and batch actions enforce resource-level authorization.
+v0.4.0 exposes capability flags in `features`; previous duplicate top-level `supports_*` fields are removed. The overview is a compact projection, not a full certificate record. Where an explicit AuthHook is configured, recent operation details and batch actions enforce resource-level authorization.
 
 ### Conditional writes
 
@@ -31,6 +31,8 @@ With shared management and edge certificates, choose the purpose, tenant and tar
 ### Issuance
 
 `POST /certificates/{id}/issue` returns 202 and durable `operation_id`, not a completed certificate. Check `GET /certificates/{id}/operations/{operationId}` or its `/events` stream; disconnect is not success. A 409 involving an existing operation discloses its ID/state only with an independent certificate-scoped operation-history grant; the newly accepted 202 still returns its own operation receipt. Reset needs the exact eligible `operation_id`, cancellation the matching active `operation_id`. `Manager.Issue` is synchronous. `OperationBroker` replays up to 64 events per operation, evicting the oldest inactive operations first above 256; use persisted `ListOperations` for history.
+
+The operation ledger at `GET /operations` uses separate `purpose` (e.g. `issue`, `renew`, `rollback`) and `trigger` (e.g. `api`, `cli`, `scheduler`) filters, plus `has_dns_cleanup` for pending DNS cleanup. There is no `kind` alias. Batch mutations require `certificates.write`, with the additional issue or delete grant for those actions (maximum 100 IDs).
 
 ### Read model
 

@@ -27,10 +27,10 @@ Start with the [Cookbook](docs/cookbook/README.md) for working host integration,
 
 ### 1. Embed HTTPS in an existing Go service
 
-Run the included [public-API example](https/examples/server/main.go) from the repository root with Python 3.11+, Git and Go 1.27.5+. This only checks a local proxy-mode configuration, without opening a port or contacting a CA or DNS provider:
+Run the included [public-API example](https/examples/server/main.go) from the matching v0.4.0 checkout with Go 1.26.0 or newer and its SDK tags available. This only checks a local proxy-mode configuration, without opening a port or contacting a CA or DNS provider:
 
 ```sh
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C https run ./examples/server -config examples/server/proxy.json -check
+GOWORK=off go -C https run ./examples/server -config examples/server/proxy.json -check
 # valid TLS mode: proxy; origins=2
 ```
 
@@ -38,16 +38,16 @@ Omit `-check` to start the example on loopback `127.0.0.1:8089`. It is a diagnos
 
 ### 2. Use the certificate lifecycle directly
 
-This checkout uses the published FastKit v0.4.0. FastCert's **v0.4.0 candidate** is under qualification; the latest published SDK remains **v0.3.7**. For supported libdns providers, DNS-01 automatically discovers the authoritative zone when the field is empty; specify a zone explicitly to override discovery and inspect per-domain resolution in preflight. When upgrading from v0.3.0, update the `webapi` and `issuer/xacme` imports to `httpapi` and `issuer/acmex`, and migrate history and SSE clients. See the [upgrade notes](CHANGELOG.md).
+FastCert **v0.4.0** uses FastKit v0.4.0 and requires Go 1.26.0 for all SDK modules. For supported libdns providers, DNS-01 automatically discovers the authoritative zone when the field is empty; specify a zone explicitly to override discovery and inspect per-domain resolution in preflight.
 
-Run the Go example below from this checkout. For a separate application, run these commands in its module **after the corresponding v0.4.0 tags are published**. Only the first command is needed for the core.
+For a separate application, install the required modules in its Go module. Use the exact v0.4.0 published tags; only the first command is needed for the core.
 
 ```sh
 go get github.com/fastabc/fastcert@v0.4.0
 go get github.com/fastabc/fastcert/https@v0.4.0
 ```
 
-For installation today see the [v0.3.7 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.3.7) and [v0.3.7 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.7).
+Release references: [v0.4.0 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.4.0) · [v0.4.0 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.4.0) · [Changelog](CHANGELOG.md). Before the exact tags are available, use the isolated candidate workflow in the [developer guide](tools/README.md).
 
 The following example issues a temporary **self-signed development certificate** entirely offline, using the in-memory ledger and no issuer or DNS driver. It does not establish public trust or start a network listener.
 
@@ -99,11 +99,11 @@ It prints `adopted: generation 1, [localhost]`. For production, replace the ephe
 
 ### 3. Use the CLI
 
-From the repository root, use Go 1.27.5+ and Python 3.11+ to build the candidate CLI and issue a local self-signed certificate. The candidate tool assembles the matching modules from this checkout before tags are available.
+Install the v0.4.0 CLI from its published module using Go 1.27.5 or newer, then issue a local self-signed certificate. The prebuilt release archives require no Go toolchain.
 
 ```sh
 work="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$work/fastcert" .
+GOBIN="$work" go install github.com/fastabc/fastcert/cmd/fastcert@v0.4.0
 "$work/fastcert" run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
 ```
 
@@ -124,7 +124,7 @@ The [host integration guide](docs/cookbook/host-integration.md) explains single-
 - Crash-safe issuance ledger: fenced transactions keep a single recovery-material owner; uncertain CA ordering/finalization cannot be blindly repeated; a validated candidate is reused for deployment retries; adoption requires a matching deploy receipt when a deploy hook is configured.
 - Multi-SAN DNS and RFC 8738 public IP certificates, ACME profiles and EAB; standard-library HTTP-01 and TLS-ALPN-01 challenge handling; optional DNS-01 adapters.
 - Lock-free SNI snapshots, strict certificate slots (`SlotOptions.TrustRoots`, `VerifyPolicy.AllowAnyServerName`), mTLS-safe `InstallACMEHandshake`, and verified PEM rotation via [`fastkit/tlsstore`](https://github.com/fastabc/fastkit); guarded on-demand TLS with fail-closed admission, SSRF-safe ask requests, singleflight, rate limits, and `Manager.IssueOnDemand`.
-- Atomic versioned/flat publishers without shell execution (preserving non-root directory ownership when run as `root`); unified [`fastkit/objstore`](https://github.com/fastabc/fastkit) storage (`memory`, durable Snapshot+WAL `file`, distributed `etcd`, transparent AES-256-GCM `encrypted` envelope, zero-decryption `ListMeta`, `file.OpenReadOnly` / `objstore.NewReadOnly` diagnostics, `WithWatchSync` real-time push sync via `objstore.Follow`, and `objstore.LeaseStore`), plus automatic archived certificate bundle versioning (default 20 generations per certificate with monotonic rollback).
+- Atomic versioned publication and per-file atomic flat publishing without shell execution (preserving non-root directory ownership when run as `root`); unified [`fastkit/objstore`](https://github.com/fastabc/fastkit) storage (`memory`, durable Snapshot+WAL `file`, distributed `etcd`, transparent AES-256-GCM `encrypted` envelope, zero-decryption `ListMeta`, `file.OpenReadOnly` / `objstore.NewReadOnly` diagnostics, `WithWatchSync` real-time push sync via `objstore.Follow`, and `objstore.LeaseStore`), plus automatic archived certificate bundle versioning (default 20 generations per certificate with monotonic rollback).
 - Embeddable management API (`httpapi.AllActions()`), bundle version listing and monotonic rollback endpoints, durable run outcomes, SSE progress, redacted diagnostics, and unified host authorization/step-up/audit hooks (`WithAuditHook` / `Manager.EmitAudit`).
 
 ## Module Layout
@@ -134,7 +134,7 @@ The core module is `github.com/fastabc/fastcert` (Go **1.26.0+**), with no exter
 | Core package | Responsibility |
 | --- | --- |
 | `fastcert` | `Manager`, lifecycle, bundle version archiving/rollback, challenge handlers, issuer/DNS SPIs, and optimistic `objstore` transactions |
-| [`publisher`](publisher) | Versioned and flat atomic file publishing |
+| [`publisher`](publisher) | Versioned whole-generation and flat per-file atomic publishing |
 | [`ondemand`](ondemand) | Guarded, on-demand TLS admission |
 | [`httpapi`](httpapi) | `net/http` management API and SSE |
 
