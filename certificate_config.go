@@ -79,6 +79,9 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 	if err != nil {
 		return CertificateRecord{}, err
 	}
+	if strings.TrimSpace(in.KeyType) == "" && settings.DefaultKeyType != "" {
+		in.KeyType = settings.DefaultKeyType
+	}
 	spec, _, _, err := normalizeCertificateSpec(in, settings.DefaultCA)
 	if err != nil {
 		return CertificateRecord{}, err
@@ -178,6 +181,7 @@ func (m *Manager) configure(ctx context.Context, in CertificateRecord, eab *EABC
 		m.refreshAfterCommit(ctx)
 	}
 	_ = m.emitAudit(ctx, AuditEvent{Action: "certificate.configure", CertID: saved.ID, Outcome: "ok"})
+	m.broker.PublishEvent(ControlEvent{Kind: "cert.updated", Resource: "cert", CertID: saved.ID, Timestamp: m.now()})
 	return saved, nil
 }
 
@@ -343,6 +347,7 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 	m.removeServingID(certID)
 	m.refreshAfterCommit(ctx)
 	_ = m.emitAudit(ctx, AuditEvent{Action: "certificate.delete", CertID: certID, Outcome: "ok"})
+	m.broker.PublishEvent(ControlEvent{Kind: "cert.deleted", Resource: "cert", CertID: certID, Timestamp: m.now()})
 	return nil
 }
 
@@ -415,6 +420,7 @@ func (m *Manager) resetOperation(ctx context.Context, certID, operationID string
 	}
 	if err == nil {
 		_ = m.emitAudit(ctx, AuditEvent{Action: "certificate.reset", CertID: certID, Outcome: "ok", Metadata: map[string]string{"operation_id": abandoned}})
+		m.broker.PublishEvent(ControlEvent{Kind: "cert.updated", Resource: "cert", CertID: certID, OperationID: abandoned, State: StateSuperseded, Timestamp: m.now()})
 	}
 	return err
 }

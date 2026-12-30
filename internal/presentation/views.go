@@ -84,6 +84,7 @@ type Certificate struct {
 	Enabled            bool              `json:"enabled"`
 	EAB                EABStatus         `json:"eab"`
 	Version            string            `json:"version"`
+	ETag               string            `json:"etag,omitempty"`
 	RenewAt            *time.Time        `json:"renew_at,omitempty"`
 	CurrentGeneration  uint64            `json:"current_generation"`
 	CurrentInfo        fastcert.CertInfo `json:"current_info,omitempty"`
@@ -118,6 +119,7 @@ func CertificateRecord(r fastcert.CertificateRecord) Certificate {
 		Enabled:            r.Enabled,
 		EAB:                publicEAB(r.EAB),
 		Version:            r.ConfigVersion,
+		ETag:               formatETag(r.ConfigVersion),
 		CurrentGeneration:  r.CurrentGeneration,
 		CurrentInfo:        r.CurrentInfo,
 		Status:             r.Status,
@@ -131,6 +133,9 @@ func CertificateRecord(r fastcert.CertificateRecord) Certificate {
 type Settings struct {
 	DefaultCA                 string                      `json:"default_ca,omitempty"`
 	DefaultEmail              string                      `json:"default_email,omitempty"`
+	DefaultKeyType            string                      `json:"default_key_type,omitempty"`
+	DefaultAutoRenew          *bool                       `json:"default_auto_renew,omitempty"`
+	DefaultRenewBeforeSeconds int64                       `json:"default_renew_before_seconds,omitempty"`
 	NetworkStack              fastcert.NetworkStack       `json:"network_stack,omitempty"`
 	PropagationMode           fastcert.DNSPropagationMode `json:"propagation_mode,omitempty"`
 	PropagationTimeoutSeconds int                         `json:"propagation_timeout_seconds,omitempty"`
@@ -139,14 +144,25 @@ type Settings struct {
 	RecursiveNameservers      []string                    `json:"recursive_nameservers,omitempty"`
 	History                   fastcert.HistoryConfig      `json:"history,omitempty"`
 	Version                   string                      `json:"version"`
+	ETag                      string                      `json:"etag,omitempty"`
 	DefaultEAB                EABStatus                   `json:"default_eab"`
 	SupportedChallenges       []string                    `json:"supported_challenges"`
+}
+
+func formatETag(version string) string {
+	if version == "" {
+		return ""
+	}
+	return `"` + version + `"`
 }
 
 func SettingsRecord(r fastcert.Settings, challenges []string) Settings {
 	return Settings{
 		DefaultCA:                 r.DefaultCA,
 		DefaultEmail:              r.DefaultEmail,
+		DefaultKeyType:            r.DefaultKeyType,
+		DefaultAutoRenew:          r.DefaultAutoRenew,
+		DefaultRenewBeforeSeconds: r.DefaultRenewBeforeSeconds,
 		NetworkStack:              r.NetworkStack,
 		PropagationMode:           r.PropagationMode,
 		PropagationTimeoutSeconds: r.PropagationTimeoutSeconds,
@@ -154,7 +170,10 @@ func SettingsRecord(r fastcert.Settings, challenges []string) Settings {
 		PropagationDelaySeconds:   r.PropagationDelaySeconds,
 		RecursiveNameservers:      r.RecursiveNameservers,
 		History:                   r.History,
-		Version:                   r.ConfigVersion, DefaultEAB: publicEAB(r.DefaultEAB), SupportedChallenges: challenges,
+		Version:                   r.ConfigVersion,
+		ETag:                      formatETag(r.ConfigVersion),
+		DefaultEAB:                publicEAB(r.DefaultEAB),
+		SupportedChallenges:       challenges,
 	}
 }
 
@@ -198,50 +217,175 @@ func cleanupSummary(records []fastcert.PendingDNSRecord) *DNSCleanup {
 	return &out
 }
 
+// OperationStep represents one structured pipeline phase of an issuance operation.
+type OperationStep struct {
+	Stage  string `json:"stage"`
+	Status string `json:"status"` // complete | current | error | pending
+}
+
 type Operation struct {
-	DNSCleanup        *DNSCleanup `json:"dns_cleanup,omitempty"`
-	ReconcileRequired bool        `json:"reconcile_required,omitempty"`
-	OperationID       string      `json:"operation_id"`
-	CertID            string      `json:"cert_id"`
-	Dispatch          uint64      `json:"dispatch"`
-	Deadline          time.Time   `json:"deadline,omitzero"`
-	Trigger           string      `json:"trigger,omitempty"`
-	Purpose           string      `json:"purpose,omitempty"`
-	CA                string      `json:"ca,omitempty"`
-	ChallengeType     string      `json:"challenge_type,omitempty"`
-	State             string      `json:"state"`
-	Stage             string      `json:"stage,omitempty"`
-	SAN               string      `json:"san,omitempty"`
-	ErrorCode         string      `json:"error_code,omitempty"`
-	ErrorDetail       string      `json:"error_detail,omitempty"`
-	RetryAt           time.Time   `json:"retry_at,omitzero"`
-	Generation        uint64      `json:"generation,omitempty"`
-	StartedAt         time.Time   `json:"started_at,omitzero"`
-	UpdatedAt         time.Time   `json:"updated_at,omitzero"`
-	FinishedAt        time.Time   `json:"finished_at,omitzero"`
+	DNSCleanup        *DNSCleanup     `json:"dns_cleanup,omitempty"`
+	ReconcileRequired bool            `json:"reconcile_required,omitempty"`
+	OperationID       string          `json:"operation_id"`
+	CertID            string          `json:"cert_id"`
+	CertName          string          `json:"cert_name,omitempty"`
+	Dispatch          uint64          `json:"dispatch"`
+	Deadline          time.Time       `json:"deadline,omitzero"`
+	Trigger           string          `json:"trigger,omitempty"`
+	Purpose           string          `json:"purpose,omitempty"`
+	CA                string          `json:"ca,omitempty"`
+	ChallengeType     string          `json:"challenge_type,omitempty"`
+	State             string          `json:"state"`
+	Stage             string          `json:"stage,omitempty"`
+	SAN               string          `json:"san,omitempty"`
+	ErrorCode         string          `json:"error_code,omitempty"`
+	ErrorDetail       string          `json:"error_detail,omitempty"`
+	RetryAt           time.Time       `json:"retry_at,omitzero"`
+	Generation        uint64          `json:"generation,omitempty"`
+	DurationMS        int64           `json:"duration_ms,omitempty"`
+	Steps             []OperationStep `json:"steps,omitempty"`
+	StartedAt         time.Time       `json:"started_at,omitzero"`
+	UpdatedAt         time.Time       `json:"updated_at,omitzero"`
+	FinishedAt        time.Time       `json:"finished_at,omitzero"`
+}
+
+func operationDurationMS(r fastcert.Operation) int64 {
+	if r.StartedAt.IsZero() {
+		return 0
+	}
+	end := r.FinishedAt
+	if end.IsZero() {
+		end = r.UpdatedAt
+	}
+	if end.IsZero() || !end.After(r.StartedAt) {
+		return 0
+	}
+	return end.Sub(r.StartedAt).Milliseconds()
+}
+
+func operationSteps(r fastcert.Operation) []OperationStep {
+	if r.State == "" {
+		return nil
+	}
+	stages := []string{"account", "new_order", "authorization", "validation", "finalize", "deployment"}
+	if r.ChallengeType == fastcert.ChallengeDNS01 {
+		stages = []string{"account", "new_order", "authorization", "propagation", "validation", "finalize", "deployment"}
+	} else if r.CA == fastcert.CASelfSigned {
+		stages = []string{"finalize", "deployment"}
+	}
+	activeIdx := -1
+	normStage := normalizeOpStage(r.Stage, r.State)
+	for i, s := range stages {
+		if s == normStage {
+			activeIdx = i
+			break
+		}
+	}
+	failed := r.State == fastcert.StateIssueFailed || r.State == fastcert.StateDeployFailed || r.State == fastcert.StateUnknown
+	done := r.State == fastcert.StateAdopted
+	if done {
+		activeIdx = len(stages)
+	} else if activeIdx < 0 {
+		if r.State == fastcert.StateDeployFailed || r.State == fastcert.StateDeploying || r.State == fastcert.StateCandidate {
+			activeIdx = len(stages) - 1
+		} else {
+			activeIdx = 0
+		}
+	}
+	steps := make([]OperationStep, len(stages))
+	for i, stage := range stages {
+		status := "pending"
+		switch {
+		case done || i < activeIdx:
+			status = "complete"
+		case i == activeIdx:
+			if failed {
+				status = "error"
+			} else if r.State == fastcert.StateSuperseded {
+				status = "pending"
+			} else {
+				status = "current"
+			}
+		}
+		steps[i] = OperationStep{Stage: stage, Status: status}
+	}
+	return steps
+}
+
+func normalizeOpStage(stage, state string) string {
+	switch stage {
+	case "account", "new_order", "authorization", "propagation", "validation", "finalize", "deployment":
+		return stage
+	case "dns_present", "http_present", "tls_present":
+		return "authorization"
+	case "download":
+		return "finalize"
+	case "deploying", "adopted":
+		return "deployment"
+	}
+	switch state {
+	case fastcert.StateCandidate, fastcert.StateDeploying, fastcert.StateDeployFailed, fastcert.StateAdopted:
+		return "deployment"
+	}
+	return ""
 }
 
 func OperationRecord(r fastcert.Operation) Operation {
+	return OperationRecordWithName(r, "")
+}
+
+func OperationRecordWithName(r fastcert.Operation, certName string) Operation {
 	return Operation{
-		DNSCleanup: cleanupSummary(r.DNSRecords), ReconcileRequired: r.ReconcileRequired,
-		OperationID:   r.OperationID,
-		CertID:        r.CertID,
-		Dispatch:      r.Dispatch,
-		Deadline:      r.Deadline,
-		Trigger:       r.Trigger,
-		Purpose:       r.Purpose,
-		CA:            r.CA,
-		ChallengeType: r.ChallengeType,
-		State:         r.State,
-		Stage:         r.Stage,
-		SAN:           r.SAN,
-		ErrorCode:     r.ErrorCode,
-		ErrorDetail:   Diagnostic(r.ErrorDetail),
-		RetryAt:       r.RetryAt,
-		Generation:    r.Generation,
-		StartedAt:     r.StartedAt,
-		UpdatedAt:     r.UpdatedAt,
-		FinishedAt:    r.FinishedAt,
+		DNSCleanup:        cleanupSummary(r.DNSRecords),
+		ReconcileRequired: r.ReconcileRequired,
+		OperationID:       r.OperationID,
+		CertID:            r.CertID,
+		CertName:          certName,
+		Dispatch:          r.Dispatch,
+		Deadline:          r.Deadline,
+		Trigger:           r.Trigger,
+		Purpose:           r.Purpose,
+		CA:                r.CA,
+		ChallengeType:     r.ChallengeType,
+		State:             r.State,
+		Stage:             r.Stage,
+		SAN:               r.SAN,
+		ErrorCode:         r.ErrorCode,
+		ErrorDetail:       Diagnostic(r.ErrorDetail),
+		RetryAt:           r.RetryAt,
+		Generation:        r.Generation,
+		DurationMS:        operationDurationMS(r),
+		Steps:             operationSteps(r),
+		StartedAt:         r.StartedAt,
+		UpdatedAt:         r.UpdatedAt,
+		FinishedAt:        r.FinishedAt,
+	}
+}
+
+// ACMEAccount is a secret-free summary of a stored ACME account registration.
+type ACMEAccount struct {
+	ID           string `json:"id"`
+	CA           string `json:"ca"`
+	DirectoryURL string `json:"directory_url"`
+	Email        string `json:"email,omitempty"`
+	EABKID       string `json:"eab_kid,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
+	Status       string `json:"status"`
+	KeyType      string `json:"key_type,omitempty"`
+	Thumbprint   string `json:"thumbprint,omitempty"`
+}
+
+func ACMEAccountRecord(a fastcert.ACMEAccountSummary) ACMEAccount {
+	return ACMEAccount{
+		ID:           a.ID,
+		CA:           a.CA,
+		DirectoryURL: DisplayURL(a.DirectoryURL),
+		Email:        a.Email,
+		EABKID:       a.EABKID,
+		AccountID:    DisplayURL(a.AccountID),
+		Status:       a.Status,
+		KeyType:      a.KeyType,
+		Thumbprint:   a.Thumbprint,
 	}
 }
 

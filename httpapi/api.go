@@ -83,11 +83,27 @@ func (a *api) authorize(w http.ResponseWriter, r *http.Request, action string, r
 		}
 		if err := a.cfg.StepUpHook(r, action); err != nil {
 			if errors.Is(err, ErrStepUpTOTPRequired) {
-				_ = httpx.WriteJSON(w, http.StatusForbidden, map[string]string{"code": "STEP_UP_TOTP_REQUIRED", "error": "fresh TOTP step-up proof required"})
+				details := map[string]any{"action": action, "method": "totp"}
+				if targetID := r.PathValue("id"); targetID != "" {
+					details["target_id"] = targetID
+				}
+				_ = httpx.WriteJSON(w, http.StatusForbidden, map[string]any{
+					"code":    "STEP_UP_TOTP_REQUIRED",
+					"error":   "fresh TOTP step-up proof required",
+					"details": details,
+				})
 				return false
 			}
 			if errors.Is(err, ErrStepUpRequired) {
-				_ = httpx.WriteJSON(w, http.StatusForbidden, map[string]string{"code": "STEP_UP_REQUIRED", "error": "fresh step-up proof required"})
+				details := map[string]any{"action": action, "method": "any"}
+				if targetID := r.PathValue("id"); targetID != "" {
+					details["target_id"] = targetID
+				}
+				_ = httpx.WriteJSON(w, http.StatusForbidden, map[string]any{
+					"code":    "STEP_UP_REQUIRED",
+					"error":   "fresh step-up proof required",
+					"details": details,
+				})
 				return false
 			}
 			writeError(w, err)
@@ -105,48 +121,65 @@ func (a *api) actor(r *http.Request) string {
 }
 
 func writeError(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	switch {
-	case errors.Is(err, fastcert.ErrNotFound):
-		status = http.StatusNotFound
-	case errors.Is(err, fastcert.ErrValidation), errors.Is(err, fastcert.ErrDNSUnavailable), errors.Is(err, fastcert.ErrChallengeUnavailable):
-		status = http.StatusBadRequest
-	case errors.Is(err, fastcert.ErrPreconditionFailed):
-		status = http.StatusPreconditionFailed
-	case errors.Is(err, fastcert.ErrConflict), errors.Is(err, fastcert.ErrOrderUnconfirmed), errors.Is(err, fastcert.ErrCandidateNeedsReview), errors.Is(err, fastcert.ErrRenewalNotDue):
-		status = http.StatusConflict
-	case errors.Is(err, fastcert.ErrUnauthorized):
-		status = http.StatusUnauthorized
-	case errors.Is(err, fastcert.ErrForbidden):
-		status = http.StatusForbidden
-	case errors.Is(err, fastcert.ErrCommitPending), errors.Is(err, fastcert.ErrManagerClosed):
-		status = http.StatusServiceUnavailable
-	}
-	msg := presentation.Diagnostic(fastcert.FailureDetail(err))
-	code := ""
-	switch {
-	case errors.Is(err, fastcert.ErrCandidateNeedsReview):
-		code = "CANDIDATE_NEEDS_REVIEW"
-		msg = "candidate requires review; reset the exact latest failed operation before requesting a new order"
-	case errors.Is(err, fastcert.ErrRenewalNotDue):
-		code = "RENEWAL_NOT_DUE"
-		msg = "renewal is not due"
-	case errors.Is(err, fastcert.ErrOrderUnconfirmed):
-		code = "ORDER_UNCONFIRMED"
-	case errors.Is(err, fastcert.ErrPreconditionFailed):
-		code = "CONFIG_VERSION_MISMATCH"
-	case errors.Is(err, fastcert.ErrCommitPending):
-		code = "COMMIT_PENDING"
-		msg = "commit outcome requires reconciliation before retrying"
-	}
+	status, code, msg, details := classifyAPIError(err)
 	if msg == "" {
 		msg = http.StatusText(status)
 	}
-	response := map[string]string{"error": msg}
-	if code != "" {
-		response["code"] = code
+	response := map[string]any{"code": code, "error": msg}
+	if len(details) > 0 {
+		response["details"] = details
 	}
 	_ = httpx.WriteJSON(w, status, response)
+}
+
+func classifyAPIError(err error) (status int, code, msg string, details map[string]any) {
+	status = http.StatusInternalServerError
+	code = "INTERNAL_ERROR"
+	msg = presentation.Diagnostic(fastcert.FailureDetail(err))
+
+	var inUse *fastcert.CredentialInUseError
+	if errors.As(err, &inUse) && inUse != nil {
+		return http.StatusConflict, "CREDENTIAL_IN_USE",
+			"DNS credential is still referenced by managed certificates",
+			map[string]any{
+				"referencing_cert_count": len(inUse.CertIDs),
+				"count":                  len(inUse.CertIDs),
+				"cert_ids":               inUse.CertIDs,
+			}
+	}
+
+	switch {
+	case errors.Is(err, fastcert.ErrNotFound):
+		status, code = http.StatusNotFound, "NOT_FOUND"
+	case errors.Is(err, fastcert.ErrDNSUnavailable):
+		status, code = http.StatusBadRequest, "DNS_UNAVAILABLE"
+	case errors.Is(err, fastcert.ErrChallengeUnavailable):
+		status, code = http.StatusBadRequest, "CHALLENGE_UNAVAILABLE"
+	case errors.Is(err, fastcert.ErrValidation):
+		status, code = http.StatusBadRequest, "VALIDATION_ERROR"
+	case errors.Is(err, fastcert.ErrPreconditionFailed):
+		status, code = http.StatusPreconditionFailed, "CONFIG_VERSION_MISMATCH"
+	case errors.Is(err, fastcert.ErrCandidateNeedsReview):
+		status, code = http.StatusConflict, "CANDIDATE_NEEDS_REVIEW"
+		msg = "candidate requires review; reset the exact latest failed operation before requesting a new order"
+	case errors.Is(err, fastcert.ErrRenewalNotDue):
+		status, code = http.StatusConflict, "RENEWAL_NOT_DUE"
+		msg = "renewal is not due"
+	case errors.Is(err, fastcert.ErrOrderUnconfirmed):
+		status, code = http.StatusConflict, "ORDER_UNCONFIRMED"
+	case errors.Is(err, fastcert.ErrConflict):
+		status, code = http.StatusConflict, "CONFLICT"
+	case errors.Is(err, fastcert.ErrUnauthorized):
+		status, code = http.StatusUnauthorized, "UNAUTHORIZED"
+	case errors.Is(err, fastcert.ErrForbidden):
+		status, code = http.StatusForbidden, "FORBIDDEN"
+	case errors.Is(err, fastcert.ErrCommitPending):
+		status, code = http.StatusServiceUnavailable, "COMMIT_PENDING"
+		msg = "commit outcome requires reconciliation before retrying"
+	case errors.Is(err, fastcert.ErrManagerClosed):
+		status, code = http.StatusServiceUnavailable, "MANAGER_CLOSED"
+	}
+	return status, code, msg, nil
 }
 
 var strictRequestJSONOpts = httpx.WithJSONOptions(jsonx.Options{
@@ -171,10 +204,10 @@ func decodeBody(w http.ResponseWriter, r *http.Request, dst any, optional bool) 
 		return true
 	}
 	if errors.Is(err, httpx.ErrBodyTooLarge) {
-		_ = httpx.WriteJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+		_ = httpx.WriteJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"code": "REQUEST_TOO_LARGE", "error": "request body too large"})
 		return false
 	}
-	_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_REQUEST_BODY", "error": "invalid request body"})
 	return false
 }
 
@@ -185,7 +218,7 @@ func setETag(w http.ResponseWriter, version string) { w.Header().Set("ETag", `"`
 func expectedVersion(w http.ResponseWriter, r *http.Request) (string, bool) {
 	values := r.Header.Values("If-Match")
 	if len(values) == 0 {
-		_ = httpx.WriteJSON(w, http.StatusPreconditionRequired, map[string]string{"error": "If-Match is required"})
+		_ = httpx.WriteJSON(w, http.StatusPreconditionRequired, map[string]string{"code": "PRECONDITION_REQUIRED", "error": "If-Match is required"})
 		return "", false
 	}
 	if len(values) == 1 {
@@ -204,6 +237,6 @@ func expectedVersion(w http.ResponseWriter, r *http.Request) (string, bool) {
 			}
 		}
 	}
-	_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid If-Match"})
+	_ = httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_IF_MATCH", "error": "invalid If-Match"})
 	return "", false
 }

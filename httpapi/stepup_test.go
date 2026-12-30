@@ -77,8 +77,8 @@ func TestStepUpChallengeIsNotOrdinaryDenial(t *testing.T) {
 	}{
 		{"", "", `"code":"STEP_UP_REQUIRED"`},
 		{"", "totp", `"code":"STEP_UP_TOTP_REQUIRED"`},
-		{"yes", "", ""},
-		{"", "wrong", ""},
+		{"yes", "", `"code":"FORBIDDEN"`},
+		{"", "wrong", `"code":"FORBIDDEN"`},
 	} {
 		r := httptest.NewRequest("POST", "/certificates/fixture/export-key", nil)
 		r.Header.Set("Test-Deny", tc.deny)
@@ -88,11 +88,16 @@ func TestStepUpChallengeIsNotOrdinaryDenial(t *testing.T) {
 		if w.Code != 403 {
 			t.Fatalf("expected 403, got %d %s", w.Code, w.Body.String())
 		}
-		if tc.wantCode == "" && strings.Contains(w.Body.String(), `"code":`) {
-			t.Fatalf("unexpected challenge code: %s", w.Body.String())
-		}
-		if tc.wantCode != "" && !strings.Contains(w.Body.String(), tc.wantCode) {
+		if !strings.Contains(w.Body.String(), tc.wantCode) {
 			t.Fatalf("expected %s, got %s", tc.wantCode, w.Body.String())
+		}
+		if tc.wantCode == `"code":"FORBIDDEN"` && strings.Contains(w.Body.String(), "STEP_UP_") {
+			t.Fatalf("ordinary denial leaked step-up challenge: %s", w.Body.String())
+		}
+		if strings.Contains(tc.wantCode, "STEP_UP_") {
+			if !strings.Contains(w.Body.String(), `"action":"certificates.export_key"`) || !strings.Contains(w.Body.String(), `"target_id":"fixture"`) {
+				t.Fatalf("step-up challenge missing structured details: %s", w.Body.String())
+			}
 		}
 	}
 }

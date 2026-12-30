@@ -25,6 +25,7 @@ const (
 	ActionDNSRead                    = "dns.read"
 	ActionDNSWrite                   = "dns.write"
 	ActionDNSDelete                  = "dns.delete"
+	ActionDNSTest                    = "dns.test"
 	ActionSettingsRead               = "settings.read"
 	ActionSettingsWrite              = "settings.write"
 	ActionSettingsEABWrite           = "settings.eab.write"
@@ -49,6 +50,7 @@ var allActions = []string{
 	ActionDNSRead,
 	ActionDNSWrite,
 	ActionDNSDelete,
+	ActionDNSTest,
 	ActionSettingsRead,
 	ActionSettingsWrite,
 	ActionSettingsEABWrite,

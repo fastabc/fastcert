@@ -22,14 +22,27 @@ type activeOperation struct {
 	cancel      context.CancelFunc
 }
 
-// OperationBroker fans out real-time issuance progress events per (certID, operationID)
-// and per certID, with a bounded replay ring and cancellation registry.
+// ControlEvent is a lightweight control-plane lifecycle notification emitted on
+// Manager mutations and operation transitions for SSE subscribers.
+type ControlEvent struct {
+	Kind        string    `json:"kind"`
+	Resource    string    `json:"resource"`
+	CertID      string    `json:"cert_id,omitempty"`
+	OperationID string    `json:"operation_id,omitempty"`
+	State       string    `json:"state,omitempty"`
+	Timestamp   time.Time `json:"timestamp"`
+}
+
+// OperationBroker fans out real-time issuance progress events per (certID, operationID),
+// per certID, and manager-wide control-plane events, with a bounded replay ring
+// and cancellation registry.
 type OperationBroker struct {
 	mu        sync.Mutex
 	closed    bool
 	nextSub   uint64
 	subs      map[operationStreamKey]map[uint64]chan OperationEvent
 	certSubs  map[string]map[uint64]chan OperationEvent
+	eventSubs map[uint64]chan ControlEvent
 	rings     map[operationStreamKey][]OperationEvent
 	ringOrder []operationStreamKey
 	active    map[string]activeOperation
@@ -39,10 +52,57 @@ type OperationBroker struct {
 // NewOperationBroker creates an in-process OperationBroker.
 func NewOperationBroker() *OperationBroker {
 	return &OperationBroker{
-		subs:     make(map[operationStreamKey]map[uint64]chan OperationEvent),
-		certSubs: make(map[string]map[uint64]chan OperationEvent),
-		rings:    make(map[operationStreamKey][]OperationEvent),
-		active:   make(map[string]activeOperation),
+		subs:      make(map[operationStreamKey]map[uint64]chan OperationEvent),
+		certSubs:  make(map[string]map[uint64]chan OperationEvent),
+		eventSubs: make(map[uint64]chan ControlEvent),
+		rings:     make(map[operationStreamKey][]OperationEvent),
+		active:    make(map[string]activeOperation),
+	}
+}
+
+// SubscribeEvents attaches to manager-wide control-plane lifecycle events.
+func (b *OperationBroker) SubscribeEvents() (<-chan ControlEvent, func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ch := make(chan ControlEvent, 64)
+	if b.closed {
+		close(ch)
+		return ch, func() {}
+	}
+	b.nextSub++
+	id := b.nextSub
+	b.eventSubs[id] = ch
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if sub, exists := b.eventSubs[id]; exists {
+				delete(b.eventSubs, id)
+				close(sub)
+			}
+		})
+	}
+}
+
+// PublishEvent broadcasts a control-plane lifecycle event non-blockingly.
+func (b *OperationBroker) PublishEvent(ev ControlEvent) {
+	if ev.Resource == "" {
+		ev.Resource = "cert"
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	for _, ch := range b.eventSubs {
+		select {
+		case ch <- ev:
+		default:
+		}
 	}
 }
 
@@ -152,6 +212,20 @@ func (b *OperationBroker) Publish(ev OperationEvent) {
 		default:
 		}
 	}
+	ctrlEv := ControlEvent{
+		Kind:        "cert.operation.updated",
+		Resource:    "cert",
+		CertID:      ev.CertID,
+		OperationID: ev.OperationID,
+		State:       ev.State,
+		Timestamp:   ev.Timestamp,
+	}
+	for _, ch := range b.eventSubs {
+		select {
+		case ch <- ctrlEv:
+		default:
+		}
+	}
 }
 
 func (b *OperationBroker) evictRingsLocked() {
@@ -245,5 +319,9 @@ func (b *OperationBroker) Close() {
 			delete(m, id)
 		}
 		delete(b.certSubs, k)
+	}
+	for id, ch := range b.eventSubs {
+		close(ch)
+		delete(b.eventSubs, id)
 	}
 }

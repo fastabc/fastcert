@@ -154,6 +154,9 @@ func certificateInputFrom(r fastcert.CertificateRecord) certificateInput {
 type settingsSpec struct {
 	DefaultCA                 string                      `json:"default_ca,omitempty"`
 	DefaultEmail              string                      `json:"default_email,omitempty"`
+	DefaultKeyType            string                      `json:"default_key_type,omitempty"`
+	DefaultAutoRenew          *bool                       `json:"default_auto_renew,omitempty"`
+	DefaultRenewBeforeSeconds int64                       `json:"default_renew_before_seconds,omitempty"`
 	NetworkStack              fastcert.NetworkStack       `json:"network_stack,omitempty"`
 	PropagationMode           fastcert.DNSPropagationMode `json:"propagation_mode,omitempty"`
 	PropagationTimeoutSeconds int                         `json:"propagation_timeout_seconds,omitempty"`
@@ -171,6 +174,9 @@ func (d settingsSpec) model() fastcert.Settings {
 	return fastcert.Settings{
 		DefaultCA:                 d.DefaultCA,
 		DefaultEmail:              d.DefaultEmail,
+		DefaultKeyType:            d.DefaultKeyType,
+		DefaultAutoRenew:          d.DefaultAutoRenew,
+		DefaultRenewBeforeSeconds: d.DefaultRenewBeforeSeconds,
 		NetworkStack:              d.NetworkStack,
 		PropagationMode:           d.PropagationMode,
 		PropagationTimeoutSeconds: d.PropagationTimeoutSeconds,
@@ -185,6 +191,9 @@ func settingsInputFrom(r fastcert.Settings) settingsInput {
 	return settingsInput{settingsSpec: settingsSpec{
 		DefaultCA:                 r.DefaultCA,
 		DefaultEmail:              r.DefaultEmail,
+		DefaultKeyType:            r.DefaultKeyType,
+		DefaultAutoRenew:          r.DefaultAutoRenew,
+		DefaultRenewBeforeSeconds: r.DefaultRenewBeforeSeconds,
 		NetworkStack:              r.NetworkStack,
 		PropagationMode:           r.PropagationMode,
 		PropagationTimeoutSeconds: r.PropagationTimeoutSeconds,

@@ -26,6 +26,9 @@ type Settings struct {
 	ConfigVersion             string             `json:"config_version,omitempty"`
 	DefaultCA                 string             `json:"default_ca,omitempty"`
 	DefaultEmail              string             `json:"default_email,omitempty"`
+	DefaultKeyType            string             `json:"default_key_type,omitempty"`
+	DefaultAutoRenew          *bool              `json:"default_auto_renew,omitempty"`
+	DefaultRenewBeforeSeconds int64              `json:"default_renew_before_seconds,omitempty"`
 	NetworkStack              NetworkStack       `json:"network_stack,omitempty"`
 	PropagationMode           DNSPropagationMode `json:"propagation_mode,omitempty"`
 	PropagationTimeoutSeconds int                `json:"propagation_timeout_seconds,omitempty"`
@@ -36,10 +39,15 @@ type Settings struct {
 	DefaultEAB                EABConfig          `json:"default_eab,omitempty"`
 }
 
+func boolPtr(v bool) *bool { return &v }
+
 // DefaultSettings returns conservative built-in defaults.
 func DefaultSettings() Settings {
 	return Settings{
 		DefaultCA:                 CALetsEncrypt,
+		DefaultKeyType:            KeyTypeEC256,
+		DefaultAutoRenew:          boolPtr(true),
+		DefaultRenewBeforeSeconds: 0,
 		NetworkStack:              NetworkStackAuto,
 		PropagationMode:           DNSPropagationAuthoritativeOnly,
 		PropagationTimeoutSeconds: 120,
@@ -84,6 +92,15 @@ func readSettings(ctx context.Context, store ledgerReader) (Settings, error) {
 func mergeSettings(saved, def Settings) Settings {
 	if saved.DefaultCA == "" {
 		saved.DefaultCA = def.DefaultCA
+	}
+	if saved.DefaultKeyType == "" {
+		saved.DefaultKeyType = def.DefaultKeyType
+	}
+	if saved.DefaultAutoRenew == nil && def.DefaultAutoRenew != nil {
+		saved.DefaultAutoRenew = boolPtr(*def.DefaultAutoRenew)
+	}
+	if saved.DefaultRenewBeforeSeconds == 0 {
+		saved.DefaultRenewBeforeSeconds = def.DefaultRenewBeforeSeconds
 	}
 	if saved.NetworkStack == "" {
 		saved.NetworkStack = def.NetworkStack
@@ -172,8 +189,22 @@ func (m *Manager) UpdateSettingsConditional(ctx context.Context, s Settings, eab
 // are applied. Custom is a selector, not a default URL: every certificate using
 // it (including one inheriting it) still has to supply its own directory.
 func normalizeSettingsSpec(s Settings) (Settings, error) {
-	if s.DefaultCA != "" && !supportedCA(s.DefaultCA) {
-		return Settings{}, &DiagnosticError{Detail: "unsupported default_ca", Err: ErrValidation}
+	if s.DefaultCA != "" {
+		s.DefaultCA = normalizeCAName(s.DefaultCA)
+		if !supportedCA(s.DefaultCA) {
+			return Settings{}, &DiagnosticError{Detail: "unsupported default_ca", Err: ErrValidation}
+		}
+	}
+	if s.DefaultKeyType != "" {
+		s.DefaultKeyType = strings.ToLower(strings.TrimSpace(s.DefaultKeyType))
+		switch s.DefaultKeyType {
+		case KeyTypeEC256, KeyTypeEC384, KeyTypeRSA2048:
+		default:
+			return Settings{}, &DiagnosticError{Detail: "unsupported default_key_type", Err: ErrValidation}
+		}
+	}
+	if s.DefaultRenewBeforeSeconds < 0 || s.DefaultRenewBeforeSeconds > math.MaxInt64/int64(time.Second) {
+		return Settings{}, &DiagnosticError{Detail: "default_renew_before_seconds must be a non-negative duration in whole seconds", Err: ErrValidation}
 	}
 	for _, field := range []struct {
 		name    string
@@ -287,7 +318,9 @@ func (m *Manager) updateSettings(ctx context.Context, s Settings, eab *EABConfig
 	if err != nil {
 		return Settings{}, err
 	}
+	var changed bool
 	if err := m.withTx(ctx, func(tx *storeTx) error {
+		changed = false
 		old, err := readSettings(ctx, tx)
 		if err != nil {
 			return err
@@ -312,9 +345,13 @@ func (m *Manager) updateSettings(ctx context.Context, s Settings, eab *EABConfig
 			return nil
 		}
 		s.ConfigVersion = version
+		changed = true
 		return putJSON(ctx, tx, CollSettings, settingsRecordID, s)
 	}); err != nil {
 		return Settings{}, err
+	}
+	if changed {
+		m.broker.PublishEvent(ControlEvent{Kind: "cert.settings.updated", Resource: "cert", Timestamp: m.now()})
 	}
 	return mergeSettings(s, DefaultSettings()), nil
 }

@@ -29,6 +29,16 @@ func (a *api) listOperations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, certErr)
 		return
 	}
+	certName := ""
+	if certErr == nil {
+		if rec.Name != "" {
+			certName = rec.Name
+		} else if len(rec.Domains) > 0 {
+			certName = rec.Domains[0]
+		} else {
+			certName = rec.ID
+		}
+	}
 	type operationView struct {
 		presentation.Operation
 		IsCurrentOperation bool `json:"is_current_operation"`
@@ -36,7 +46,7 @@ func (a *api) listOperations(w http.ResponseWriter, r *http.Request) {
 	views := make([]operationView, 0, len(runs))
 	for _, op := range runs {
 		views = append(views, operationView{
-			Operation: presentation.OperationRecord(op),
+			Operation: presentation.OperationRecordWithName(op, certName),
 			IsCurrentOperation: certErr == nil && rec.ID == certID && op.CertID == certID &&
 				rec.LastOperationID != "" && rec.LastOperationID == op.OperationID,
 		})
@@ -58,7 +68,17 @@ func (a *api) getOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, presentation.OperationRecord(op))
+	certName := ""
+	if rec, certErr := a.cfg.Manager.GetCertificateRecord(r.Context(), op.CertID); certErr == nil {
+		if rec.Name != "" {
+			certName = rec.Name
+		} else if len(rec.Domains) > 0 {
+			certName = rec.Domains[0]
+		} else {
+			certName = rec.ID
+		}
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, presentation.OperationRecordWithName(op, certName))
 }
 
 func terminal(state string) bool {
@@ -203,6 +223,72 @@ live:
 				return
 			}
 			if !snapshot(op) || terminal(op.State) {
+				return
+			}
+		}
+	}
+}
+
+func (a *api) streamControlEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	ch, unsub := a.cfg.Manager.Broker().SubscribeEvents()
+	defer unsub()
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	rc := http.NewResponseController(w)
+	if err := rc.Flush(); err != nil {
+		if errors.Is(err, http.ErrNotSupported) {
+			w.Header().Del("Content-Type")
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		}
+		return
+	}
+	readyData, err := json.Marshal(fastcert.ControlEvent{
+		Kind:      "cert.connected",
+		Resource:  "cert",
+		Timestamp: time.Now().UTC(),
+	})
+	if err != nil || sse.WriteJSON(w, "", "cert.connected", readyData) != nil || rc.Flush() != nil {
+		return
+	}
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, ActionCertificatesList) != nil {
+				return
+			}
+			if ev.Kind == "cert.operation.updated" && !a.canDiscloseOperation(r, ev.CertID, ev.OperationID) {
+				ev.OperationID = ""
+				ev.State = ""
+			}
+			data, err := json.Marshal(ev)
+			if err != nil {
+				return
+			}
+			if err := sse.WriteJSON(w, "", ev.Kind, data); err != nil {
+				return
+			}
+			if err := rc.Flush(); err != nil {
+				return
+			}
+		case <-heartbeat.C:
+			if a.cfg.AuthHook != nil && a.cfg.AuthHook(r, ActionCertificatesList) != nil {
+				return
+			}
+			if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
+				return
+			}
+			if err := rc.Flush(); err != nil {
 				return
 			}
 		}

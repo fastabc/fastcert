@@ -27,15 +27,30 @@ type DNSCredentialRecord struct {
 	UpdatedAt time.Time         `json:"updated_at,omitempty"`
 }
 
+// CredentialInUseError reports that a DNS credential cannot be deleted while
+// one or more managed certificates still reference it.
+type CredentialInUseError struct {
+	CredentialID string
+	CertIDs      []string
+}
+
+func (e *CredentialInUseError) Error() string {
+	return fmt.Sprintf("fastcert: DNS credential %q is referenced by %d certificate(s)", e.CredentialID, len(e.CertIDs))
+}
+
+func (e *CredentialInUseError) Unwrap() error { return ErrConflict }
+
 // RedactedDNSCredential strips secret field values for API listing responses.
 type RedactedDNSCredential struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name,omitempty"`
-	Provider   string    `json:"provider"`
-	FieldNames []string  `json:"field_names,omitempty"`
-	Version    string    `json:"version"`
-	CreatedAt  time.Time `json:"created_at,omitempty"`
-	UpdatedAt  time.Time `json:"updated_at,omitempty"`
+	ID                   string    `json:"id"`
+	Name                 string    `json:"name,omitempty"`
+	Provider             string    `json:"provider"`
+	FieldNames           []string  `json:"field_names,omitempty"`
+	Version              string    `json:"version"`
+	ReferencingCertCount int       `json:"referencing_cert_count"`
+	ReferencingCertIDs   []string  `json:"referencing_cert_ids,omitempty"`
+	CreatedAt            time.Time `json:"created_at,omitempty"`
+	UpdatedAt            time.Time `json:"updated_at,omitempty"`
 }
 
 // DNS01Value computes the RFC 8555 DNS-01 TXT digest (base64url(sha256(keyAuth))).
@@ -208,7 +223,9 @@ func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecor
 	if err != nil {
 		return RedactedDNSCredential{}, err
 	}
+	var refs []string
 	err = m.withTx(ctx, func(tx *storeTx) error {
+		refs = nil
 		var previous DNSCredentialRecord
 		row, err := tx.Get(ctx, CollDNSCreds, rec.ID)
 		exists := err == nil
@@ -239,6 +256,11 @@ func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecor
 			if patch && expected != previous.Version {
 				return ErrPreconditionFailed
 			}
+			byCred, err := referencingCertsByCredential(ctx, tx)
+			if err != nil {
+				return err
+			}
+			refs = byCred[rec.ID]
 		} else if patch {
 			return ErrNotFound
 		}
@@ -262,7 +284,13 @@ func (m *Manager) writeDNSCredential(ctx context.Context, rec DNSCredentialRecor
 	if err != nil {
 		return RedactedDNSCredential{}, err
 	}
-	return redactDNSCredential(rec), nil
+	m.broker.PublishEvent(ControlEvent{Kind: "cert.dns.updated", Resource: "cert", Timestamp: m.now()})
+	out := redactDNSCredential(rec)
+	out.ReferencingCertCount = len(refs)
+	if len(refs) > 0 {
+		out.ReferencingCertIDs = refs
+	}
+	return out, nil
 }
 
 // decodeDNSCredential never fabricates an optimistic concurrency token from
@@ -281,9 +309,28 @@ func decodeDNSCredential(row objstore.Object) (DNSCredentialRecord, error) {
 	return rec, nil
 }
 
+func referencingCertsByCredential(ctx context.Context, store ledgerReader) (map[string][]string, error) {
+	certs, err := listCertificateRecords(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	byCred := make(map[string][]string)
+	for _, c := range certs {
+		if c.DNSCredentialID != "" {
+			byCred[c.DNSCredentialID] = append(byCred[c.DNSCredentialID], c.ID)
+		}
+	}
+	return byCred, nil
+}
+
 // ListDNSCredentials returns all DNS credentials with secret values stripped.
 func (m *Manager) ListDNSCredentials(ctx context.Context) ([]RedactedDNSCredential, error) {
-	rows, err := m.ledger().List(ctx, CollDNSCreds)
+	store := m.ledgerFor(ctx)
+	rows, err := store.List(ctx, CollDNSCreds)
+	if err != nil {
+		return nil, err
+	}
+	byCred, err := referencingCertsByCredential(ctx, store)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +340,13 @@ func (m *Manager) ListDNSCredentials(ctx context.Context) ([]RedactedDNSCredenti
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, redactDNSCredential(rec))
+		item := redactDNSCredential(rec)
+		refs := byCred[rec.ID]
+		item.ReferencingCertCount = len(refs)
+		if len(refs) > 0 {
+			item.ReferencingCertIDs = refs
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }
@@ -315,7 +368,7 @@ func (m *Manager) deleteDNSCredential(ctx context.Context, id, expected string, 
 	if !isSafeID(id) {
 		return fmt.Errorf("%w: invalid credential id", ErrValidation)
 	}
-	return m.withTx(ctx, func(tx *storeTx) error {
+	err := m.withTx(ctx, func(tx *storeTx) error {
 		if conditional {
 			row, err := tx.Get(ctx, CollDNSCreds, id)
 			if err != nil {
@@ -329,8 +382,19 @@ func (m *Manager) deleteDNSCredential(ctx context.Context, id, expected string, 
 				return ErrPreconditionFailed
 			}
 		}
+		byCred, err := referencingCertsByCredential(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if refs := byCred[id]; len(refs) > 0 {
+			return &CredentialInUseError{CredentialID: id, CertIDs: refs}
+		}
 		return tx.Delete(ctx, CollDNSCreds, id)
 	})
+	if err == nil {
+		m.broker.PublishEvent(ControlEvent{Kind: "cert.dns.updated", Resource: "cert", Timestamp: m.now()})
+	}
+	return err
 }
 
 func redactDNSCredential(rec DNSCredentialRecord) RedactedDNSCredential {

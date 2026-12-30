@@ -11,47 +11,6 @@ import (
 	"github.com/fastabc/fastkit/httpx"
 )
 
-func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		writeError(w, fastcert.ErrValidation)
-		return
-	}
-	var key, value string
-	if filters, ok := query["label"]; ok {
-		var found bool
-		key, value, found = strings.Cut(filters[0], ":")
-		if len(filters) != 1 || !found || !fastcert.ValidCertificateLabel(key, value) {
-			writeError(w, fastcert.ErrValidation)
-			return
-		}
-	}
-	list, err := a.cfg.Manager.ListCertificateRecords(r.Context())
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	if key != "" {
-		matched := list[:0]
-		for _, rec := range list {
-			if v, present := rec.Labels[key]; present && v == value {
-				matched = append(matched, rec)
-			}
-		}
-		list = matched
-	}
-	activities, err := a.cfg.Manager.LatestActivities(r.Context(), list)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	views := make([]presentation.Certificate, 0, len(list))
-	for i, rec := range list {
-		views = append(views, a.observedCertificate(r, rec, activities[i]))
-	}
-	_ = httpx.WriteJSON(w, http.StatusOK, views)
-}
-
 func (a *api) createCertificate(w http.ResponseWriter, r *http.Request) {
 	var rec certificateInput
 	if !decodeBody(w, r, &rec, false) {
@@ -169,7 +128,7 @@ func (a *api) startOperation(w http.ResponseWriter, r *http.Request) {
 					(!terminal(op.State) || op.State == fastcert.StateUnknown) &&
 					a.canDiscloseOperation(r, certID, op.OperationID) {
 					w.Header().Set("Location", "./operations/"+url.PathEscape(op.OperationID))
-					_ = httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": presentation.ErrorDetail(err), "operation_id": op.OperationID, "state": op.State})
+					_ = httpx.WriteJSON(w, http.StatusConflict, map[string]string{"code": "CONFLICT", "error": presentation.ErrorDetail(err), "operation_id": op.OperationID, "state": op.State})
 					return
 				}
 			}
@@ -243,12 +202,27 @@ func (a *api) exportKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) renewDue(w http.ResponseWriter, r *http.Request) {
-	count, err := a.cfg.Manager.RenewDue(r.Context())
-	if err != nil {
-		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"renewed": count, "partial_failure": true, "error": presentation.ErrorDetail(err)})
+	var body struct {
+		DryRun bool `json:"dry_run"`
+	}
+	if !decodeBody(w, r, &body, true) {
 		return
 	}
-	_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"renewed": count, "partial_failure": false})
+	report, err := a.cfg.Manager.RenewDueDetailed(r.Context(), fastcert.RenewDueOptions{DryRun: body.DryRun})
+	if err != nil && report.Items == nil {
+		writeError(w, err)
+		return
+	}
+	for i := range report.Items {
+		if report.Items[i].Error != "" {
+			report.Items[i].Error = presentation.Diagnostic(report.Items[i].Error)
+		}
+	}
+	if err != nil {
+		report.PartialFailure = true
+		report.Error = presentation.ErrorDetail(err)
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, report)
 }
 
 func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
@@ -308,6 +282,7 @@ func (a *api) preflight(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range items {
 		items[i].Detail = presentation.Diagnostic(items[i].Detail)
+		items[i].Message = presentation.Diagnostic(items[i].Message)
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, items)
 }

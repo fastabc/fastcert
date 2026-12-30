@@ -4,9 +4,105 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 )
+
+// ACMEAccountSummary is a read-only, secret-free summary of a stored ACME
+// account registration. Private key material is never exposed.
+type ACMEAccountSummary struct {
+	ID           string `json:"id"`
+	CA           string `json:"ca"`
+	DirectoryURL string `json:"directory_url"`
+	Email        string `json:"email,omitempty"`
+	EABKID       string `json:"eab_kid,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
+	Status       string `json:"status"` // registered | pending
+	KeyType      string `json:"key_type,omitempty"`
+	Thumbprint   string `json:"thumbprint,omitempty"`
+}
+
+// ListACMEAccounts returns sanitized summaries for all persisted ACME accounts.
+func (m *Manager) ListACMEAccounts(ctx context.Context) ([]ACMEAccountSummary, error) {
+	rows, err := m.ledgerFor(ctx).List(ctx, CollAccounts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ACMEAccountSummary, 0, len(rows))
+	for _, row := range rows {
+		var rec acmeAccountRecord
+		if err := unmarshalJSON(row.Data, &rec); err != nil {
+			return nil, err
+		}
+		keyType, thumbprint := publicKeySummary(rec.KeyPEM)
+		status := "pending"
+		if strings.TrimSpace(rec.AccountID) != "" {
+			status = "registered"
+		}
+		out = append(out, ACMEAccountSummary{
+			ID:           rec.Key,
+			CA:           inferCAFromDirectory(rec.DirectoryURL),
+			DirectoryURL: rec.DirectoryURL,
+			Email:        rec.Email,
+			EABKID:       rec.EABKID,
+			AccountID:    rec.AccountID,
+			Status:       status,
+			KeyType:      keyType,
+			Thumbprint:   thumbprint,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func inferCAFromDirectory(dirURL string) string {
+	switch strings.TrimSpace(dirURL) {
+	case LetsEncryptProductionURL:
+		return CALetsEncrypt
+	case LetsEncryptStagingURL:
+		return CALetsEncryptStaging
+	default:
+		return CACustom
+	}
+}
+
+func publicKeySummary(keyPEM []byte) (keyType, thumbprint string) {
+	if len(keyPEM) == 0 {
+		return "", ""
+	}
+	signer, err := ParsePrivateKey(keyPEM)
+	if err != nil {
+		return "", ""
+	}
+	pub := signer.Public()
+	switch k := pub.(type) {
+	case *ecdsa.PublicKey:
+		if k.Curve != nil {
+			switch k.Curve.Params().BitSize {
+			case 256:
+				keyType = KeyTypeEC256
+			case 384:
+				keyType = KeyTypeEC384
+			default:
+				keyType = fmt.Sprintf("ec%d", k.Curve.Params().BitSize)
+			}
+		}
+	case *rsa.PublicKey:
+		keyType = fmt.Sprintf("rsa%d", k.N.BitLen())
+	}
+	if der, err := x509.MarshalPKIXPublicKey(pub); err == nil {
+		sum := sha256.Sum256(der)
+		thumbprint = base64.RawURLEncoding.EncodeToString(sum[:])
+	}
+	return keyType, thumbprint
+}
 
 // OrderPreparer optionally validates an order against already-discovered CA
 // capabilities, without submitting an order. It runs before the durable

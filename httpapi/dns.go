@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastkit/httpx"
 )
 
@@ -96,4 +97,43 @@ func (a *api) deleteDNSCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *api) testDNSCredential(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Domain string `json:"domain,omitempty"`
+	}
+	if !decodeBody(w, r, &body, true) {
+		return
+	}
+	res, err := a.cfg.Manager.TestDNSCredential(r.Context(), r.PathValue("id"), body.Domain)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	res.Message = presentation.Diagnostic(res.Message)
+	_ = httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (a *api) discoverDNSZone(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Provider       string   `json:"provider,omitempty"`
+		CredentialID   string   `json:"credential_id,omitempty"`
+		Domain         string   `json:"domain,omitempty"`
+		Domains        []string `json:"domains,omitempty"`
+		DNSCNAMETarget string   `json:"dns_cname_target,omitempty"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	domains := body.Domains
+	if len(domains) == 0 && body.Domain != "" {
+		domains = []string{body.Domain}
+	}
+	zones, err := a.cfg.Manager.DiscoverDNSZone(r.Context(), body.Provider, body.CredentialID, domains, body.DNSCNAMETarget)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"zones": zones})
 }

@@ -104,6 +104,7 @@ func (m *Manager) RollbackBundleVersion(ctx context.Context, certID string, gene
 			"new_generation":    strconv.FormatUint(updated.CurrentGeneration, 10),
 		},
 	})
+	m.broker.PublishEvent(ControlEvent{Kind: "cert.updated", Resource: "cert", CertID: certID, State: StateAdopted, Timestamp: m.now()})
 	return updated, nil
 }
 

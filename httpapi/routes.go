@@ -22,8 +22,14 @@ type registeredRoute struct {
 }
 
 var registry = [...]registeredRoute{
+	{RouteDescriptor{http.MethodGet, "/capabilities", "getFastCertCapabilities", ActionCertificatesList, false, false}, (*api).getCapabilities},
+	{RouteDescriptor{http.MethodGet, "/overview", "getFastCertOverview", ActionCertificatesList, false, false}, (*api).getOverview},
+	{RouteDescriptor{http.MethodGet, "/events", "streamFastCertEvents", ActionCertificatesList, false, false}, (*api).streamControlEvents},
+	{RouteDescriptor{http.MethodGet, "/operations", "listAllFastCertOperations", ActionCertificatesOperations, false, false}, (*api).listAllOperations},
+	{RouteDescriptor{http.MethodGet, "/operations/{operationId}", "getFastCertOperationByID", ActionCertificatesOperations, false, false}, (*api).getOperationByID},
 	{RouteDescriptor{http.MethodGet, "/certificates", "listFastCertCertificates", ActionCertificatesList, false, false}, (*api).listCertificates},
 	{RouteDescriptor{http.MethodPost, "/certificates", "createFastCertCertificate", ActionCertificatesWrite, true, false}, (*api).createCertificate},
+	{RouteDescriptor{http.MethodPost, "/certificates/batch", "batchFastCertCertificates", ActionCertificatesWrite, true, false}, (*api).batchCertificates},
 	{RouteDescriptor{http.MethodPost, "/certificates/renew-due", "renewDueFastCertCertificates", ActionCertificatesIssue, true, false}, (*api).renewDue},
 	{RouteDescriptor{http.MethodPost, "/certificates/preflight", "preflightFastCertCertificate", ActionCertificatesPreflight, false, false}, (*api).preflight},
 	{RouteDescriptor{http.MethodGet, "/certificates/{id}", "getFastCertCertificate", ActionCertificatesRead, false, false}, (*api).getCertificate},
@@ -47,6 +53,9 @@ var registry = [...]registeredRoute{
 	{RouteDescriptor{http.MethodPost, "/dns/credentials", "createFastCertDNSCredential", ActionDNSWrite, true, false}, (*api).createDNSCredential},
 	{RouteDescriptor{http.MethodPut, "/dns/credentials/{id}", "updateFastCertDNSCredential", ActionDNSWrite, true, false}, (*api).updateDNSCredential},
 	{RouteDescriptor{http.MethodDelete, "/dns/credentials/{id}", "deleteFastCertDNSCredential", ActionDNSDelete, true, false}, (*api).deleteDNSCredential},
+	{RouteDescriptor{http.MethodPost, "/dns/credentials/{id}/test", "testFastCertDNSCredential", ActionDNSTest, false, false}, (*api).testDNSCredential},
+	{RouteDescriptor{http.MethodPost, "/dns/discover-zone", "discoverFastCertDNSZone", ActionCertificatesPreflight, false, false}, (*api).discoverDNSZone},
+	{RouteDescriptor{http.MethodGet, "/acme/accounts", "listFastCertACMEAccounts", ActionSettingsRead, false, false}, (*api).listACMEAccounts},
 	{RouteDescriptor{http.MethodGet, "/settings", "getFastCertSettings", ActionSettingsRead, false, false}, (*api).getSettings},
 	{RouteDescriptor{http.MethodPut, "/settings", "updateFastCertSettings", ActionSettingsWrite, true, false}, (*api).updateSettings},
 }

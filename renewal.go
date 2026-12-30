@@ -126,42 +126,142 @@ func (m *Manager) renewalDecision(rec CertificateRecord, prev Operation, opts Re
 	return decision, nil
 }
 
+// RenewDueOptions customizes a RenewDueDetailed execution.
+type RenewDueOptions struct {
+	DryRun bool `json:"dry_run,omitempty"`
+}
+
+// RenewDueItem captures the per-certificate decision or execution result of RenewDueDetailed.
+type RenewDueItem struct {
+	CertID      string `json:"cert_id"`
+	CertName    string `json:"cert_name,omitempty"`
+	Status      string `json:"status"` // due | renewed | skipped | failed
+	Reason      string `json:"reason,omitempty"`
+	OperationID string `json:"operation_id,omitempty"`
+	Code        string `json:"code,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// RenewDueReport summarizes a RenewDueDetailed run (live or dry-run).
+type RenewDueReport struct {
+	DryRun         bool           `json:"dry_run"`
+	Renewed        int            `json:"renewed"`
+	Due            int            `json:"due"`
+	Skipped        int            `json:"skipped"`
+	Failed         int            `json:"failed"`
+	PartialFailure bool           `json:"partial_failure"`
+	Error          string         `json:"error,omitempty"`
+	Items          []RenewDueItem `json:"items"`
+}
+
 // RenewDue issues enabled/automatic eligible renewals, rechecking eligibility
 // in the fenced acceptance transaction before any external operation.
 func (m *Manager) RenewDue(ctx context.Context) (int, error) {
+	report, firstErr := m.renewDue(ctx, RenewDueOptions{})
+	return report.Renewed, firstErr
+}
+
+// RenewDueDetailed evaluates automatic renewal eligibility for every managed
+// certificate, optionally executing renewals when opts.DryRun is false.
+func (m *Manager) RenewDueDetailed(ctx context.Context, opts RenewDueOptions) (RenewDueReport, error) {
+	report, err := m.renewDue(ctx, opts)
+	if err != nil && report.Items == nil {
+		return RenewDueReport{}, err
+	}
+	return report, err
+}
+
+func (m *Manager) renewDue(ctx context.Context, opts RenewDueOptions) (RenewDueReport, error) {
 	certs, err := m.ListCertificateRecords(ctx)
 	if err != nil {
-		return 0, err
+		return RenewDueReport{}, err
 	}
-	renewed := 0
+	report := RenewDueReport{
+		DryRun: opts.DryRun,
+		Items:  make([]RenewDueItem, 0, len(certs)),
+	}
 	var firstErr error
 	for _, rec := range certs {
 		if err := ctx.Err(); err != nil {
-			return renewed, err
+			report.PartialFailure = report.Failed > 0 || err != nil
+			return report, err
 		}
 		decision, err := m.Renewal(ctx, rec, RenewalOptions{Automatic: true})
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			report.Failed++
+			report.Items = append(report.Items, RenewDueItem{
+				CertID:   rec.ID,
+				CertName: rec.Name,
+				Status:   "failed",
+				Code:     "RENEWAL_EVAL_FAILED",
+				Error:    FailureDetail(err),
+			})
 			continue
 		}
 		if !decision.Due {
+			report.Skipped++
+			report.Items = append(report.Items, RenewDueItem{
+				CertID:   rec.ID,
+				CertName: rec.Name,
+				Status:   "skipped",
+				Reason:   decision.Reason,
+			})
 			continue
 		}
-		_, err = m.Issue(ctx, rec.ID, IssueOptions{Automatic: true, Trigger: "scheduler", Purpose: "renew"})
+		report.Due++
+		if opts.DryRun {
+			report.Items = append(report.Items, RenewDueItem{
+				CertID:   rec.ID,
+				CertName: rec.Name,
+				Status:   "due",
+				Reason:   decision.Reason,
+			})
+			continue
+		}
+		op, err := m.Issue(ctx, rec.ID, IssueOptions{Automatic: true, Trigger: "scheduler", Purpose: "renew"})
 		if errors.Is(err, ErrRenewalNotDue) || errors.Is(err, ErrConflict) {
+			report.Skipped++
+			report.Items = append(report.Items, RenewDueItem{
+				CertID:   rec.ID,
+				CertName: rec.Name,
+				Status:   "skipped",
+				Reason:   FailureDetail(err),
+			})
 			continue
 		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			report.Failed++
+			code := "RENEWAL_FAILED"
+			if op.ErrorCode != "" {
+				code = op.ErrorCode
+			}
+			report.Items = append(report.Items, RenewDueItem{
+				CertID:      rec.ID,
+				CertName:    rec.Name,
+				Status:      "failed",
+				OperationID: op.OperationID,
+				Code:        code,
+				Error:       FailureDetail(err),
+			})
 			continue
 		}
-		renewed++
+		report.Renewed++
+		report.Items = append(report.Items, RenewDueItem{
+			CertID:      rec.ID,
+			CertName:    rec.Name,
+			Status:      "renewed",
+			OperationID: op.OperationID,
+			Reason:      decision.Reason,
+		})
 	}
-	return renewed, firstErr
+	report.PartialFailure = firstErr != nil
+	return report, firstErr
 }
 
 func isActiveOperationState(state string) bool {
