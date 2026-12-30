@@ -3,6 +3,9 @@ package fastcert
 import (
 	"crypto/tls"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -31,10 +34,10 @@ func TestHTTP01AndTLSALPNPruneRespectsExpiresAndLeavesNoFences(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Pruning before Expires must retain active challenges even if store wall clock differs.
-	if err := m.pruneHTTP01Tokens(ctx); err != nil {
+	if err := m.pruneChallenges(ctx, CollHTTP01); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.pruneTLSALPNChallenges(ctx); err != nil {
+	if err := m.pruneChallenges(ctx, CollTLSALPN01); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := base.Get(ctx, objstore.Key{Scope: objstore.DefaultScope, Kind: CollHTTP01, Name: tok}); err != nil {
@@ -46,10 +49,10 @@ func TestHTTP01AndTLSALPNPruneRespectsExpiresAndLeavesNoFences(t *testing.T) {
 
 	// Advancing clock past Expires prunes both cleanly and leaves 0 CollFences.
 	now = now.Add(6 * time.Minute)
-	if err := m.pruneHTTP01Tokens(ctx); err != nil {
+	if err := m.pruneChallenges(ctx, CollHTTP01); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.pruneTLSALPNChallenges(ctx); err != nil {
+	if err := m.pruneChallenges(ctx, CollTLSALPN01); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := base.List(ctx, objstore.Range{Scope: objstore.DefaultScope, Kind: CollHTTP01}); err != nil || len(rows) != 0 {
@@ -68,5 +71,80 @@ func TestACMEChallengeWithoutHandshakeContext(t *testing.T) {
 	_, err := m.ACMEChallenge(&tls.ClientHelloInfo{ServerName: "a.example.test", SupportedProtos: []string{ACMEProtocol}})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unexpected challenge lookup error: %v", err)
+	}
+}
+
+func TestChallengePruneMalformedAndReplaced(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []string{CollHTTP01, CollTLSALPN01} {
+		for _, payload := range []string{"bad JSON", "{}", "null", `{"expires":null}`} {
+			t.Run(kind+"/"+payload, func(t *testing.T) {
+				base := memory.New()
+				var now time.Time
+				m, err := New(WithStore(base), WithClock(func() time.Time { return now }))
+				if err != nil {
+					t.Fatal(err)
+				}
+				initial, err := base.Put(ctx, objstore.Object{Key: objstore.Key{Scope: objstore.DefaultScope, Kind: kind, Name: "fixture"}, Data: []byte(payload)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				now = initial.UpdatedAt.Add(4 * time.Minute)
+				if err = m.pruneChallenges(ctx, kind); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = base.Get(ctx, initial.Key); err != nil {
+					t.Fatalf("removed recent record: %v", err)
+				}
+				replacement, err := base.Put(ctx, objstore.Object{Key: initial.Key, Data: []byte(payload)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = m.deleteChallengeRevision(ctx, kind, initial.Key.Name, initial.Revision); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := base.Get(ctx, replacement.Key); err != nil || got.Revision != replacement.Revision {
+					t.Fatalf("replacement lost: %v", err)
+				}
+				now = replacement.UpdatedAt.Add(6 * time.Minute)
+				if err = m.pruneChallenges(ctx, kind); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = base.Get(ctx, replacement.Key); !errors.Is(err, objstore.ErrNotFound) {
+					t.Fatalf("expired malformed record not deleted: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestHTTP01ExactRequestTarget(t *testing.T) {
+	m, err := New(WithStore(memory.New()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tok = "token-12345678901234567890"
+	if err = m.setHTTP01Token(t.Context(), "owner", "site.test", tok, tok+".thumb"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		suffix string
+		status int
+	}{{"", 200}, {"?", 404}, {"?k=v", 404}} {
+		r := httptest.NewRequest(http.MethodGet, "https://site.test"+HTTP01Prefix+tok+tc.suffix, nil)
+		w := httptest.NewRecorder()
+		m.HTTP01Handler().ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("suffix %q: HTTP %d; want %d", tc.suffix, w.Code, tc.status)
+		}
+	}
+	if validHTTP01Token(tok + ".") {
+		t.Error("dot is not base64url")
+	}
+}
+
+func TestReverseARPAInvalidAddress(t *testing.T) {
+	if got := ReverseARPA(netip.Addr{}); got != "" {
+		t.Errorf("invalid IP produced %q", got)
 	}
 }

@@ -19,10 +19,10 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&namecheap.Provider{
-			APIKey:      credential(creds, "api_key", "apiKey"),
-			User:        credential(creds, "user", "username"),
-			APIEndpoint: credential(creds, "api_endpoint", "endpoint"),
-			ClientIP:    credential(creds, "client_ip", "clientIP"),
+			APIKey:      Credential(creds, "api_key", "apiKey"),
+			User:        Credential(creds, "user", "username"),
+			APIEndpoint: Credential(creds, "api_endpoint", "endpoint"),
+			ClientIP:    Credential(creds, "client_ip", "clientIP"),
 		})
 	})
 }

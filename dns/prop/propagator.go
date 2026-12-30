@@ -81,14 +81,12 @@ func (p *Propagator) Wait(ctx context.Context, target fastcert.DNSTarget, opts f
 		return err
 	}
 	runner := &runState{
-		parent:       p,
 		stack:        stack,
 		mode:         mode,
 		recursive:    recursive,
 		allowLocalNS: p.allowLocalNS,
 		exchange:     p.exchange,
 	}
-	runner.apex = runner.findZoneByFQDN
 	return runner.wait(ctx, target, opts.Timeout, opts.PollingInterval, opts.Report, opts.Progress)
 }
 
@@ -113,11 +111,9 @@ func (p *Propagator) exchangeDNS(ctx context.Context, request *dns.Msg, server, 
 type dnsExchangeFunc func(ctx context.Context, request *dns.Msg, server, network string) (*dns.Msg, error)
 
 type runState struct {
-	parent        *Propagator
 	stack         fastcert.NetworkStack
 	mode          fastcert.DNSPropagationMode
 	recursive     []string
-	apex          func(context.Context, string) (string, error)
 	exchange      dnsExchangeFunc
 	observe       func(fastcert.DNSCheck)
 	allowLocalNS  bool

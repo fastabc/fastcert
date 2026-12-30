@@ -3,16 +3,15 @@ package acmex
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fastabc/fastcert"
+	"github.com/fastabc/fastcert/internal/issuerconfig"
 	"github.com/fastabc/fastkit/httpx"
 	"golang.org/x/crypto/acme"
 )
@@ -35,18 +34,12 @@ func (s *session) EnsureAccount(ctx context.Context) (string, error) {
 	if email := strings.TrimSpace(s.in.Email); email != "" {
 		acct.Contact = []string{"mailto:" + email}
 	}
-	if s.in.EABKID != "" || s.in.EABHMAC != "" {
-		if s.in.EABKID == "" || s.in.EABHMAC == "" {
-			return "", errors.New("acmex: incomplete EAB credentials")
-		}
-		keyBytes, err := decodeEABKey(s.in.EABHMAC)
-		if err != nil {
-			return "", fmt.Errorf("acmex: invalid EAB HMAC key: %w", err)
-		}
-		acct.ExternalAccountBinding = &acme.ExternalAccountBinding{
-			KID: s.in.EABKID,
-			Key: keyBytes,
-		}
+	key, err := issuerconfig.EABKey(s.in.EABKID, s.in.EABHMAC)
+	if err != nil {
+		return "", err
+	}
+	if key != nil {
+		acct.ExternalAccountBinding = &acme.ExternalAccountBinding{KID: s.in.EABKID, Key: key}
 	}
 	reg, err := s.client.Register(ctx, acct, acme.AcceptTOS)
 	if errors.Is(err, acme.ErrAccountAlreadyExists) {
@@ -209,10 +202,7 @@ func (s *session) FinalizeOrder(ctx context.Context, finalizeURL string, csrDER 
 		}
 		return fastcert.Order{}, translateError(ctx, err)
 	}
-	var chainPEM []byte
-	for _, raw := range der {
-		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})...)
-	}
+	chainPEM := encodeChain(der)
 	if certURL == "" {
 		certURL = "inline://" + finalizeURL
 	}
@@ -245,11 +235,15 @@ func (s *session) DownloadCertificate(ctx context.Context, certURL string) ([]by
 	if len(der) == 0 {
 		return nil, errors.New("acmex: certificate bundle unavailable")
 	}
-	var chainPEM []byte
+	return encodeChain(der), nil
+}
+
+func encodeChain(der [][]byte) []byte {
+	var out bytes.Buffer
 	for _, raw := range der {
-		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})...)
+		_ = pem.Encode(&out, &pem.Block{Type: "CERTIFICATE", Bytes: raw})
 	}
-	return chainPEM, nil
+	return out.Bytes()
 }
 
 func toOrder(o *acme.Order) fastcert.Order {
@@ -298,7 +292,7 @@ func translateProblemAt(ae *acme.Error, now time.Time) *fastcert.CAProblem {
 		return nil
 	}
 	var retryAfter time.Duration
-	if values := ae.Header.Values(http.CanonicalHeaderKey("Retry-After")); len(values) == 1 {
+	if values := ae.Header.Values("Retry-After"); len(values) == 1 {
 		retryAfter, _ = httpx.ParseRetryAfter(values[0], now)
 	}
 	kind := strings.TrimPrefix(ae.ProblemType, "urn:ietf:params:acme:error:")
@@ -309,22 +303,4 @@ func translateProblemAt(ae *acme.Error, now time.Time) *fastcert.CAProblem {
 		Status:     ae.StatusCode,
 		RetryAfter: retryAfter,
 	}
-}
-
-func decodeEABKey(raw string) ([]byte, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return nil, errors.New("empty HMAC key")
-	}
-	for _, enc := range []*base64.Encoding{
-		base64.RawURLEncoding,
-		base64.URLEncoding,
-		base64.RawStdEncoding,
-		base64.StdEncoding,
-	} {
-		if b, err := enc.DecodeString(s); err == nil {
-			return b, nil
-		}
-	}
-	return nil, errors.New("not valid base64")
 }

@@ -16,7 +16,7 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&dynv6.Provider{
-			Token: credential(creds, "token", "api_token"),
+			Token: Credential(creds, "token", "api_token"),
 		})
 	})
 }

@@ -255,10 +255,7 @@ func (m *Manager) SyncIfChanged(ctx context.Context) error {
 }
 
 func (m *Manager) computeMetaDigest(ctx context.Context) (string, error) {
-	return computeMetaDigestFrom(ctx, m.ledgerFor(ctx))
-}
-
-func computeMetaDigestFrom(ctx context.Context, store ledgerReader) (string, error) {
+	store := m.ledgerFor(ctx)
 	var all []objstore.ObjectMeta
 	for _, col := range []string{CollCerts, CollBundles} {
 		metas, err := store.ListMeta(ctx, col)

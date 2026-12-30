@@ -10,7 +10,6 @@ import (
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastkit/httpx"
-	"github.com/fastabc/fastkit/pagex"
 )
 
 func (a *api) listAllOperations(w http.ResponseWriter, r *http.Request) {
@@ -19,25 +18,16 @@ func (a *api) listAllOperations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fastcert.ErrValidation)
 		return
 	}
-	pageQ, err := pagex.ParseValues(query, pagex.Policy{
-		Modes:        pagex.ModeCursor,
-		DefaultLimit: 50,
-		MaxLimit:     200,
-	})
+	offset, limit, err := parseCursorPage(query)
 	if err != nil {
-		writeError(w, fastcert.ErrValidation)
-		return
-	}
-	cursorOffset, ok := parseOffsetCursor(pageQ.Cursor)
-	if !ok {
-		writeError(w, fastcert.ErrValidation)
+		writeError(w, err)
 		return
 	}
 
 	certID := strings.TrimSpace(query.Get("cert_id"))
 	certNameQ := strings.ToLower(strings.TrimSpace(query.Get("cert_name")))
 	status := strings.ToLower(strings.TrimSpace(query.Get("status")))
-	kind := strings.ToLower(strings.TrimSpace(query.Get("kind")))
+	purpose := strings.TrimSpace(query.Get("purpose"))
 	trigger := strings.ToLower(strings.TrimSpace(query.Get("trigger")))
 	challenge := strings.ToLower(strings.TrimSpace(query.Get("challenge")))
 
@@ -73,13 +63,7 @@ func (a *api) listAllOperations(w http.ResponseWriter, r *http.Request) {
 	}
 	certNames := make(map[string]string, len(certs))
 	for _, c := range certs {
-		if c.Name != "" {
-			certNames[c.ID] = c.Name
-		} else if len(c.Domains) > 0 {
-			certNames[c.ID] = c.Domains[0]
-		} else {
-			certNames[c.ID] = c.ID
-		}
+		certNames[c.ID] = certificateName(c)
 	}
 
 	matched := make([]presentation.Operation, 0, len(runs))
@@ -87,7 +71,7 @@ func (a *api) listAllOperations(w http.ResponseWriter, r *http.Request) {
 		if status != "" && !strings.EqualFold(run.State, status) {
 			continue
 		}
-		if kind != "" && !strings.EqualFold(run.Purpose, kind) && !strings.EqualFold(run.Trigger, kind) {
+		if purpose != "" && !strings.EqualFold(run.Purpose, purpose) {
 			continue
 		}
 		if trigger != "" && !strings.EqualFold(run.Trigger, trigger) {
@@ -112,22 +96,7 @@ func (a *api) listAllOperations(w http.ResponseWriter, r *http.Request) {
 		matched = append(matched, view)
 	}
 
-	total := len(matched)
-	if cursorOffset >= total {
-		page := pagex.NewPage([]presentation.Operation{})
-		page.Total = total
-		page.Limit = pageQ.Limit
-		_ = httpx.WriteJSON(w, http.StatusOK, page)
-		return
-	}
-	end := min(cursorOffset+pageQ.Limit, total)
-	page := pagex.NewPage(matched[cursorOffset:end])
-	page.Total = total
-	page.Limit = pageQ.Limit
-	if end < total {
-		page.NextCursor = formatOffsetCursor(end)
-	}
-	_ = httpx.WriteJSON(w, http.StatusOK, page)
+	_ = httpx.WriteJSON(w, http.StatusOK, offsetPage(matched, offset, limit))
 }
 
 func (a *api) getOperationByID(w http.ResponseWriter, r *http.Request) {
@@ -137,19 +106,74 @@ func (a *api) getOperationByID(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.writeOperation(w, r, op)
+}
+
+func (a *api) writeOperation(w http.ResponseWriter, r *http.Request, op fastcert.Operation) {
 	certName := ""
-	rec, certErr := a.cfg.Manager.GetCertificateRecord(ctx, op.CertID)
+	rec, certErr := a.cfg.Manager.GetCertificateRecord(r.Context(), op.CertID)
 	if certErr == nil {
-		if rec.Name != "" {
-			certName = rec.Name
-		} else if len(rec.Domains) > 0 {
-			certName = rec.Domains[0]
-		} else {
-			certName = rec.ID
-		}
+		certName = certificateName(rec)
 	} else if !errors.Is(certErr, fastcert.ErrNotFound) {
 		writeError(w, certErr)
 		return
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, presentation.OperationRecordWithName(op, certName))
+}
+
+func (a *api) listOperations(w http.ResponseWriter, r *http.Request) {
+	runs, err := a.cfg.Manager.ListOperations(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	// Only the independently authorized run route may reveal which operation
+	// is current when an outer router (rather than AuthHook) grants run access.
+	// Never infer that identity from timestamps or list ordering.
+	certID := r.PathValue("id")
+	rec, certErr := a.cfg.Manager.GetCertificateRecord(r.Context(), certID)
+	// History may outlive its deleted certificate. Only a confirmed absence
+	// means there is no current operation; a failed read is not that proof.
+	if certErr != nil && !errors.Is(certErr, fastcert.ErrNotFound) {
+		writeError(w, certErr)
+		return
+	}
+	certName := ""
+	if certErr == nil {
+		certName = certificateName(rec)
+	}
+	type operationView struct {
+		presentation.Operation
+		IsCurrentOperation bool `json:"is_current_operation"`
+	}
+	views := make([]operationView, 0, len(runs))
+	for _, op := range runs {
+		views = append(views, operationView{
+			Operation: presentation.OperationRecordWithName(op, certName),
+			IsCurrentOperation: certErr == nil && rec.ID == certID && op.CertID == certID &&
+				rec.LastOperationID != "" && rec.LastOperationID == op.OperationID,
+		})
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, views)
+}
+
+func (a *api) scopedOperation(r *http.Request) (fastcert.Operation, error) {
+	op, err := a.cfg.Manager.GetOperation(r.Context(), r.PathValue("operationId"))
+	if err == nil && op.CertID != r.PathValue("id") {
+		return fastcert.Operation{}, fastcert.ErrNotFound
+	}
+	return op, err
+}
+
+func (a *api) getOperation(w http.ResponseWriter, r *http.Request) {
+	op, err := a.scopedOperation(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	a.writeOperation(w, r, op)
+}
+
+func certificateName(rec fastcert.CertificateRecord) string {
+	return displayName(rec.ID, rec.Name, rec.Domains, rec.IPs)
 }

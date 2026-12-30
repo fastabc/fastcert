@@ -2,6 +2,7 @@ package prop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -14,53 +15,74 @@ import (
 
 func (r *runState) findZoneByFQDN(ctx context.Context, fqdn string) (string, error) {
 	name := strings.ToLower(dns.Fqdn(fqdn))
-	for {
-		if name == "" || name == "." {
-			break
-		}
+	for name != "" && name != "." {
+		walk := false
 		for _, resolver := range r.recursive {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			rsp, _, err := r.query(ctx, resolver, name, dns.TypeSOA, true)
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
-			rsp, _, err := r.query(ctx, resolver, name, dns.TypeSOA, true)
-			if err != nil || rsp == nil {
+			if errors.Is(err, errDNSReplyMismatch) {
+				return "", err
+			}
+			if err != nil || rsp == nil || rsp.Rcode == dns.RcodeServerFailure || rsp.Rcode == dns.RcodeRefused {
 				continue
 			}
-			if rsp.Rcode == dns.RcodeSuccess {
-				hasCNAME := false
-				for _, rr := range rsp.Answer {
-					if _, ok := rr.(*dns.CNAME); ok {
-						hasCNAME = true
-						break
-					}
-				}
-				if !hasCNAME {
-					for _, rr := range rsp.Answer {
-						if soa, ok := rr.(*dns.SOA); ok {
-							return strings.ToLower(dns.Fqdn(soa.Hdr.Name)), nil
-						}
-					}
-					for _, rr := range rsp.Ns {
-						if soa, ok := rr.(*dns.SOA); ok {
-							return strings.ToLower(dns.Fqdn(soa.Hdr.Name)), nil
-						}
-					}
-				}
-			} else if rsp.Rcode == dns.RcodeNameError {
-				for _, rr := range rsp.Ns {
-					if soa, ok := rr.(*dns.SOA); ok {
-						return strings.ToLower(dns.Fqdn(soa.Hdr.Name)), nil
-					}
-				}
+			zone, ok := propagationSOA(rsp, name)
+			if !ok {
+				return "", fmt.Errorf("dnsprop: inconclusive authoritative zone for %s", name)
 			}
-		}
-		idx := strings.IndexByte(name, '.')
-		if idx < 0 || idx+1 >= len(name) {
+			if zone != "" {
+				return zone, nil
+			}
+			walk = true
 			break
 		}
-		name = name[idx+1:]
+		// Only confirmed NOERROR/NODATA permits walking to the parent.
+		if !walk {
+			break
+		}
+		_, name, _ = strings.Cut(name, ".")
 	}
 	return "", fmt.Errorf("dnsprop: unable to locate authoritative zone for %s", fqdn)
+}
+
+// propagationSOA accepts an exact positive answer or a negative answer carrying
+// its enclosing authority. Alias/referral and contradictory replies are not zone evidence.
+func propagationSOA(msg *dns.Msg, name string) (string, bool) {
+	if msg.Truncated || (!msg.RecursionAvailable && !msg.Authoritative) ||
+		(msg.Rcode != dns.RcodeSuccess && msg.Rcode != dns.RcodeNameError) {
+		return "", false
+	}
+	var zone string
+	for _, rr := range msg.Answer {
+		soa, ok := rr.(*dns.SOA)
+		if !ok || soa.Hdr.Class != dns.ClassINET || msg.Rcode != dns.RcodeSuccess || !sameDNSName(soa.Hdr.Name, name) {
+			return "", false
+		}
+		zone = name
+	}
+	var nsOwner string
+	for _, rr := range msg.Ns {
+		switch rec := rr.(type) {
+		case *dns.SOA:
+			owner := strings.ToLower(dns.Fqdn(rec.Hdr.Name))
+			if owner == "." || rec.Hdr.Class != dns.ClassINET || !dns.IsSubDomain(owner, name) || (zone != "" && zone != owner) {
+				return "", false
+			}
+			zone = owner
+		case *dns.NS:
+			owner := strings.ToLower(dns.Fqdn(rec.Hdr.Name))
+			if rec.Hdr.Class != dns.ClassINET || (nsOwner != "" && nsOwner != owner) {
+				return "", false
+			}
+			nsOwner = owner
+		}
+	}
+	return zone, (nsOwner == "" || nsOwner == zone) && (zone != "" || msg.Rcode == dns.RcodeSuccess)
 }
 
 func sameDNSName(left, right string) bool {
@@ -72,7 +94,7 @@ func matchingDNS01TXT(rsp *dns.Msg, effective, value string) bool {
 		return false
 	}
 	for _, rr := range rsp.Answer {
-		if txt, ok := rr.(*dns.TXT); ok && sameDNSName(txt.Hdr.Name, effective) && strings.Join(txt.Txt, "") == value {
+		if txt, ok := rr.(*dns.TXT); ok && txt.Hdr.Class == dns.ClassINET && sameDNSName(txt.Hdr.Name, effective) && strings.Join(txt.Txt, "") == value {
 			return true
 		}
 	}
@@ -126,7 +148,7 @@ func (r *runState) discoverAuthoritative(ctx context.Context, target fastcert.DN
 	}
 	if zone == "" {
 		var err error
-		zone, err = r.apex(ctx, target.EffectiveFQDN)
+		zone, err = r.findZoneByFQDN(ctx, target.EffectiveFQDN)
 		if err != nil || zone == "" {
 			return "", nil
 		}
@@ -138,7 +160,7 @@ func (r *runState) discoverAuthoritative(ctx context.Context, target fastcert.DN
 			continue
 		}
 		for _, rr := range rsp.Answer {
-			if ns, ok := rr.(*dns.NS); ok && sameDNSName(ns.Hdr.Name, zone) {
+			if ns, ok := rr.(*dns.NS); ok && ns.Hdr.Class == dns.ClassINET && sameDNSName(ns.Hdr.Name, zone) {
 				name := strings.ToLower(dns.Fqdn(ns.Ns))
 				if !slices.Contains(servers, name) {
 					servers = append(servers, name)

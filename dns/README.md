@@ -10,7 +10,7 @@ Certificate [labels](../docs/cookbook/management.md#certificate-labels) are publ
 
 | Layer / Submodule | Go Directive | Built-in Scope | Typical Size Delta | Dependency Footprint |
 | --- | :--- | :--- | :--- | :--- |
-| `fastcert` (root SPI) | `go 1.25.5` | `DNSProvider`, `DNSPropagator`, `DNSProviderDescriptor`, `BuildDNSTarget`, `DNS01Value` | **`+0 KB`** | Zero third-party DNS deps |
+| `fastcert` (root SPI) | `go 1.26.0` | `DNSProvider`, `DNSPropagator`, `DNSProviderDescriptor`, `BuildDNSTarget`, `DNS01Value` | **`+0 KB`** | Zero third-party DNS deps |
 | `dns/prop` | `go 1.26.0` | Engine-agnostic TXT propagation checker (`authoritative_only`, `authoritative_and_recursive`, `delay_only`) | **`+845.5 KB`** (`+0.83 MiB`) | 13 modules ([`miekg/dns`](https://github.com/miekg/dns)) |
 | `dns/libdns` | `go 1.26.0` | **26 lightweight providers** (`-tags all_dns` or `-tags dns_<name>`) | Single: **`+0.5 KB ~ +711.2 KB`**<br>All 26: **`+1.82 MiB`** | 20/26 have **0** third-party runtime pkgs (51 mods total, [`libdns`](https://github.com/libdns)) |
 | `dns/libdns/<cloud>` | `go 1.26.0` | **6 isolated heavy submodules** (`oraclecloud`, `linode`, `netlify`, `azure`, `route53`, `googleclouddns`) | **`+1.46 MiB ~ +8.46 MiB`** each | Physically isolated per `go.mod` |

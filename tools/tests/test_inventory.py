@@ -67,7 +67,7 @@ class InventoryTest(unittest.TestCase):
         self.git("init", "-q")
         self.roles = {".": "sdk", "optional/driver": "sdk", "tools-bin": "cli", "test/local": "integration"}
         self.write_policy()
-        self.mod(".", "1.25.5", [(KIT, VERSION)])
+        self.mod(".", "1.26.0", [(KIT, VERSION)])
         self.mod("optional/driver", "1.26.0", [(BASE, VERSION), (KIT, VERSION)])
         self.mod("tools-bin", "1.27.5", [(BASE, VERSION), (BASE + "/optional/driver", VERSION)])
         self.mod("test/local", "1.26.0", [(BASE, "v0.0.0")], extra=f"replace {BASE} => ../..")
@@ -165,9 +165,26 @@ class InventoryTest(unittest.TestCase):
         (self.root / inventory.POLICY).write_text('{"roles":{".":"sdk",".":"sdk","tools-bin":"cli"}}', encoding="utf-8")
         self.assert_invalid("duplicate JSON key")
 
+    def test_declared_floor_must_not_regress_and_must_name_exact_toolchain(self):
+        manifests = {
+            ".": [(KIT, VERSION)],
+            "optional/driver": [(BASE, VERSION)],
+            "tools-bin": [(BASE, VERSION)],
+            "test/local": [(BASE, VERSION)],
+        }
+        for directory, requirements in manifests.items():
+            original = (self.root / directory / "go.mod").read_text()
+            minimum = "1.27.5" if directory == "tools-bin" else "1.26.0"
+            too_low = "1.27.4" if directory == "tools-bin" else "1.25.5"
+            for floor in (too_low, "1.27" if directory == "tools-bin" else "1.26"):
+                with self.subTest(directory=directory, floor=floor):
+                    self.mod(directory, floor, requirements)
+                    self.assert_invalid(f"exact patch version at least {minimum}")
+            (self.root / directory / "go.mod").write_text(original)
+
     def test_path_policy_and_floor_use_manifest_as_authority(self):
-        self.mod("optional/driver", "1.25.5", [(BASE, VERSION)])
-        self.assertEqual(inventory.validate(self.root)["optional/driver"]["floor"], "1.25.5")
+        self.mod("optional/driver", "1.26.1", [(BASE, VERSION)])
+        self.assertEqual(inventory.validate(self.root)["optional/driver"]["floor"], "1.26.1")
         self.mod("optional/driver", "1.28.0", [(BASE, VERSION)])
         self.assert_invalid("Go minimum below dependency")
         self.mod("optional/driver", "1.26.0", [(BASE, VERSION)], path="github.com/fastabc/wrong")
@@ -201,9 +218,9 @@ class InventoryTest(unittest.TestCase):
         self.assert_invalid("module dependency cycle")
 
     def test_root_and_child_fastkit_pins(self):
-        self.mod(".", "1.25.5", [(KIT, VERSION), ("example.test/extra", "v1.0.0")])
+        self.mod(".", "1.26.0", [(KIT, VERSION), ("example.test/extra", "v1.0.0")])
         self.assert_invalid("root must require only FastKit")
-        self.mod(".", "1.25.5", [(KIT, VERSION)])
+        self.mod(".", "1.26.0", [(KIT, VERSION)])
         self.mod("optional/driver", "1.26.0", [(BASE, VERSION), (KIT, "v0.1.0")])
         self.assert_invalid("FastKit pins must match")
 

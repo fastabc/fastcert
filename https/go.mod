@@ -3,11 +3,11 @@ module github.com/fastabc/fastcert/https
 go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.3.7
-	github.com/fastabc/fastcert/dns/libdns v0.3.7
-	github.com/fastabc/fastcert/dns/prop v0.3.7
-	github.com/fastabc/fastcert/issuer/acmex v0.3.7
-	github.com/fastabc/fastkit v0.3.7
+	github.com/fastabc/fastcert v0.4.0
+	github.com/fastabc/fastcert/dns/libdns v0.4.0
+	github.com/fastabc/fastcert/dns/prop v0.4.0
+	github.com/fastabc/fastcert/issuer/acmex v0.4.0
+	github.com/fastabc/fastkit v0.4.0
 )
 
 require (

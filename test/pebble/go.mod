@@ -3,11 +3,11 @@ module github.com/fastabc/fastcert/test/pebble
 go 1.26.0
 
 require (
-	github.com/fastabc/fastcert v0.3.7
-	github.com/fastabc/fastcert/dns/libdns v0.3.7
-	github.com/fastabc/fastcert/dns/prop v0.3.7
-	github.com/fastabc/fastcert/issuer/acmex v0.3.7
-	github.com/fastabc/fastkit v0.3.7
+	github.com/fastabc/fastcert v0.4.0
+	github.com/fastabc/fastcert/dns/libdns v0.4.0
+	github.com/fastabc/fastcert/dns/prop v0.4.0
+	github.com/fastabc/fastcert/issuer/acmex v0.4.0
+	github.com/fastabc/fastkit v0.4.0
 	github.com/letsencrypt/pebble/v2 v2.10.3
 	github.com/libdns/libdns v1.1.1
 	github.com/miekg/dns v1.1.74

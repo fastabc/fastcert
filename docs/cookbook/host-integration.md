@@ -18,7 +18,7 @@ All addresses and domain names below are examples. Replace them with operator-au
 
 Choose `https` for an ordinary Go HTTPS service with a finite origin allowlist; directly embed `Manager` for wildcard/multi-SAN/IP orders, custom CA/DNS providers, management API, publication or shared distributed `objstore` coordination. Choose `files` (or `proxy` if the gateway terminates TLS) for replicas consuming centrally managed certificates.
 
-The root module requires Go 1.25.5; all optional SDK modules require Go 1.26.0 or newer. Optional modules have their own release tags. To use a published version, select the actual reachable release of each required module; a root tag alone does not publish nested modules. See [release qualification](../../CHANGELOG.md#release-qualification).
+The root module requires Go 1.26.0; all optional SDK modules require Go 1.26.0 or newer. Optional modules have their own release tags. To use a published version, select the actual reachable release of each required module; a root tag alone does not publish nested modules. See [release qualification](../../CHANGELOG.md#release-qualification).
 
 ## 2. Embed the HTTPS runtime
 

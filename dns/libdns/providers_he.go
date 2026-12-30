@@ -17,7 +17,7 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&he.Provider{
-			APIKey: credential(creds, "api_key", "token"),
+			APIKey: Credential(creds, "api_key", "token"),
 		})
 	})
 }

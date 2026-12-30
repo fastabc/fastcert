@@ -61,11 +61,3 @@ func TestEnsureAccountRequiresLocation(t *testing.T) {
 		})
 	}
 }
-
-func TestDecodeEABRejectsEmpty(t *testing.T) {
-	for _, raw := range []string{"", " \t\n "} {
-		if _, err := decodeEABKey(raw); err == nil {
-			t.Fatalf("accepted empty HMAC %q", raw)
-		}
-	}
-}

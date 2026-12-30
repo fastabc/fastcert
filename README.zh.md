@@ -2,7 +2,7 @@
 
 [English](README.md) · 中文
 
-[![Go Version](https://img.shields.io/badge/Go-1.25.5%2B-00ADD8?logo=go)](go.mod)
+[![Go Version](https://img.shields.io/badge/Go-1.26.0%2B-00ADD8?logo=go)](go.mod)
 [![Go Reference](https://pkg.go.dev/badge/github.com/fastabc/fastcert.svg)](https://pkg.go.dev/github.com/fastabc/fastcert)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -30,7 +30,7 @@ FastCert 不是 CA 服务、反向代理、身份管理平台或后台任务服�
 在仓库根目录用 Python 3.11+、Git 和 Go 1.27.5+ 运行自带的[公共 API 示例](https/examples/server/main.go)。以下命令仅检查本地 proxy 模式配置，不监听端口、不访问外部 CA 或 DNS：
 
 ```sh
-python3 tools/fastcert.py candidate run v0.3.7 -- go -C https run ./examples/server -config examples/server/proxy.json -check
+python3 tools/fastcert.py candidate run v0.4.0 -- go -C https run ./examples/server -config examples/server/proxy.json -check
 # valid TLS mode: proxy; origins=2
 ```
 
@@ -38,16 +38,16 @@ python3 tools/fastcert.py candidate run v0.3.7 -- go -C https run ./examples/ser
 
 ### 2. 直接使用证书生命周期内核
 
-当前源码目标为 **v0.3.7**，使用已正式发布的 FastKit v0.3.7。支持自动发现的 libdns 服务商在未填写 DNS Zone 时识别权威区；高级配置可显式覆盖，预检展示每个域名的解析结果。从 v0.3.0 升级时，将 `webapi`、`issuer/xacme` 的导入路径改为 `httpapi`、`issuer/acmex`，并同步更新操作历史和 SSE 客户端。详见[升级说明](CHANGELOG.md)。
+当前源码使用已正式发布的 FastKit v0.4.0，FastCert **v0.4.0 候选版**正在验收，最新正式发布的 SDK 仍为 **v0.3.7**。支持自动发现的 libdns 服务商在未填写 DNS Zone 时识别权威区；高级配置可显式覆盖，预检展示每个域名的解析结果。从 v0.3.0 升级时，将 `webapi`、`issuer/xacme` 的导入路径改为 `httpapi`、`issuer/acmex`，并同步更新操作历史和 SSE 客户端。详见[升级说明](CHANGELOG.md)。
 
 在本仓库根目录可直接运行下方 Go 示例。独立应用请等所需模块的标签都已发布后，再在应用模块里执行以下命令。仅使用内核时只需第一条。
 
 ```sh
-go get github.com/fastabc/fastcert@v0.3.7
-go get github.com/fastabc/fastcert/https@v0.3.7
+go get github.com/fastabc/fastcert@v0.4.0
+go get github.com/fastabc/fastcert/https@v0.4.0
 ```
 
-已发布版本可查阅 [v0.3.5 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.3.5) 与 [v0.3.5 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.5)。
+已发布版本可查阅 [v0.3.7 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.3.7) 与 [v0.3.7 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.7)。
 
 以下示例直接使用内存账本，在本地离线签发一张**开发用自签名证书**，不需要外部签发器、DNS 驱动或网络监听，也不会建立公网受信任的证书。
 
@@ -99,11 +99,11 @@ func main() {
 
 ### 3. 使用独立 CLI
 
-从仓库根目录使用 Go 1.27.5+ 和 Python 3.11+ 构建候选 CLI，并在临时目录离线自签。候选工具从本地源码装配同版本模块，无需等待 v0.3.7 标签。
+从仓库根目录使用 Go 1.27.5+ 和 Python 3.11+ 构建候选 CLI，并在临时目录离线自签。候选工具从本地源码装配同版本模块，无需等待 v0.4.0 标签。
 
 ```sh
 work="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -o "$work/fastcert" .
+python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$work/fastcert" .
 "$work/fastcert" run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
 ```
 
@@ -129,7 +129,7 @@ python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -o "$
 
 ## 模块布局
 
-根模块 `github.com/fastabc/fastcert`（Go **1.25.5+**）除 FastKit v0.3.7（同时提供 `fastkit/objstore` 与 `fastkit/tlsstore`）外不引入第三方依赖。
+根模块 `github.com/fastabc/fastcert`（Go **1.26.0+**）除 FastKit v0.4.0（同时提供 `fastkit/objstore` 与 `fastkit/tlsstore`）外不引入第三方依赖。
 
 | 核心包 | 职责 |
 | --- | --- |
@@ -181,7 +181,7 @@ python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -o "$
 
 ```sh
 make fastrelease-check fastrelease-plan
-make test-candidate VERSION=v0.3.7  # 隔离验证同版本模块、特性组合及消费者
+make test-candidate VERSION=v0.4.0  # 隔离验证同版本模块、特性组合及消费者
 make test-tools         # 工具回归测试
 make bench
 ```

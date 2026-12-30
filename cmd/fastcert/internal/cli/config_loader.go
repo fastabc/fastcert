@@ -24,8 +24,6 @@ type loadedConfig struct {
 	Cfg      CLIConfig
 	State    *fastconf.State[CLIConfig]
 	EnvIndex *dnsEnvIndex
-	EnvFiles []string
-	CfgFile  string
 	CLICreds map[string]string
 }
 
@@ -174,8 +172,6 @@ func loadCLIConfig(ctx context.Context, spec *flagSpec, descs []fastcert.DNSProv
 		Cfg:      cfg,
 		State:    state,
 		EnvIndex: idx,
-		EnvFiles: envFiles,
-		CfgFile:  cfgFile,
 		CLICreds: spec.dnsCreds.values,
 	}, nil
 }

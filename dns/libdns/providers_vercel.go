@@ -16,7 +16,7 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&vercel.Provider{
-			AuthAPIToken: credential(creds, "auth_api_token", "api_token", "token"),
+			AuthAPIToken: Credential(creds, "auth_api_token", "api_token", "token"),
 		})
 	})
 }

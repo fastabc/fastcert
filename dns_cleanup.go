@@ -11,6 +11,7 @@ import (
 
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/domainmatch"
+	"github.com/fastabc/fastkit/errx"
 )
 
 const (
@@ -101,7 +102,11 @@ func prepareDNSTarget(ctx context.Context, p DNSCleanupProvider, target DNSTarge
 	}
 	prepared, err := p.PrepareTarget(ctx, target)
 	if err != nil {
-		return DNSTarget{}, err
+		detail := FailureDetail(err)
+		if detail == "" {
+			detail = "DNS provider target preparation failed"
+		}
+		return DNSTarget{}, errx.SafeError(detail, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return DNSTarget{}, err

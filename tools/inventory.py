@@ -20,6 +20,8 @@ import tempfile
 
 BASE = "github.com/fastabc/fastcert"
 FASTKIT = "github.com/fastabc/fastkit"
+SDK_GO_MINIMUM = "1.26.0"
+CLI_GO_MINIMUM = "1.27.5"
 ROLES = frozenset(("sdk", "cli", "integration"))
 POLICY = "tools/release-policy.json"
 _POLICY_ROLE_MAP = {"sdk": "sdk", "cli": "cli", "test": "integration"}
@@ -290,6 +292,10 @@ def validate(root: Path, targets=(), release=False, version=None, go=None) -> di
         raise ValueError("all explicit FastKit pins must match the root's valid release version")
     by_path = {record["path"]: directory for directory, record in mods.items()}
     for directory, mod in mods.items():
+        floor = mod["floor"]
+        minimum = CLI_GO_MINIMUM if mod["role"] == "cli" else SDK_GO_MINIMUM
+        if floor.count(".") != 2 or go_version(floor) < go_version(minimum):
+            raise ValueError(f"{directory}: Go minimum must be an exact patch version at least {minimum}")
         for path in mod["requires"]:
             if path in by_path:
                 target = by_path[path]

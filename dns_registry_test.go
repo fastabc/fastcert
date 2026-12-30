@@ -305,11 +305,10 @@ func (plainDNSFixture) Present(context.Context, DNSTarget) error { return nil }
 func (plainDNSFixture) CleanUp(context.Context, DNSTarget) error { return nil }
 
 type preflightZoneFixture struct {
+	plainDNSFixture
 	prepare func(DNSTarget) (DNSTarget, error)
 }
 
-func (preflightZoneFixture) Present(context.Context, DNSTarget) error { return nil }
-func (preflightZoneFixture) CleanUp(context.Context, DNSTarget) error { return nil }
 func (f preflightZoneFixture) PrepareTarget(_ context.Context, t DNSTarget) (DNSTarget, error) {
 	return f.prepare(t)
 }

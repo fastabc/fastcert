@@ -7,11 +7,10 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/fastabc/fastkit/domainmatch"
+	"github.com/fastabc/fastcert/internal/ondemandhost"
 	"github.com/fastabc/fastkit/netx/ssrf"
 	"github.com/fastabc/fastkit/syncx"
 )
@@ -32,7 +31,8 @@ type Decider interface {
 // IssuerFunc obtains or issues a certificate for a normalized serverName.
 type IssuerFunc func(ctx context.Context, serverName string) (*tls.Certificate, error)
 
-// Config configures a Controller.
+// Config configures a Controller. Choose either a custom Decider or the built-in
+// AllowedDomains / AskURL policy; when both built-ins are set, both must allow.
 type Config struct {
 	Decider            Decider
 	AllowedDomains     []string
@@ -43,9 +43,10 @@ type Config struct {
 	RateLimitBurst     int
 	NegativeCacheTTL   time.Duration
 	MaxNegativeEntries int
-	LookupExisting     func(hello *tls.ClientHelloInfo) (*tls.Certificate, error)
-	Issue              IssuerFunc
-	Now                func() time.Time
+	// LookupExisting receives the normalized ServerName, preserving the other hello fields.
+	LookupExisting func(hello *tls.ClientHelloInfo) (*tls.Certificate, error)
+	Issue          IssuerFunc
+	Now            func() time.Time
 }
 
 // Controller gates dynamic TLS certificate issuance during TLS handshakes.
@@ -66,11 +67,15 @@ type Controller struct {
 // New validates Config (fail-closed if no admission guard is configured) and returns a Controller.
 func New(cfg Config) (*Controller, error) {
 	decider := cfg.Decider
+	if decider != nil && (len(cfg.AllowedDomains) != 0 || cfg.AskURL != "") {
+		return nil, errors.New("ondemand: Decider cannot be combined with AllowedDomains or AskURL")
+	}
 	if decider == nil {
-		if len(cfg.AllowedDomains) == 0 && strings.TrimSpace(cfg.AskURL) == "" {
-			return nil, ErrMissingGuard
+		var err error
+		decider, err = NewAskClient(cfg.AskURL, cfg.AllowedDomains, cfg.AskPolicy, cfg.AskTimeout)
+		if err != nil {
+			return nil, err
 		}
-		decider = NewAskClient(cfg.AskURL, cfg.AllowedDomains, cfg.AskPolicy, cfg.AskTimeout)
 	}
 	if cfg.Issue == nil {
 		return nil, ErrMissingIssuer
@@ -110,12 +115,18 @@ func New(cfg Config) (*Controller, error) {
 // GetCertificate resolves an existing certificate or performs guarded, deduplicated,
 // rate-limited on-demand issuance for hello.ServerName.
 func (c *Controller) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	if hello == nil || strings.TrimSpace(hello.ServerName) == "" {
+	if hello == nil {
 		return nil, ErrDenied
 	}
-	host := domainmatch.NormalizeDomain(domainmatch.StripAuthority(hello.ServerName))
-	if host == "" {
+	host, _, ok := ondemandhost.Parse(hello.ServerName)
+	if !ok {
 		return nil, ErrDenied
+	}
+	if c.lookupExisting != nil && hello.ServerName != host {
+		// Preserve the caller-owned handshake and its context/transport metadata.
+		normalized := *hello
+		normalized.ServerName = host
+		hello = &normalized
 	}
 	if c.lookupExisting != nil {
 		if cert, err := c.lookupExisting(hello); err == nil && cert != nil {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fastabc/fastcert/internal/ondemandhost"
 	"github.com/fastabc/fastkit/domainmatch"
 	"github.com/fastabc/fastkit/netx/ssrf"
 )
@@ -16,48 +17,71 @@ import (
 // AskClient validates candidate SNI hostnames against an allowlist and/or an
 // SSRF-guarded HTTP ask_url endpoint (?domain=<host>).
 type AskClient struct {
-	endpoint       string
+	endpoint       *url.URL
 	allowedDomains []string
 	httpClient     *http.Client
 }
 
-// NewAskClient constructs an AskClient using fastkit/netx/ssrf with redirects disabled.
-func NewAskClient(endpoint string, allowed []string, policy ssrf.Policy, timeout time.Duration) *AskClient {
+// NewAskClient validates the admission policy without network I/O. At least one
+// allowlist pattern or an ask endpoint is required. Redirects are disabled.
+func NewAskClient(endpoint string, allowed []string, policy ssrf.Policy, timeout time.Duration) (*AskClient, error) {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" && len(allowed) == 0 {
+		return nil, ErrMissingGuard
+	}
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
 	p := policy
 	p.Timeout = timeout
 	p.MaxRedirects = 0
-	normAllowed := make([]string, 0, len(allowed))
-	for _, a := range allowed {
-		if n := domainmatch.NormalizeDomain(a); n != "" {
-			normAllowed = append(normAllowed, n)
+	normAllowed := make([]string, len(allowed))
+	for i, a := range allowed {
+		a = strings.TrimSpace(a)
+		if suffix, wildcard := strings.CutPrefix(a, "*."); wildcard {
+			host, ip, ok := ondemandhost.Parse(suffix)
+			if !ok || ip || !strings.Contains(host, ".") {
+				return nil, errors.New("ondemand: invalid wildcard allowlist pattern")
+			}
+			normAllowed[i] = "*." + host
+		} else {
+			host, _, ok := ondemandhost.Parse(a)
+			if !ok {
+				return nil, errors.New("ondemand: invalid allowlist hostname")
+			}
+			normAllowed[i] = host
 		}
 	}
-	return &AskClient{
-		endpoint:       strings.TrimSpace(endpoint),
-		allowedDomains: normAllowed,
-		httpClient:     ssrf.NewHTTPClient(p),
+	c := &AskClient{allowedDomains: normAllowed}
+	if endpoint != "" {
+		if err := ssrf.ValidateURL(endpoint, p); err != nil {
+			return nil, errors.New("ondemand: invalid or blocked ask endpoint")
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil {
+			return nil, errors.New("ondemand: invalid ask endpoint")
+		}
+		c.endpoint, c.httpClient = u, ssrf.NewHTTPClient(p)
 	}
+	return c, nil
 }
 
 // Allow checks allowedDomains (when set) and queries endpoint (when set).
 func (c *AskClient) Allow(ctx context.Context, serverName string) error {
-	host := domainmatch.NormalizeDomain(domainmatch.StripAuthority(serverName))
-	if host == "" {
-		return errors.New("ondemand: empty server name")
+	if c == nil || c.endpoint == nil && len(c.allowedDomains) == 0 {
+		return ErrMissingGuard
+	}
+	host, _, ok := ondemandhost.Parse(serverName)
+	if !ok {
+		return errors.New("ondemand: invalid server name")
 	}
 	if len(c.allowedDomains) > 0 && !domainmatch.MatchWildcardAny(c.allowedDomains, host) {
 		return errors.New("ondemand: domain not in allowlist")
 	}
-	if c.endpoint == "" {
+	if c.endpoint == nil {
 		return nil
 	}
-	u, err := url.Parse(c.endpoint)
-	if err != nil {
-		return errors.New("ondemand: invalid ask endpoint")
-	}
+	u := *c.endpoint // each request owns its query
 	q := u.Query()
 	q.Set("domain", host)
 	u.RawQuery = q.Encode()

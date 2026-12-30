@@ -2,7 +2,7 @@
 
 English · [中文](README.zh.md)
 
-[![Go Version](https://img.shields.io/badge/Go-1.25.5%2B-00ADD8?logo=go)](go.mod)
+[![Go Version](https://img.shields.io/badge/Go-1.26.0%2B-00ADD8?logo=go)](go.mod)
 [![Go Reference](https://pkg.go.dev/badge/github.com/fastabc/fastcert.svg)](https://pkg.go.dev/github.com/fastabc/fastcert)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -30,7 +30,7 @@ Start with the [Cookbook](docs/cookbook/README.md) for working host integration,
 Run the included [public-API example](https/examples/server/main.go) from the repository root with Python 3.11+, Git and Go 1.27.5+. This only checks a local proxy-mode configuration, without opening a port or contacting a CA or DNS provider:
 
 ```sh
-python3 tools/fastcert.py candidate run v0.3.7 -- go -C https run ./examples/server -config examples/server/proxy.json -check
+python3 tools/fastcert.py candidate run v0.4.0 -- go -C https run ./examples/server -config examples/server/proxy.json -check
 # valid TLS mode: proxy; origins=2
 ```
 
@@ -38,16 +38,16 @@ Omit `-check` to start the example on loopback `127.0.0.1:8089`. It is a diagnos
 
 ### 2. Use the certificate lifecycle directly
 
-This checkout targets **v0.3.7** and uses the published FastKit v0.3.7. For supported libdns providers, DNS-01 automatically discovers the authoritative zone when the field is empty; specify a zone explicitly to override discovery and inspect per-domain resolution in preflight. When upgrading from v0.3.0, update the `webapi` and `issuer/xacme` imports to `httpapi` and `issuer/acmex`, and migrate history and SSE clients. See the [upgrade notes](CHANGELOG.md).
+This checkout uses the published FastKit v0.4.0. FastCert's **v0.4.0 candidate** is under qualification; the latest published SDK remains **v0.3.7**. For supported libdns providers, DNS-01 automatically discovers the authoritative zone when the field is empty; specify a zone explicitly to override discovery and inspect per-domain resolution in preflight. When upgrading from v0.3.0, update the `webapi` and `issuer/xacme` imports to `httpapi` and `issuer/acmex`, and migrate history and SSE clients. See the [upgrade notes](CHANGELOG.md).
 
-Run the Go example below from this checkout. For a separate application, run these commands in its module **once the corresponding tags are published**. Only the first command is needed for the core.
+Run the Go example below from this checkout. For a separate application, run these commands in its module **after the corresponding v0.4.0 tags are published**. Only the first command is needed for the core.
 
 ```sh
-go get github.com/fastabc/fastcert@v0.3.7
-go get github.com/fastabc/fastcert/https@v0.3.7
+go get github.com/fastabc/fastcert@v0.4.0
+go get github.com/fastabc/fastcert/https@v0.4.0
 ```
 
-For the previous release see the [v0.3.5 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.3.5) and [v0.3.5 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.5).
+For installation today see the [v0.3.7 SDK](https://github.com/fastabc/fastcert/releases/tag/v0.3.7) and [v0.3.7 CLI](https://github.com/fastabc/fastcert/releases/tag/cmd/fastcert/v0.3.7).
 
 The following example issues a temporary **self-signed development certificate** entirely offline, using the in-memory ledger and no issuer or DNS driver. It does not establish public trust or start a network listener.
 
@@ -103,7 +103,7 @@ From the repository root, use Go 1.27.5+ and Python 3.11+ to build the candidate
 
 ```sh
 work="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -o "$work/fastcert" .
+python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$work/fastcert" .
 "$work/fastcert" run --path "$work" --no-dotenv --ca selfsigned -d localhost --ip 127.0.0.1
 ```
 
@@ -129,7 +129,7 @@ The [host integration guide](docs/cookbook/host-integration.md) explains single-
 
 ## Module Layout
 
-The core module is `github.com/fastabc/fastcert` (Go **1.25.5+**), with no external dependency other than FastKit v0.3.7 (which also provides `fastkit/objstore` and `fastkit/tlsstore`).
+The core module is `github.com/fastabc/fastcert` (Go **1.26.0+**), with no external dependency other than FastKit v0.4.0 (which also provides `fastkit/objstore` and `fastkit/tlsstore`).
 
 | Core package | Responsibility |
 | --- | --- |
@@ -181,7 +181,7 @@ See [management API and FastUI](docs/cookbook/management.md) for API contracts, 
 
 ```sh
 make fastrelease-check fastrelease-plan
-make test-candidate VERSION=v0.3.7  # isolated modules, features and consumers
+make test-candidate VERSION=v0.4.0  # isolated modules, features and consumers
 make test-tools         # tooling regression tests
 make bench
 ```

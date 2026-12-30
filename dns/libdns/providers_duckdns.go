@@ -19,9 +19,9 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&duckdns.Provider{
-			APIToken:       credential(creds, "api_token", "token"),
-			OverrideDomain: credential(creds, "override_domain"),
-			Resolver:       credential(creds, "resolver"),
+			APIToken:       Credential(creds, "api_token", "token"),
+			OverrideDomain: Credential(creds, "override_domain"),
+			Resolver:       Credential(creds, "resolver"),
 		}, WithExplicitZone())
 	})
 }

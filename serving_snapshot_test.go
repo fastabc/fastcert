@@ -137,6 +137,18 @@ func TestWithdrawalIsNotBlockedByStalledRefresh(t *testing.T) {
 	}
 }
 
+// Reject a backend read that materializes private bundles for prefix siblings.
+type boundedBundleView struct{ objstore.Store }
+
+func (s boundedBundleView) View(ctx context.Context, ranges []objstore.Range) (objstore.View, error) {
+	for _, r := range ranges {
+		if r.NamePrefix != "" && r.Limit != 1 {
+			return objstore.View{}, errors.New("unbounded named bundle read")
+		}
+	}
+	return s.Store.View(ctx, ranges)
+}
+
 func TestWithPublishedBundleWorksOnReadOnlyStore(t *testing.T) {
 	ctx := t.Context()
 	base := memory.New()
@@ -153,7 +165,7 @@ func TestWithPublishedBundleWorksOnReadOnlyStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ro, err := New(WithStore(objstore.NewReadOnly(base)))
+	ro, err := New(WithStore(boundedBundleView{objstore.NewReadOnly(base)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +175,15 @@ func TestWithPublishedBundleWorksOnReadOnlyStore(t *testing.T) {
 		return nil
 	}); err != nil || gotGen != 1 {
 		t.Fatalf("WithPublishedBundle on read-only store failed: gen=%d err=%v", gotGen, err)
+	}
+
+	// A prefix-only hit must not invoke the callback for the wrong certificate.
+	err = ro.WithPublishedBundle(ctx, "pu", rec.CurrentGeneration, rec.CurrentInfo.SHA256Fingerprint, true, "ops", func(context.Context, CertificateBundle) error {
+		t.Fatal("published material from a different certificate")
+		return nil
+	})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("WithPublishedBundle(prefix only) = %v, want ErrNotFound", err)
 	}
 
 	// Concurrent adoption during callback must fail post-check with ErrConflict.

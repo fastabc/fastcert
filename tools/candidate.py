@@ -359,7 +359,7 @@ def prewarm(temp, proxy, cache, trusted, go, normal_env, published, version):
     # checksum ledger and normal policy, never candidate exemptions.
     warm = temp / "external-prewarm"
     warm.mkdir()
-    (warm / "go.mod").write_text("module example.test/fastcert-prewarm\n\ngo 1.25.5\n", encoding="utf-8")
+    (warm / "go.mod").write_text(f"module example.test/fastcert-prewarm\n\ngo {inventory.SDK_GO_MINIMUM}\n", encoding="utf-8")
     (warm / "go.sum").write_text(sum_text(trusted), encoding="utf-8")
     run_env = dict(normal_env)
     run_env.pop("GOFLAGS", None)

@@ -41,7 +41,7 @@ class CandidateFixture(unittest.TestCase):
         self.addCleanup(self.policy.stop)
         go = candidate.go_path()
         self.go = go
-        self.floor = "1.25.5"
+        self.floor = "1.26.0"
         self.write(".gitignore",".gomodcache/\n.external-proxy/\nignored.txt\n")
         self.write("go.mod", f"module {BASE}\n\ngo {self.floor}\n")
         self.write("kit.go", "package fastcert\nconst Value=42\n")

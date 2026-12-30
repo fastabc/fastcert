@@ -8,78 +8,8 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/internal/presentation"
-	"github.com/fastabc/fastkit/httpx"
 	"github.com/fastabc/fastkit/httpx/sse"
 )
-
-func (a *api) listOperations(w http.ResponseWriter, r *http.Request) {
-	runs, err := a.cfg.Manager.ListOperations(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	// Only the independently authorized run route may reveal which operation
-	// is current when an outer router (rather than AuthHook) grants run access.
-	// Never infer that identity from timestamps or list ordering.
-	certID := r.PathValue("id")
-	rec, certErr := a.cfg.Manager.GetCertificateRecord(r.Context(), certID)
-	// History may outlive its deleted certificate. Only a confirmed absence
-	// means there is no current operation; a failed read is not that proof.
-	if certErr != nil && !errors.Is(certErr, fastcert.ErrNotFound) {
-		writeError(w, certErr)
-		return
-	}
-	certName := ""
-	if certErr == nil {
-		if rec.Name != "" {
-			certName = rec.Name
-		} else if len(rec.Domains) > 0 {
-			certName = rec.Domains[0]
-		} else {
-			certName = rec.ID
-		}
-	}
-	type operationView struct {
-		presentation.Operation
-		IsCurrentOperation bool `json:"is_current_operation"`
-	}
-	views := make([]operationView, 0, len(runs))
-	for _, op := range runs {
-		views = append(views, operationView{
-			Operation: presentation.OperationRecordWithName(op, certName),
-			IsCurrentOperation: certErr == nil && rec.ID == certID && op.CertID == certID &&
-				rec.LastOperationID != "" && rec.LastOperationID == op.OperationID,
-		})
-	}
-	_ = httpx.WriteJSON(w, http.StatusOK, views)
-}
-
-func (a *api) scopedOperation(r *http.Request) (fastcert.Operation, error) {
-	op, err := a.cfg.Manager.GetOperation(r.Context(), r.PathValue("operationId"))
-	if err == nil && op.CertID != r.PathValue("id") {
-		return fastcert.Operation{}, fastcert.ErrNotFound
-	}
-	return op, err
-}
-
-func (a *api) getOperation(w http.ResponseWriter, r *http.Request) {
-	op, err := a.scopedOperation(r)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	certName := ""
-	if rec, certErr := a.cfg.Manager.GetCertificateRecord(r.Context(), op.CertID); certErr == nil {
-		if rec.Name != "" {
-			certName = rec.Name
-		} else if len(rec.Domains) > 0 {
-			certName = rec.Domains[0]
-		} else {
-			certName = rec.ID
-		}
-	}
-	_ = httpx.WriteJSON(w, http.StatusOK, presentation.OperationRecordWithName(op, certName))
-}
 
 func terminal(state string) bool {
 	switch state {

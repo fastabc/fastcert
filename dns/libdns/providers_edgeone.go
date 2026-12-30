@@ -20,10 +20,10 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&edgeone.Provider{
-			SecretId:     credential(creds, "secret_id", "secretId"),
-			SecretKey:    credential(creds, "secret_key", "secretKey"),
-			SessionToken: credential(creds, "session_token", "token"),
-			Region:       credential(creds, "region"),
+			SecretId:     Credential(creds, "secret_id", "secretId"),
+			SecretKey:    Credential(creds, "secret_key", "secretKey"),
+			SessionToken: Credential(creds, "session_token", "token"),
+			Region:       Credential(creds, "region"),
 		})
 	})
 }

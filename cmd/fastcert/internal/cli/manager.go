@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,6 @@ type managerBundle struct {
 	rawStore io.Closer
 	encStore *encrypted.Store
 	keyRing  closeableKeyRing
-	stateDir string
 }
 
 func (b *managerBundle) Close() {
@@ -67,24 +67,11 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 	if err != nil {
 		return nil, err
 	}
-	var rawStore io.Closer
-	var encStore *encrypted.Store
-	var mgr *fastcert.Manager
+	mb := &managerBundle{keyRing: keyRing}
 	opened := false
 	defer func() {
 		if !opened {
-			if mgr != nil {
-				_ = mgr.Shutdown(context.Background())
-			}
-			if encStore != nil {
-				_ = encStore.Close()
-			}
-			if keyRing != nil {
-				_ = keyRing.Close()
-			}
-			if rawStore != nil {
-				_ = rawStore.Close()
-			}
+			mb.Close()
 		}
 	}()
 
@@ -101,13 +88,15 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 			return nil, fmt.Errorf("open state store %q: %w", stateDir, hasErr)
 		}
 		if !has {
-			store = objstore.NewReadOnly(memory.New())
+			empty := memory.New()
+			mb.rawStore = empty
+			store = objstore.NewReadOnly(empty)
 		} else {
 			ro, roErr := file.OpenReadOnly(absDir, file.ReadOnlyOptions{Owner: fsx.OwnerCurrentUser})
 			if roErr != nil {
 				return nil, fmt.Errorf("open state store %q: %w", stateDir, roErr)
 			}
-			rawStore = ro
+			mb.rawStore = ro
 			rawBase = ro
 		}
 	} else {
@@ -115,7 +104,7 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 		if rwErr != nil {
 			return nil, fmt.Errorf("open state store %q: %w", stateDir, rwErr)
 		}
-		rawStore = rw
+		mb.rawStore = rw
 		rawBase = rw
 	}
 	if rawBase != nil {
@@ -125,7 +114,7 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 			if scope == "" {
 				scope = "fastcert/cli"
 			}
-			encStore, err = encrypted.Wrap(rawBase, encrypted.Policy{
+			mb.encStore, err = encrypted.Wrap(rawBase, encrypted.Policy{
 				Scope:      scope,
 				ProtectAll: true,
 				Keys:       keyRing,
@@ -133,7 +122,7 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 			if err != nil {
 				return nil, fmt.Errorf("initialize encrypted state store %q: %w", stateDir, err)
 			}
-			base = encStore
+			base = mb.encStore
 		}
 		if readOnly {
 			store = objstore.NewReadOnly(base)
@@ -175,7 +164,7 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 		opts = append(opts, rt.ExtraOptions...)
 	}
 
-	mgr, err = fastcert.New(opts...)
+	mb.mgr, err = fastcert.New(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("initialize fastcert manager: %w", err)
 	}
@@ -189,14 +178,14 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 			return clibdns.New(name, creds)
 		}
 		wrapped := wrapDNSFactory(d, baseFactory, envCreds, lc.CLICreds)
-		if err := mgr.RegisterDNSProvider(d, wrapped); err != nil {
+		if err := mb.mgr.RegisterDNSProvider(d, wrapped); err != nil {
 			return nil, err
 		}
 	}
 
 	// Register built-in interactive manual DNS-01 provider.
 	manualDesc := manualDNSDescriptor()
-	if err := mgr.RegisterDNSProvider(manualDesc, func(map[string]string) (fastcert.DNSProvider, error) {
+	if err := mb.mgr.RegisterDNSProvider(manualDesc, func(map[string]string) (fastcert.DNSProvider, error) {
 		return &manualDNSProvider{in: rt.Stdin, out: rt.Stderr}, nil
 	}); err != nil {
 		return nil, err
@@ -204,20 +193,14 @@ func openManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALP
 
 	// Allow test harnesses or custom wrappers to register additional providers.
 	if rt.ExtraRegistrar != nil {
-		if err := rt.ExtraRegistrar(mgr, cfg, lc.CLICreds); err != nil {
+		if err := rt.ExtraRegistrar(mb.mgr, cfg, lc.CLICreds); err != nil {
 			return nil, err
 		}
 	}
 
+	mb.exporter = exporter
 	opened = true
-	return &managerBundle{
-		mgr:      mgr,
-		exporter: exporter,
-		rawStore: rawStore,
-		encStore: encStore,
-		keyRing:  keyRing,
-		stateDir: stateDir,
-	}, nil
+	return mb, nil
 }
 
 func openIssueManager(ctx context.Context, lc *loadedConfig, rt Runtime, enableTLSALPN bool) (*managerBundle, error) {
@@ -271,8 +254,8 @@ func applySettings(ctx context.Context, mgr *fastcert.Manager, lc *loadedConfig)
 			changed = true
 		}
 	}
-	if lc.supplied("dns.resolvers") || len(cfg.DNS.Resolvers) > 0 {
-		settings.RecursiveNameservers = append([]string(nil), cfg.DNS.Resolvers...)
+	if (lc.supplied("dns.resolvers") || len(cfg.DNS.Resolvers) > 0) && !slices.Equal(settings.RecursiveNameservers, cfg.DNS.Resolvers) {
+		settings.RecursiveNameservers = slices.Clone(cfg.DNS.Resolvers)
 		changed = true
 	}
 	if changed {

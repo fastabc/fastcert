@@ -182,13 +182,7 @@ func classifyAPIError(err error) (status int, code, msg string, details map[stri
 	return status, code, msg, nil
 }
 
-var strictRequestJSONOpts = httpx.WithJSONOptions(jsonx.Options{
-	RequireObject:         true,
-	RejectNull:            true,
-	DuplicateKeys:         jsonx.StructFold,
-	DisallowUnknownFields: true,
-	MaxDepth:              32,
-})
+var strictRequestJSONOpts = httpx.WithJSONOptions(jsonx.StrictObject(32))
 
 // Strict JSON: exactly one object, bounded even for chunked requests, reject
 // duplicate struct field aliases and unknown storage/runtime fields. Empty

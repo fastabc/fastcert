@@ -55,12 +55,6 @@ func (a *api) getCapabilities(w http.ResponseWriter, r *http.Request) {
 			"self_signed":        true,
 			"custom_ca":          true,
 		},
-		"supports_labels":              true,
-		"supports_manual_import":       false,
-		"supports_domain_proof":        hasDomainProof,
-		"supports_publish":             hasPublish,
-		"supports_dns_test":            hasDNS,
-		"supports_conditional_writes":  true,
 		"default_renew_before_seconds": settings.DefaultRenewBeforeSeconds,
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)
@@ -99,15 +93,8 @@ func (a *api) getOverview(w http.ResponseWriter, r *http.Request) {
 	nextExpiring := make([]overviewExpiringItem, 0, len(certs))
 
 	for i, rec := range certs {
-		if rec.Name != "" {
-			certNames[rec.ID] = rec.Name
-		} else if len(rec.Domains) > 0 {
-			certNames[rec.ID] = rec.Domains[0]
-		} else {
-			certNames[rec.ID] = rec.ID
-		}
-		view := a.observedCertificate(r, rec, activities[i])
-		obs := observeViewState(view, now)
+		certNames[rec.ID] = certificateName(rec)
+		obs := observationState(rec.CurrentInfo, activities[i].RenewAt, now)
 
 		if activities[i].Activity == fastcert.ActivityActive {
 			issuingCount++
@@ -184,12 +171,15 @@ func (a *api) getOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The overview is admitted by certificates.list. Unlike the standalone
+	// operation routes, it must prove each independent run grant before
+	// embedding details. Outer-only authorization can safely see counts.
 	recentOps := make([]presentation.Operation, 0)
-	canReadOps := a.cfg.AuthHook == nil || a.cfg.AuthHook(r, ActionCertificatesOperations) == nil
-	if canReadOps {
-		limit := min(len(ops), 10)
-		for i := 0; i < limit; i++ {
-			recentOps = append(recentOps, presentation.OperationRecordWithName(ops[i], certNames[ops[i].CertID]))
+	if a.cfg.AuthHook != nil {
+		for _, op := range ops[:min(len(ops), 10)] {
+			if a.canDiscloseOperation(r, op.CertID, op.OperationID) {
+				recentOps = append(recentOps, presentation.OperationRecordWithName(op, certNames[op.CertID]))
+			}
 		}
 	}
 

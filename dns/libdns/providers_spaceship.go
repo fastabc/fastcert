@@ -18,9 +18,9 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&spaceship.Provider{
-			APIKey:    credential(creds, "api_key", "apiKey"),
-			APISecret: credential(creds, "api_secret", "apiSecret", "secret_key"),
-			BaseURL:   credential(creds, "base_url"),
+			APIKey:    Credential(creds, "api_key", "apiKey"),
+			APISecret: Credential(creds, "api_secret", "apiSecret", "secret_key"),
+			BaseURL:   Credential(creds, "base_url"),
 		})
 	})
 }

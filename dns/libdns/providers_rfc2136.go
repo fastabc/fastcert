@@ -20,10 +20,10 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&rfc2136.Provider{
-			KeyName: credential(creds, "key_name"),
-			KeyAlg:  credential(creds, "key_alg", "tsig_algorithm"),
-			Key:     credential(creds, "key", "tsig_secret", "secret"),
-			Server:  credential(creds, "server", "nameserver"),
+			KeyName: Credential(creds, "key_name"),
+			KeyAlg:  Credential(creds, "key_alg", "tsig_algorithm"),
+			Key:     Credential(creds, "key", "tsig_secret", "secret"),
+			Server:  Credential(creds, "server", "nameserver"),
 		}, WithExactCleanup())
 	})
 }

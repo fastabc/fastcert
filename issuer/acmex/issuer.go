@@ -5,13 +5,11 @@ package acmex
 
 import (
 	"context"
-	"crypto"
-	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastkit/netx/ssrf"
+	"github.com/fastabc/fastcert/internal/issuerconfig"
 	"golang.org/x/crypto/acme"
 )
 
@@ -52,16 +50,9 @@ func (i *Issuer) Open(ctx context.Context, in fastcert.AccountInput, httpClient 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	signer, ok := in.Key.(crypto.Signer)
-	if !ok || signer == nil {
-		return nil, errors.New("acmex: account crypto.Signer key is required")
-	}
-	dirURL := strings.TrimSpace(in.DirectoryURL)
-	if dirURL == "" {
-		return nil, errors.New("acmex: directory URL is required")
-	}
-	if !i.allowHTTP && !strings.HasPrefix(dirURL, "https://") {
-		return nil, ssrf.ErrBlockedDestination
+	signer, dirURL, err := issuerconfig.Inputs(in.Key, in.DirectoryURL, httpClient, i.allowHTTP)
+	if err != nil {
+		return nil, err
 	}
 	client := &acme.Client{
 		Key:          signer,
@@ -76,10 +67,8 @@ func (i *Issuer) Open(ctx context.Context, in fastcert.AccountInput, httpClient 
 	if err != nil {
 		return nil, translateError(ctx, err)
 	}
-	for _, ep := range []string{dir.NonceURL, dir.RegURL, dir.OrderURL} {
-		if ep != "" && !i.allowHTTP && !strings.HasPrefix(ep, "https://") {
-			return nil, ssrf.ErrBlockedDestination
-		}
+	if err := issuerconfig.DirectoryEndpoints(i.allowHTTP, dir.NonceURL, dir.RegURL, dir.OrderURL); err != nil {
+		return nil, err
 	}
 	return &session{
 		client: client,

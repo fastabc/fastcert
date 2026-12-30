@@ -72,10 +72,8 @@ func run(check bool) error {
 			if c, ok := n.(*ast.CallExpr); ok {
 				if id, ok := c.Fun.(*ast.Ident); ok {
 					switch id.Name {
-					case "NewProvider", "WithExactCleanup", "WithMinTTL", "WithExplicitZone":
+					case "NewProvider", "WithExactCleanup", "WithMinTTL", "WithExplicitZone", "Credential":
 						c.Fun = &ast.SelectorExpr{X: ast.NewIdent("clibdns"), Sel: ast.NewIdent(id.Name)}
-					case "credential":
-						c.Fun = &ast.SelectorExpr{X: ast.NewIdent("clibdns"), Sel: ast.NewIdent("Credential")}
 					}
 				}
 			}

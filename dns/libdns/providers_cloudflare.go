@@ -18,8 +18,8 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&cloudflare.Provider{
-			APIToken:  credential(creds, "api_token", "auth_token", "token"),
-			ZoneToken: credential(creds, "zone_token"),
+			APIToken:  Credential(creds, "api_token", "auth_token", "token"),
+			ZoneToken: Credential(creds, "zone_token"),
 		})
 	})
 }

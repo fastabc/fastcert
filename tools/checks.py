@@ -28,6 +28,7 @@ TAG_MATRIX = {
     "dns/lego": LEGO_DNS_TAGS,
     "cmd/fastcert": CLI_TAGS,
 }
+HTTPS_ACME_INTERNAL = frozenset((BASE + "/internal/issuerconfig", BASE + "/internal/ondemandhost"))
 X_NET_DNS = frozenset("golang.org/x/net/" + p for p in
                      ("bpf", "internal/iana", "internal/socket", "ipv4", "ipv6", "publicsuffix"))
 PLATFORMS = ("linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64",
@@ -134,7 +135,7 @@ def assert_https_packages(paths, tags):
             return False
         if within(p, BASE + "/dns/libdns") or within(p, BASE + "/dns/prop"):
             return dns
-        if p == BASE or within(p, BASE + "/issuer/acmex"):
+        if p == BASE or p in HTTPS_ACME_INTERNAL or within(p, BASE + "/issuer/acmex"):
             return True
         if within(p, "golang.org/x/crypto") or within(p, "golang.org/x/sys"):
             return True
@@ -153,6 +154,7 @@ def assert_https_packages(paths, tags):
         BASE: acme,
         KIT + "/tlsstore": True,
         BASE + "/issuer/acmex": acme,
+        **{p: acme for p in HTTPS_ACME_INTERNAL},
         "github.com/libdns/cloudflare": cf,
         "github.com/libdns/tencentcloud": tc,
     }
@@ -456,7 +458,7 @@ def https_consumer(r, mode, version, records):
         print(f"independent {mode} HTTPS consumer passed", flush=True)
 
 
-SDK_TOOLCHAINS = {"1.25.5": "FASTCERT_SDK_GO_1255", "1.26.0": "FASTCERT_SDK_GO_1260"}
+SDK_TOOLCHAINS = {inventory.SDK_GO_MINIMUM: "FASTCERT_SDK_GO_1260"}
 
 
 def sdk_targets(records):

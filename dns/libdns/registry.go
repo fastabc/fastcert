@@ -51,7 +51,14 @@ func New(name string, creds map[string]string) (fastcert.DNSProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f(fields)
+	provider, err := f(fields)
+	if err != nil {
+		return nil, &fastcert.DiagnosticError{Detail: "DNS provider initialization failed", Err: err}
+	}
+	if nilDriver(provider) {
+		return nil, fastcert.ErrDNSUnavailable
+	}
+	return provider, nil
 }
 
 // Descriptors returns all registered descriptors in canonical name order.
@@ -92,8 +99,4 @@ func Credential(creds map[string]string, keys ...string) string {
 func ParseBool(v string) bool {
 	b, _ := strconv.ParseBool(strings.TrimSpace(v))
 	return b
-}
-
-func credential(creds map[string]string, keys ...string) string {
-	return Credential(creds, keys...)
 }

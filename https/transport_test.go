@@ -59,6 +59,8 @@ func TestHTTPSTransportPolicy(t *testing.T) {
 		tls    Config
 	}{
 		{"0.0.0.0:443", Config{Mode: "proxy"}},
+		{"[::ffff:239.0.0.1]:443", Config{Mode: ModeExternal}},
+		{"127.0.0.1:00443", Config{Mode: ModeExternal}},
 		{"127.0.0.1:443", Config{CAFile: "/unused"}},
 		{"127.0.0.1:443", Config{ACME: &ACMEConfig{}}},
 		{"127.0.0.1:443", Config{Mode: "unknown"}},
@@ -330,6 +332,9 @@ func TestHTTPSOriginWhitelist(t *testing.T) {
 	if !slices.Equal(o.Values(), []string{"https://app.example.org", "https://app.example.org:2443", "https://other.example.org", "https://[2001:db8::1]:8443"}) || !slices.Equal(o.Hosts(), []string{"app.example.org", "other.example.org", "2001:db8::1"}) {
 		t.Fatal("canonical whitelist differs", o.Values(), o.Hosts())
 	}
+	if !o.AllowsHost("2001:0db8::1") || o.AllowsHost("[2001:db8::1]") || o.AllowsHost("app.example.org:443") {
+		t.Fatal("TLS names must be unbracketed and cannot carry a port")
+	}
 	values, hosts := o.Values(), o.Hosts()
 	values[0] = "https://evil.example.org"
 	hosts[0] = "evil.example.org"
@@ -338,6 +343,8 @@ func TestHTTPSOriginWhitelist(t *testing.T) {
 	}
 	for _, tc := range []struct{ authority, origin, host string }{
 		{"APP.example.org:443", "https://app.example.org", "app.example.org"},
+		{"app.example.org:00443", "https://app.example.org", "app.example.org"},
+		{"app.example.org:02443", "https://app.example.org:2443", "app.example.org"},
 		{"app.example.org:2443", "https://app.example.org:2443", "app.example.org"},
 		{"other.example.org", "https://other.example.org", "other.example.org"},
 		{"[2001:0db8:0:0::1]:8443", "https://[2001:db8::1]:8443", "2001:db8::1"},

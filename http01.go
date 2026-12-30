@@ -25,7 +25,8 @@ func normalizeChallengeHost(host string) string {
 }
 
 func validHTTP01Token(token string) bool {
-	return len(token) >= 22 && isSafeID(token)
+	// RFC 8555 tokens use base64url without padding; generic store IDs also allow dots.
+	return len(token) >= 22 && !strings.ContainsRune(token, '.') && isSafeID(token)
 }
 
 // HTTP01Handler serves active HTTP-01 tokens from the configured Store.
@@ -34,13 +35,13 @@ func (m *Manager) HTTP01Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.URL.Path, HTTP01Prefix)
 		if m.store == nil || !ok || r.Method != http.MethodGet ||
-			r.URL.EscapedPath() != r.URL.Path || r.URL.RawQuery != "" ||
+			r.URL.EscapedPath() != r.URL.Path || r.URL.RawQuery != "" || r.URL.ForceQuery ||
 			!validHTTP01Token(token) {
 			http.NotFound(w, r)
 			return
 		}
 		var ch httpChallengeEntry
-		if err := getJSON(r.Context(), m.ledger(), CollHTTP01, token, &ch); err != nil {
+		if err := getJSON(r.Context(), m.ledgerFor(r.Context()), CollHTTP01, token, &ch); err != nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -98,26 +99,4 @@ func (m *Manager) clearHTTP01Token(ctx context.Context, owner, token string) err
 		}
 		return tx.Delete(ctx, CollHTTP01, token)
 	})
-}
-
-func (m *Manager) pruneHTTP01Tokens(ctx context.Context) error {
-	rows, err := m.ledgerFor(ctx).List(ctx, CollHTTP01)
-	if err != nil {
-		return err
-	}
-	now := m.now()
-	for _, row := range rows {
-		var ch httpChallengeEntry
-		if err := unmarshalJSON(row.Data, &ch); err != nil {
-			if now.Sub(row.UpdatedAt) <= 5*time.Minute {
-				continue
-			}
-		} else if now.Before(ch.Expires) {
-			continue
-		}
-		if err := m.clearHTTP01Token(ctx, "", row.Key.Name); err != nil {
-			return err
-		}
-	}
-	return nil
 }

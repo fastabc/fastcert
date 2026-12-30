@@ -10,6 +10,8 @@
 
 管理 API 路径均相对于实际挂载地址。
 
+v0.4.0 候选版仅通过 `features` 表达能力，移除旧的顶层 `supports_*` 重复字段。概览为轻量投影，并非完整证书记录；配置显式 AuthHook 时，近期操作详情与批量动作执行资源级授权。
+
 ### 条件写入
 
 POST 只创建（重复 ID 返回 409）；GET/list 返回 `version`，单条 GET/POST/PUT 返回带双引号的强 ETag。证书 PUT/DELETE 与 settings PUT 需要准确的 `If-Match`（缺失 428、非法 400、过期 412、对象不存在 404）。DNS 凭据 POST 只创建，PUT/DELETE 使用准确的 `If-Match`，厂商身份不可改。

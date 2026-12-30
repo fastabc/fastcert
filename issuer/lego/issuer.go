@@ -3,15 +3,13 @@ package lego
 
 import (
 	"context"
-	"crypto"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastkit/netx/ssrf"
+	"github.com/fastabc/fastcert/internal/issuerconfig"
 	"github.com/go-acme/lego/v5/acme/api"
 )
 
@@ -36,7 +34,7 @@ type Issuer struct {
 
 var _ fastcert.Issuer = (*Issuer)(nil)
 
-// NewIssuer constructs a lego v5 compatibility issuer.
+// NewIssuer constructs an ACME v2 issuer backed by lego.
 func NewIssuer(opts ...Option) *Issuer {
 	iss := &Issuer{userAgent: "fastcert/lego"}
 	for _, opt := range opts {
@@ -52,21 +50,11 @@ func (i *Issuer) Open(ctx context.Context, in fastcert.AccountInput, httpClient 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	signer, ok := in.Key.(crypto.Signer)
-	if !ok || signer == nil {
-		return nil, errors.New("lego: account crypto.Signer key is required")
+	signer, dirURL, err := issuerconfig.Inputs(in.Key, in.DirectoryURL, httpClient, i.allowHTTP)
+	if err != nil {
+		return nil, err
 	}
-	dirURL := strings.TrimSpace(in.DirectoryURL)
-	if dirURL == "" {
-		return nil, errors.New("lego: directory URL is required")
-	}
-	if !i.allowHTTP && !strings.HasPrefix(dirURL, "https://") {
-		return nil, ssrf.ErrBlockedDestination
-	}
-	var client http.Client
-	if httpClient != nil {
-		client = *httpClient
-	}
+	client := *httpClient
 	// lego's constructor discovers the directory using context.Background.
 	// Bind only that phase to Open's context without replacing the guarded
 	// transport or making later session requests depend on the startup context.
@@ -86,10 +74,8 @@ func (i *Issuer) Open(ctx context.Context, in fastcert.AccountInput, httpClient 
 		return nil, err
 	}
 	dir := core.GetDirectory()
-	for _, ep := range []string{dir.NewNonceURL, dir.NewAccountURL, dir.NewOrderURL} {
-		if ep != "" && !i.allowHTTP && !strings.HasPrefix(ep, "https://") {
-			return nil, ssrf.ErrBlockedDestination
-		}
+	if err := issuerconfig.DirectoryEndpoints(i.allowHTTP, dir.NewNonceURL, dir.NewAccountURL, dir.NewOrderURL); err != nil {
+		return nil, err
 	}
 	return &session{core: core, in: in}, nil
 }

@@ -29,7 +29,7 @@ func (*testableDNS) PrepareTarget(_ context.Context, target fastcert.DNSTarget) 
 	return target, nil
 }
 
-func TestPhase4OperationsCapabilitiesOverviewAndACMEAccounts(t *testing.T) {
+func TestOperationsOverviewAndDiscoveryContract(t *testing.T) {
 	ctx := t.Context()
 	store := memory.New()
 	m, err := fastcert.New(fastcert.WithStore(store))
@@ -119,9 +119,9 @@ func TestPhase4OperationsCapabilitiesOverviewAndACMEAccounts(t *testing.T) {
 		t.Fatalf("overview: %d %s", ovW.Code, ovW.Body.String())
 	}
 	var ov struct {
-		Total            int `json:"total"`
-		Valid            int `json:"valid"`
-		Disabled         int `json:"disabled"`
+		Total            int   `json:"total"`
+		Valid            int   `json:"valid"`
+		Disabled         int   `json:"disabled"`
 		NextExpiring     []any `json:"next_expiring"`
 		RecentOperations []struct {
 			OperationID string `json:"operation_id"`
@@ -131,8 +131,35 @@ func TestPhase4OperationsCapabilitiesOverviewAndACMEAccounts(t *testing.T) {
 	if err := json.Unmarshal(ovW.Body.Bytes(), &ov); err != nil {
 		t.Fatal(err)
 	}
-	if ov.Total != 2 || ov.Disabled != 1 || len(ov.NextExpiring) != 1 || len(ov.RecentOperations) != 1 || ov.RecentOperations[0].CertName != "Alpha Site" {
+	if ov.Total != 2 || ov.Disabled != 1 || len(ov.NextExpiring) != 1 || len(ov.RecentOperations) != 0 {
 		t.Fatalf("unexpected overview: %+v (%s)", ov, ovW.Body.String())
+	}
+
+	// The list grant alone must never reveal runs. A host may grant exactly
+	// the canonical certificate/run request, independently of /overview.
+	for _, grant := range []bool{false, true} {
+		scoped := httpapi.NewHandler(httpapi.Config{Manager: m, AuthHook: func(r *http.Request, action string) error {
+			if action != httpapi.ActionCertificatesOperations {
+				return nil
+			}
+			if grant && r.Method == http.MethodGet && r.PathValue("id") == "alpha" &&
+				r.PathValue("operationId") == op.OperationID &&
+				r.URL.Path == "/certificates/alpha/operations/"+op.OperationID {
+				return nil
+			}
+			return fastcert.ErrForbidden
+		}})
+		w := request(scoped, http.MethodGet, "/overview", "", "")
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &ov) != nil {
+			t.Fatalf("scoped overview grant=%v: %d %s", grant, w.Code, w.Body.String())
+		}
+		if grant {
+			if len(ov.RecentOperations) != 1 || ov.RecentOperations[0].OperationID != op.OperationID || ov.RecentOperations[0].CertName != "Alpha Site" {
+				t.Fatalf("authorized overview: %+v", ov)
+			}
+		} else if len(ov.RecentOperations) != 0 {
+			t.Fatalf("list-only overview exposed operations: %+v", ov)
+		}
 	}
 
 	// 5. Global operations & deleted cert retention
@@ -154,13 +181,29 @@ func TestPhase4OperationsCapabilitiesOverviewAndACMEAccounts(t *testing.T) {
 	if err := json.Unmarshal(opsW.Body.Bytes(), &opsPage); err != nil || opsPage.Total != 1 || len(opsPage.Items) != 1 || opsPage.Items[0].OperationID != op.OperationID || len(opsPage.Items[0].Steps) == 0 {
 		t.Fatalf("unexpected operations page: %v %s", err, opsW.Body.String())
 	}
+	for _, tc := range []struct {
+		query string
+		n     int
+	}{
+		{"purpose=issue&trigger=manual", 1},
+		{"purpose=manual", 0},
+		{"trigger=issue", 0},
+	} {
+		w := request(h, http.MethodGet, "/operations?"+tc.query, "", "")
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != tc.n {
+			t.Errorf("independent operation filter %s: %d %s", tc.query, w.Code, w.Body.String())
+		}
+	}
 	opByID := request(h, http.MethodGet, "/operations/"+op.OperationID, "", "")
 	if opByID.Code != http.StatusOK || !strings.Contains(opByID.Body.String(), `"cert_name":"Alpha Site"`) {
 		t.Fatalf("get operation by id: %d %s", opByID.Code, opByID.Body.String())
 	}
 }
 
-func TestPhase4CertificatesQueryBatchRenewDryRunDNSToolsAndEvents(t *testing.T) {
+func TestInventoryAndDNSManagementContract(t *testing.T) {
 	ctx := t.Context()
 	m, err := fastcert.New()
 	if err != nil {
@@ -220,7 +263,7 @@ func TestPhase4CertificatesQueryBatchRenewDryRunDNSToolsAndEvents(t *testing.T) 
 		t.Fatalf("paginated certs: %d %s", page1.Code, page1.Body.String())
 	}
 	var p1 struct {
-		Items      []struct {
+		Items []struct {
 			ID   string `json:"id"`
 			ETag string `json:"etag"`
 		} `json:"items"`
@@ -246,6 +289,25 @@ func TestPhase4CertificatesQueryBatchRenewDryRunDNSToolsAndEvents(t *testing.T) 
 	}
 
 	// 4. Batch disable / enable / delete
+	// A host grants the batch entry point, but not the second object's
+	// canonical write/delete/issue route. Authorization must precede all writes.
+	for _, tc := range []struct{ action, method, grant, suffix string }{
+		{"disable", http.MethodPut, httpapi.ActionCertificatesWrite, ""},
+		{"delete", http.MethodDelete, httpapi.ActionCertificatesDelete, ""},
+		{"renew", http.MethodPost, httpapi.ActionCertificatesIssue, "/issue"},
+	} {
+		denied := httpapi.NewHandler(httpapi.Config{Manager: m, AuthHook: func(r *http.Request, action string) error {
+			if r.PathValue("id") == "c3" && r.Method == tc.method && action == tc.grant && r.URL.Path == "/certificates/c3"+tc.suffix {
+				return fastcert.ErrForbidden
+			}
+			return nil
+		}})
+		blocked := request(denied, http.MethodPost, "/certificates/batch", `{"action":"`+tc.action+`","ids":["c1","c3"]}`, "")
+		rec, err := m.GetCertificateRecord(ctx, "c1")
+		if blocked.Code != http.StatusForbidden || err != nil || !rec.Enabled || rec.LastOperationID != "" {
+			t.Fatalf("batch %s not denied before mutation: HTTP %d, cert=%+v err=%v", tc.action, blocked.Code, rec, err)
+		}
+	}
 	batchW := request(h, http.MethodPost, "/certificates/batch", `{"action":"disable","ids":["c1","c3"]}`, "")
 	if batchW.Code != http.StatusOK || !strings.Contains(batchW.Body.String(), `"succeeded":2`) {
 		t.Fatalf("batch disable: %d %s", batchW.Code, batchW.Body.String())

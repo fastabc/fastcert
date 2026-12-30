@@ -328,20 +328,26 @@ func (a *api) canDiscloseOperation(r *http.Request, certID, operationID string) 
 func certificateReadProbe(r *http.Request, certID, operationID string) *http.Request {
 	path := "/certificates/" + certID
 	escaped := "/certificates/" + url.PathEscape(certID)
-	pattern := "GET /certificates/{id}"
+	pattern := "/certificates/{id}"
 	if operationID != "" {
 		path += "/operations/" + operationID
 		escaped += "/operations/" + url.PathEscape(operationID)
 		pattern += "/operations/{operationId}"
 	}
+	probe := authorizationProbe(r, http.MethodGet, pattern, path, escaped, certID)
+	probe.SetPathValue("operationId", operationID)
+	return probe
+}
+
+func authorizationProbe(r *http.Request, method, pattern, path, escaped, certID string) *http.Request {
 	outerPath, _, _ := strings.Cut(r.RequestURI, "?")
 	prefix := strings.TrimSuffix(outerPath, r.URL.EscapedPath())
 	if prefix == outerPath {
 		prefix = ""
 	}
 	probe := r.Clone(r.Context())
-	probe.Method = http.MethodGet
-	probe.Pattern = pattern
+	probe.Method = method
+	probe.Pattern = method + " " + pattern
 	probe.URL.Path = path
 	probe.URL.RawPath = escaped
 	probe.RequestURI = prefix + probe.URL.RequestURI()
@@ -352,6 +358,5 @@ func certificateReadProbe(r *http.Request, certID, operationID string) *http.Req
 	probe.Header.Del("Content-Length")
 	probe.Header.Del("Content-Type")
 	probe.SetPathValue("id", certID)
-	probe.SetPathValue("operationId", operationID)
 	return probe
 }

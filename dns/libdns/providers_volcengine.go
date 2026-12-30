@@ -22,15 +22,15 @@ func init() {
 			{Key: "zone", Label: "Zone", EnvFallback: "VOLC_ZONE"},
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
-		zid, _ := strconv.ParseInt(credential(creds, "zid"), 10, 64)
+		zid, _ := strconv.ParseInt(Credential(creds, "zid"), 10, 64)
 		return NewProvider(&volcengine.Provider{
 			CredentialInfo: volcengine.CredentialInfo{
-				AccessKeyID:     credential(creds, "access_key_id", "accessKeyID", "accessKeyId"),
-				AccessKeySecret: credential(creds, "access_key_secret", "accessKeySecret", "secret_access_key"),
-				RegionID:        credential(creds, "region_id", "region", "regionID"),
+				AccessKeyID:     Credential(creds, "access_key_id", "accessKeyID", "accessKeyId"),
+				AccessKeySecret: Credential(creds, "access_key_secret", "accessKeySecret", "secret_access_key"),
+				RegionID:        Credential(creds, "region_id", "region", "regionID"),
 			},
 			ZID:  zid,
-			Zone: credential(creds, "zone"),
+			Zone: Credential(creds, "zone"),
 		})
 	})
 }

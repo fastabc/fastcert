@@ -19,10 +19,10 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&cloudns.Provider{
-			AuthId:       credential(creds, "auth_id", "authId"),
-			SubAuthId:    credential(creds, "sub_auth_id", "subAuthId"),
-			SubAuthUser:  credential(creds, "sub_auth_user", "subAuthUser"),
-			AuthPassword: credential(creds, "auth_password", "password"),
+			AuthId:       Credential(creds, "auth_id", "authId"),
+			SubAuthId:    Credential(creds, "sub_auth_id", "subAuthId"),
+			SubAuthUser:  Credential(creds, "sub_auth_user", "subAuthUser"),
+			AuthPassword: Credential(creds, "auth_password", "password"),
 		})
 	})
 }

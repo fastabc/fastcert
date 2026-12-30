@@ -265,7 +265,7 @@ class ReleaseTest(unittest.TestCase):
         self.git("config", "gpg.ssh.allowedSignersFile", str(allowed))
         roles = {".": "sdk", "optional/driver": "sdk", "cmd/fastcert": "cli", "test/local": "test"}
         self.write("tools/release-policy.json", json.dumps({"roles": roles}))
-        self.write("go.mod", f"module {BASE}\n\ngo 1.25.5\n\nrequire {inventory.FASTKIT} v0.2.0\n")
+        self.write("go.mod", f"module {BASE}\n\ngo 1.26.0\n\nrequire {inventory.FASTKIT} v0.2.0\n")
         self.write("optional/driver/go.mod", f"module {BASE}/optional/driver\n\ngo 1.26.0\n\nrequire {BASE} {VERSION}\n")
         self.write("cmd/fastcert/go.mod", f"module {BASE}/cmd/fastcert\n\ngo 1.27.5\n\nrequire {BASE}/optional/driver {VERSION}\n")
         self.write("test/local/go.mod", f"module {BASE}/test/local\n\ngo 1.26.0\n\nrequire {BASE} v0.0.0\n\nreplace {BASE} => ../..\n")

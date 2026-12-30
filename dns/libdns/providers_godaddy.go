@@ -17,7 +17,7 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&godaddy.Provider{
-			APIToken: credential(creds, "api_token", "token"),
+			APIToken: Credential(creds, "api_token", "token"),
 		})
 	})
 }

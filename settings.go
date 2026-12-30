@@ -66,7 +66,7 @@ func (m *Manager) GetSettings(ctx context.Context) (Settings, error) {
 	return readSettings(ctx, m.ledgerFor(ctx))
 }
 
-func readSettings(ctx context.Context, store ledgerReader) (Settings, error) {
+func readSettings(ctx context.Context, store ledgerGetter) (Settings, error) {
 	def := DefaultSettings()
 	def.ConfigVersion = initialSettingsVersion
 	var saved Settings

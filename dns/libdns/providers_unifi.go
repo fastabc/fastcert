@@ -18,9 +18,9 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&unifi.Provider{
-			ApiKey:  credential(creds, "api_key", "apiKey", "token"),
-			SiteId:  credential(creds, "site_id", "siteId"),
-			BaseUrl: credential(creds, "base_url", "baseUrl", "server_url"),
+			ApiKey:  Credential(creds, "api_key", "apiKey", "token"),
+			SiteId:  Credential(creds, "site_id", "siteId"),
+			BaseUrl: Credential(creds, "base_url", "baseUrl", "server_url"),
 		})
 	})
 }

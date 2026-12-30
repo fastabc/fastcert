@@ -15,28 +15,6 @@ import (
 
 const maxTxAttempts = 64
 
-type fencedStoreContextKey struct{}
-
-func withFencedStore(ctx context.Context, st objstore.Store) context.Context {
-	if st == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, fencedStoreContextKey{}, st)
-}
-
-func (m *Manager) storeFor(ctx context.Context) objstore.Store {
-	if ctx != nil {
-		if st, ok := ctx.Value(fencedStoreContextKey{}).(objstore.Store); ok && st != nil {
-			return st
-		}
-	}
-	return m.store
-}
-
-func (m *Manager) ledgerFor(ctx context.Context) storeAdapter {
-	return storeAdapter{store: m.storeFor(ctx), scope: m.storeScope}
-}
-
 const maxInlineVersionPrunes = 32
 
 func (m *Manager) maxBatchDeletes(reserved int) int {
@@ -49,94 +27,6 @@ func (m *Manager) maxBatchDeletes(reserved int) int {
 		return 1
 	}
 	return min(avail, maxInlineVersionPrunes)
-}
-
-type ledgerReader interface {
-	Get(ctx context.Context, collection, id string) (objstore.Object, error)
-	List(ctx context.Context, collection string) ([]objstore.Object, error)
-	ListMeta(ctx context.Context, collection string) ([]objstore.ObjectMeta, error)
-}
-
-type ledgerWriter interface {
-	Put(ctx context.Context, collection, id string, data []byte) error
-}
-
-// storeAdapter exposes collection/id helpers bound to Manager's objstore.Store
-// and scope while translating objstore sentinels into fastcert domain errors.
-type storeAdapter struct {
-	store objstore.Store
-	scope string
-}
-
-func (a storeAdapter) key(collection, id string) objstore.Key {
-	return objstore.Key{Scope: a.scope, Kind: collection, Name: id}
-}
-
-func (a storeAdapter) rng(collection string) objstore.Range {
-	return objstore.Range{Scope: a.scope, Kind: collection}
-}
-
-func (a storeAdapter) Get(ctx context.Context, collection, id string) (objstore.Object, error) {
-	obj, err := a.store.Get(ctx, a.key(collection, id))
-	if err != nil {
-		return objstore.Object{}, translateStoreErr(err)
-	}
-	return obj, nil
-}
-
-func (a storeAdapter) Put(ctx context.Context, collection, id string, data []byte) error {
-	_, err := a.store.Put(ctx, objstore.Object{Key: a.key(collection, id), Data: data})
-	return translateStoreErr(err)
-}
-
-func (a storeAdapter) Delete(ctx context.Context, collection, id string) error {
-	return translateStoreErr(a.store.Delete(ctx, a.key(collection, id)))
-}
-
-func (a storeAdapter) List(ctx context.Context, collection string) ([]objstore.Object, error) {
-	objs, err := a.store.List(ctx, a.rng(collection))
-	if err != nil {
-		return nil, translateStoreErr(err)
-	}
-	return objs, nil
-}
-
-func (a storeAdapter) ListPrefix(ctx context.Context, collection, prefix string) ([]objstore.Object, error) {
-	objs, err := a.store.List(ctx, objstore.Range{Scope: a.scope, Kind: collection, NamePrefix: prefix})
-	if err != nil {
-		return nil, translateStoreErr(err)
-	}
-	return objs, nil
-}
-
-func (a storeAdapter) ListMeta(ctx context.Context, collection string) ([]objstore.ObjectMeta, error) {
-	metas, err := objstore.ListMeta(ctx, a.store, a.rng(collection))
-	if err != nil {
-		return nil, translateStoreErr(err)
-	}
-	return metas, nil
-}
-
-func translateStoreErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	switch {
-	case errors.Is(err, objstore.ErrNotFound):
-		return errors.Join(ErrNotFound, err)
-	case errors.Is(err, objstore.ErrCommitUncertain):
-		return errors.Join(ErrCommitPending, err)
-	case errors.Is(err, objstore.ErrReadOnly):
-		return errors.Join(ErrForbidden, err)
-	case errors.Is(err, objstore.ErrFenceRejected):
-		return errors.Join(ErrConflict, err)
-	case errors.Is(err, objstore.ErrConflict):
-		return errors.Join(ErrConflict, err)
-	case errors.Is(err, objstore.ErrInvalidKey), errors.Is(err, objstore.ErrTransactionTooLarge):
-		return errors.Join(ErrValidation, err)
-	default:
-		return err
-	}
 }
 
 type txWrite struct {
@@ -242,35 +132,51 @@ func (tx *storeTx) Delete(_ context.Context, collection, id string) error {
 }
 
 func (tx *storeTx) List(ctx context.Context, collection string) ([]objstore.Object, error) {
-	return tx.ListPrefix(ctx, collection, "")
+	return tx.list(ctx, objstore.Range{Scope: tx.scope, Kind: collection})
 }
 
-func (tx *storeTx) ListPrefix(ctx context.Context, collection, prefix string) ([]objstore.Object, error) {
-	objs, err := tx.store.List(ctx, objstore.Range{Scope: tx.scope, Kind: collection, NamePrefix: prefix})
+// listKeysByPrefix observes revisions for CAS without reading archived key material.
+func (tx *storeTx) listKeysByPrefix(ctx context.Context, collection, prefix string) ([]objstore.Object, error) {
+	return tx.list(ctx, objstore.Range{Scope: tx.scope, Kind: collection, NamePrefix: prefix, KeysOnly: true})
+}
+
+func (tx *storeTx) list(ctx context.Context, r objstore.Range) ([]objstore.Object, error) {
+	objs, err := tx.store.List(ctx, r)
 	if err != nil {
 		return nil, translateStoreErr(err)
 	}
-	byKey := make(map[objstore.Key]objstore.Object, len(objs))
 	for _, obj := range objs {
 		if _, seen := tx.reads[obj.Key]; !seen {
 			if _, seenList := tx.listed[obj.Key]; !seenList {
 				tx.listed[obj.Key] = obj.Revision
 			}
 		}
-		byKey[obj.Key] = obj
 	}
+	// The backend already returns sorted rows. Only allocate an overlay if a
+	// staged mutation actually changes this range.
+	var byKey map[objstore.Key]objstore.Object
 	for k, w := range tx.writes {
-		if k.Scope != tx.scope || k.Kind != collection {
+		if !r.Matches(k) {
 			continue
 		}
-		if prefix != "" && (len(k.Name) < len(prefix) || k.Name[:len(prefix)] != prefix) {
-			continue
+		if byKey == nil {
+			byKey = make(map[objstore.Key]objstore.Object, len(objs))
+			for _, obj := range objs {
+				byKey[obj.Key] = obj
+			}
 		}
 		if w.del {
 			delete(byKey, k)
 		} else {
-			byKey[k] = objstore.Object{Key: k, Data: append([]byte(nil), w.data...)}
+			obj := objstore.Object{Key: k}
+			if !r.KeysOnly {
+				obj.Data = append([]byte(nil), w.data...)
+			}
+			byKey[k] = obj
 		}
+	}
+	if byKey == nil {
+		return objs, nil
 	}
 	out := make([]objstore.Object, 0, len(byKey))
 	for _, obj := range byKey {
@@ -278,14 +184,6 @@ func (tx *storeTx) ListPrefix(ctx context.Context, collection, prefix string) ([
 	}
 	objstore.SortObjects(out)
 	return out, nil
-}
-
-func (tx *storeTx) ListMeta(ctx context.Context, collection string) ([]objstore.ObjectMeta, error) {
-	metas, err := objstore.ListMeta(ctx, tx.store, objstore.Range{Scope: tx.scope, Kind: collection})
-	if err != nil {
-		return nil, translateStoreErr(err)
-	}
-	return metas, nil
 }
 
 func sortChanges(changes []objstore.Change) {
@@ -364,10 +262,6 @@ func (tx *storeTx) buildChanges(verifyReads bool) []objstore.Change {
 	}
 	sortChanges(changes)
 	return changes
-}
-
-func (m *Manager) ledger() storeAdapter {
-	return storeAdapter{store: m.store, scope: m.storeScope}
 }
 
 func (m *Manager) withTx(ctx context.Context, fn func(tx *storeTx) error) error {

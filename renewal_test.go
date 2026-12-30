@@ -218,6 +218,69 @@ func TestMaintenanceLeaseLossStopsRenewal(t *testing.T) {
 	})
 }
 
+func TestExplicitLeaseCoordinatorIdentity(t *testing.T) {
+	type decoratedStore struct {
+		objstore.Store
+		objstore.LeaseStore
+		extra any
+	}
+	base := memory.New()
+	st := decoratedStore{Store: base, LeaseStore: base}
+	var typedNil *memory.Store
+	for _, opt := range []Option{WithStore(typedNil), WithLeaseStore(typedNil)} {
+		if _, err := New(opt); !errors.Is(err, ErrValidation) {
+			t.Fatalf("accepted nil store pointer: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		store    decoratedStore
+		explicit bool
+		wantErr  bool
+	}{
+		{"explicit comparable native", st, true, false},
+		{"implicit opaque native", decoratedStore{base, base, []string{"opaque"}}, false, false},
+		{"explicit opaque cannot safely identify fencing", decoratedStore{base, base, []string{"opaque"}}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []Option{WithStore(tc.store)}
+			if tc.explicit {
+				opts = append(opts, WithLeaseStore(tc.store))
+			}
+			m, err := New(opts...)
+			if tc.wantErr {
+				if !errors.Is(err, ErrValidation) {
+					t.Fatalf("New error = %v, want ErrValidation", err)
+				}
+				return
+			}
+			if err != nil || !m.leaseStoreNative {
+				t.Fatalf("expected native fencing, err = %v", err)
+			}
+		})
+	}
+}
+
+func TestMaintenanceContextPreservesEachManagersStore(t *testing.T) {
+	first, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := objstore.NewReadOnly(first.store), objstore.NewReadOnly(second.store)
+	ctx := first.withFencedStore(t.Context(), a)
+	if first.storeFor(ctx) != a || second.storeFor(ctx) != second.store {
+		t.Fatal("callback context did not preserve the two independent store bindings")
+	}
+	ctx = second.withFencedStore(ctx, b)
+	if first.storeFor(ctx) != a || second.storeFor(ctx) != b {
+		t.Fatal("nested coordination lost its enclosing manager's store binding")
+	}
+}
+
 func TestMaintenanceLeaseIsolatedByStoreScopeAndFenced(t *testing.T) {
 	ctx := t.Context()
 	shared := memory.New()
@@ -364,7 +427,7 @@ func TestEmbeddedRenewalUsesPresentedChainWindow(t *testing.T) {
 	}
 	// A transiently unreadable bundle keeps the same verified serving slot and
 	// must retain its chain validity window for renewal, not Fall back to leaf dates.
-	if err = m.ledger().Delete(ctx, CollBundles, rec.ID); err != nil {
+	if err = m.store.Delete(ctx, m.ledger().key(CollBundles, rec.ID)); err != nil {
 		t.Fatal(err)
 	}
 	if err = m.Refresh(ctx); err == nil || !has() {

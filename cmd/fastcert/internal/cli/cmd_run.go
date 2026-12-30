@@ -311,7 +311,17 @@ func cmdRenew(ctx context.Context, lc *loadedConfig, rest []string, rt Runtime) 
 		})
 		stopProgress()
 		if errors.Is(err, fastcert.ErrRenewalNotDue) {
-			results = append(results, runResult{CertID: rec.ID, Status: rec.Status, Skipped: true, SkipReason: "renewal no longer due", Generation: rec.CurrentGeneration, NotAfter: rec.CurrentInfo.NotAfter, Record: rec})
+			current, readErr := mb.mgr.GetCertificateRecord(ctx, rec.ID)
+			if readErr != nil {
+				results = append(results, runResult{CertID: rec.ID, Status: rec.Status, Error: presentation.ErrorDetail(readErr)})
+				if firstErr == nil {
+					firstErr = readErr
+				}
+				continue
+			}
+			r := buildRunResult(current, "", false, mb.exporter.PredictFiles(current))
+			r.Skipped, r.SkipReason = true, "renewal no longer due"
+			results = append(results, r)
 			continue
 		}
 		if err != nil {
@@ -405,7 +415,7 @@ func selectRenewTargets(ctx context.Context, mgr *fastcert.Manager, cfg CLIConfi
 			want = ips[0]
 		}
 		for _, rec := range all {
-			if rec.ID == derived || strings.EqualFold(primaryTargetFromRecord(rec), want) {
+			if rec.ID == derived || strings.EqualFold(primaryTarget(rec.Domains, rec.IPs, rec.ID), want) {
 				return []fastcert.CertificateRecord{rec}, nil
 			}
 		}

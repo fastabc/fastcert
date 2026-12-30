@@ -35,19 +35,19 @@ curl -fsSL https://raw.githubusercontent.com/fastabc/fastcert/master/get.sh | sh
 
 ### 从源码构建
 
-在仓库根目录运行。候选构建需要 Go 1.27.5+、Python 3.11+ 和 Git。工具使用临时模块代理，输出写到指定的绝对路径，构建时无需公开的 v0.3.7 标签。
+在仓库根目录运行。候选构建需要 Go 1.27.5+、Python 3.11+ 和 Git。工具使用临时模块代理，输出写到指定的绝对路径，构建时无需公开的 v0.4.0 标签。
 
 ```sh
 out="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -o "$out/fastcert" .
-python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
+python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$out/fastcert" .
+python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
 "$out/fastcert" version
 "$out/fastcert-lite" version
 ```
 
 ### 安装已发布的源码版本
 
-以下命令需要 SDK 与 CLI 的 v0.3.7 标签均已发布。此前可将版本替换为 `v0.3.5` 安装上一版。标签发布后，也可在对应版本的仓库根目录运行 `make build-cli VERSION=v0.3.7`。
+以下命令安装已发布的 v0.3.7。等 SDK 和 CLI 的 v0.4.0 标签均发布后，才能替换为 `v0.4.0`；现在请用上面的命令构建候选。
 
 ```sh
 go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
@@ -193,7 +193,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 ## 输出布局与本地状态存储
 
-内部 ACME 账号、崩溃安全检查点、证书历史版本归档（每证书默认 20 代）、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带排他目录锁的 `fastkit/objstore/file` Snapshot+WAL 存储）。证书文件通过 `DeployHook` + `DeployReceipt` 校验后原子落盘；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。完整的 `objstore` 与发布器磁盘契约见 [docs/cookbook/storage.zh.md](../../docs/cookbook/storage.zh.md)。
+内部 ACME 账号、崩溃安全检查点、证书历史版本归档（每证书默认 20 代）、运行历史及已保存的 DNS 凭据位于 `<path>/state`（权限 `0700`、带排他目录锁的 `fastkit/objstore/file` Snapshot+WAL 存储）。单个 PEM 文件原子替换；需要同时切换整套证书时请选择 `versioned`。FastCert 在 `DeployHook` 完成后校验 `DeployReceipt`；若落盘失败，候选证书会被保留，下次重试无需重新向 CA 下单。完整的 `objstore` 与发布器磁盘契约见 [docs/cookbook/storage.zh.md](../../docs/cookbook/storage.zh.md)。
 
 自 v0.3.5 起，`inspect --json` 使用 `operations` 返回操作历史。若回滚部署中断，先核对目标文件、操作状态和当前代次。确认外部结果并决定放弃该操作后，才执行 `fastcert reset <id>`。重置不会撤销已经写入的文件。
 
@@ -203,9 +203,11 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 | 布局 | 默认 | `--out` 目录结构（默认与 `--path` 相同） |
 | :--- | :---: | :--- |
-| **`lego`** | **是** | `<out>/certificates/<domain>.{crt,key,issuer.crt,json}`（泛域名 `*.a.com` → `_.a.com`，私钥权限 `0600`） |
+| **`lego`** | **是** | `<out>/certificates/<domain>.{crt,key,issuer.crt,json}`（泛域名 `*.a.com` → `_.a.com`，Unix 证书目录权限 `0700`，私钥 `0600`；仅在存在证书链时写 issuer 文件；以 `.issuer` 结尾的域名请选择其他布局） |
 | **`flat`** | 否 | `<out>/<domain>/{fullchain.pem,privkey.pem,revision}`（复用 `publisher.FlatPublisher`，暂存提交+失败回滚） |
 | **`versioned`** | 否 | `<out>/<id>/versions/<gen>-<sha>-key/{cert.pem,chain.pem,fullchain.pem,privkey.pem}` + 原子 `current` 软链（复用 `publisher.VersionedPublisher`） |
+
+Lego 导出使用 JSON 元数据将文件槽位绑定到证书 ID 和已采纳代次。无法确认现有文件归属时，请选择独立输出目录或 versioned 布局；旧代不能覆盖新代。`env` 与 `--export-env` 输出实际已采纳路径，不存在的可选文件会明确输出 `unset`。
 
 随时可将账本中已采纳的证书重新导出为其他布局：
 

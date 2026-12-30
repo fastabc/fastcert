@@ -20,10 +20,10 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&alidns.Provider{CredentialInfo: alidns.CredentialInfo{
-			AccessKeyID:     credential(creds, "access_key_id", "accessKeyID", "accessKeyId"),
-			AccessKeySecret: credential(creds, "access_key_secret", "accessKeySecret"),
-			RegionID:        credential(creds, "region_id", "region", "regionID"),
-			SecurityToken:   credential(creds, "security_token", "session_token", "token"),
+			AccessKeyID:     Credential(creds, "access_key_id", "accessKeyID", "accessKeyId"),
+			AccessKeySecret: Credential(creds, "access_key_secret", "accessKeySecret"),
+			RegionID:        Credential(creds, "region_id", "region", "regionID"),
+			SecurityToken:   Credential(creds, "security_token", "session_token", "token"),
 		}})
 	})
 }

@@ -2,6 +2,21 @@
 
 [Release qualification](#release-qualification)
 
+## [v0.4.0] — candidate
+
+### SDK
+
+- **Foundation.** All 15 module manifests use the published FastKit v0.4.0. Raise the root minimum to Go 1.26.0, unifying all 13 SDK modules at this minimum. The CLI continues to use Go 1.27.5. Root requirements remain limited to FastKit. The proposed same-commit cohort contains the root and all 12 nested SDKs, followed by the CLI; `test/pebble` remains an integration-only module, never a tag.
+- **Storage and lifecycle.** Separate the store adapter from the transaction engine, use keys-only enumeration and exact bounded reads where payloads are unnecessary, and retain revision and fencing checks. Reject invalid coordination stores during assembly; do not copy unrelated certificate material into a single-certificate projection.
+- **Issuer and DNS.** Share issuer configuration validation, EAB decoding and FastKit network authority parsing. Fail on oversized CA responses rather than treating truncation as successful EOF; consolidate expired challenge pruning and remove unused DNS driver forwarding aliases. Validate DNS tool inputs before opening provider operations; preserve explicit Zone override, bounded discovery and exact cleanup identities.
+- **HTTPS and on-demand.** Reuse FastKit address and bind parsing and share canonical concrete host validation across admission and issuance. `ondemand.NewAskClient` now returns `(*AskClient, error)`; validate policies during construction. Invalid hostname or wildcard input is not silently repaired. An explicit custom Decider cannot be combined with built-in allowlist/ask URL configuration. Cache lookups share the same canonical name.
+- **Management contracts.** Capabilities use the `features` object, not duplicate top-level `supports_*` keys. Keep explicit per-resource authorization and distinguish aggregate overview projections from operation detail. Operation filters use `purpose` and `trigger` separately rather than the ambiguous `kind` alias. FastUI plugin-cert follows these current DTOs, including expiration and operation metadata. The host retains responsibility for its outer-router and tenant policy.
+
+### CLI
+
+- **Lego export.** Optional issuer files reflect the current bundle rather than retaining stale generations. Reject ambiguous output names, cross-record ownership and stale generation overwrites; bound rollback file reads. Shell export paths follow the adopted certificate and explicitly unset optional files that are absent. Whole-generation atomic selection is available through the versioned layout, not through several independent flat files.
+- **Install and packaging.** The v0.4.0 Full/Lite candidate uses FastKit v0.4.0 and the existing Go 1.27.5 baseline. All 14 publishable modules are planned at v0.4.0, with 12 CLI archives after the SDK tags are verified. Until separately authorized publication, v0.3.7 is the latest published SDK/CLI and this section does not indicate that any v0.4.0 tag exists.
+
 ## [v0.3.7] — 2026-12-29
 
 ### SDK
@@ -84,7 +99,7 @@ A candidate verification can use exact proposed FastCert versions through a temp
 
 ### Local and CI qualification
 
-Local checks cover the module minimums (Go 1.25.5, 1.26.0 and 1.27.5), root and optional-module vet/race, production/test dependency boundaries, feature-tag combinations, isolated Pebble flows, and independent consumers. Six cross-platform root build/test targets are compile-only where they are not native.
+Local checks cover the current module minimums (Go 1.26.0 and 1.27.5), root and optional-module vet/race, production/test dependency boundaries, feature-tag combinations, isolated Pebble flows, and independent consumers. Six cross-platform root build/test targets are compile-only where they are not native.
 
 The CLI matrix supports Full and Lite across Linux, macOS and Windows on amd64 and arm64: 12 archives, a strict SHA256SUMS set and native smoke checks. Only smoke tests on the available native platforms prove runtime execution; cross builds alone do not. See the [tool command reference](tools/README.md) for the current gates.
 

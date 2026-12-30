@@ -35,19 +35,19 @@ Prebuilt archives for `linux`, `darwin`, and `windows` (`amd64` / `arm64`) are p
 
 ### Build from Source
 
-Run from the repository root with Go 1.27.5+, Python 3.11+ and Git. The candidate build uses a temporary module proxy and writes to the absolute output paths below. It works before the v0.3.7 tags are available.
+Run from the repository root with Go 1.27.5+, Python 3.11+ and Git. The candidate build uses a temporary module proxy and writes to the absolute output paths below. It works before the v0.4.0 tags are available.
 
 ```sh
 out="$(mktemp -d)"
-python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -o "$out/fastcert" .
-python3 tools/fastcert.py candidate run v0.3.7 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
+python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -o "$out/fastcert" .
+python3 tools/fastcert.py candidate run v0.4.0 -- go -C cmd/fastcert build -tags fastcert_lite -o "$out/fastcert-lite" .
 "$out/fastcert" version
 "$out/fastcert-lite" version
 ```
 
 ### Install a published source version
 
-Use these commands once both the SDK and CLI v0.3.7 tags are published. Substitute `v0.3.5` for the previous release. After publication, `make build-cli VERSION=v0.3.7` also works from the matching checkout.
+The published version is v0.3.7. Once the SDK and CLI v0.4.0 tags are both published, substitute `v0.4.0` below; until then, use the candidate build above.
 
 ```sh
 go install github.com/fastabc/fastcert/cmd/fastcert@v0.3.7
@@ -193,7 +193,7 @@ fastcert config explain dns_creds.cloudflare.api_token
 
 ## Output Layouts & State Storage
 
-Internal ACME accounts, crash-safe order checkpoints, archived bundle versions (default 20 per certificate), run history, and saved DNS credentials live in `<path>/state` (a `0700` `fastkit/objstore/file` Snapshot+WAL store with exclusive directory locking). Exported PEM files are written atomically via `DeployHook` + `DeployReceipt` verification so failed disk writes keep the candidate certificate for zero-cost retry. For full `objstore` and `publisher` layout and recovery contracts, see [docs/cookbook/storage.md](../../docs/cookbook/storage.md).
+Internal ACME accounts, crash-safe order checkpoints, archived bundle versions (default 20 per certificate), run history, and saved DNS credentials live in `<path>/state` (a `0700` `fastkit/objstore/file` Snapshot+WAL store with exclusive directory locking). Each exported PEM file is replaced atomically. Use `versioned` when readers must switch the entire bundle together. FastCert verifies `DeployReceipt` after `DeployHook`; failed writes keep the candidate certificate for zero-cost retry. For full `objstore` and `publisher` layout and recovery contracts, see [docs/cookbook/storage.md](../../docs/cookbook/storage.md).
 
 Since v0.3.5, `inspect --json` returns history under `operations`. After an interrupted rollback, compare deployed files with the recorded operation and current generation. Use `fastcert reset <id>` only after reconciling the external result and deciding to abandon the operation. Reset does not undo file writes.
 
@@ -203,9 +203,11 @@ With the matching SDK, `list --json` and `inspect --json` include nonempty [cert
 
 | Layout | Default | Output Files under `--out` (defaults to `--path`) |
 | :--- | :---: | :--- |
-| **`lego`** | **Yes** | `<out>/certificates/<domain>.{crt,key,issuer.crt,json}` (wildcard `*.a.com` → `_.a.com`, key mode `0600`) |
+| **`lego`** | **Yes** | `<out>/certificates/<domain>.{crt,key,issuer.crt,json}` (wildcard `*.a.com` → `_.a.com`, private certificates directory `0700` on Unix, key `0600`; issuer file only for chains; names ending in `.issuer` require another layout) |
 | **`flat`** | No | `<out>/<domain>/{fullchain.pem,privkey.pem,revision}` via `publisher.FlatPublisher` (staged rollback) |
 | **`versioned`** | No | `<out>/<id>/versions/<gen>-<sha>-key/{cert.pem,chain.pem,fullchain.pem,privkey.pem}` + atomic `current` symlink via `publisher.VersionedPublisher` |
+
+Lego export uses its existing JSON metadata to bind a basename to the certificate ID and adopted generation. Choose a separate output or versioned layout if ownership cannot be established; older generations cannot overwrite newer ones. `env` and `--export-env` report adopted paths and emit `unset` for absent optional files.
 
 You can re-export any adopted certificate into another layout at any time:
 

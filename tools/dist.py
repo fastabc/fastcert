@@ -19,7 +19,7 @@ import zipfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from inventory import BASE, canonical_version, scratch
+from inventory import BASE, SDK_GO_MINIMUM, canonical_version, scratch
 
 PLATFORMS = tuple(f"{osname}/{arch}" for osname in ("linux", "darwin", "windows") for arch in ("amd64", "arm64"))
 VARIANTS = ("full", "lite")
@@ -359,7 +359,7 @@ def published_cache(go: str, version: str, work: Path, env: dict[str, str]) -> d
     cache.mkdir()
     resolver = work / "resolve"
     resolver.mkdir()
-    (resolver / "go.mod").write_text("module fastcert-release.invalid/resolve\n\ngo 1.25.5\n", encoding="ascii")
+    (resolver / "go.mod").write_text(f"module fastcert-release.invalid/resolve\n\ngo {SDK_GO_MINIMUM}\n", encoding="ascii")
     child = dict(env, GOMODCACHE=str(cache), GOPATH=str(work / "resolve-gopath"))
     child.pop("GOBIN", None)
     child.pop("GOFLAGS", None)

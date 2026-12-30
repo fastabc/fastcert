@@ -2,13 +2,11 @@ package https
 
 import (
 	"errors"
-	"net"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/fastabc/fastkit/tlsstore"
+	"github.com/fastabc/fastkit/netx"
 )
 
 // Origins is an immutable, canonical whitelist of HTTPS origins and their
@@ -114,103 +112,19 @@ func parseOrigin(v string) (authority, host string, ok bool) {
 	return parseAuthority(strings.TrimPrefix(v, "https://"))
 }
 
-func canonicalHost(host string) (string, bool) {
-	if !tlsstore.ValidServerName(host) {
+// SNI names are unbracketed hostnames, never HTTP authorities with a port.
+func canonicalHost(raw string) (string, bool) {
+	if strings.HasPrefix(raw, "[") {
 		return "", false
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip.String(), true
-	}
-	// WHATWG clients can interpret numeric DNS labels as IPv4 literals, even
-	// in abbreviated, octal or hex notation. Accept only standard IP syntax.
-	last := host[strings.LastIndex(host, ".")+1:]
-	if numericLabel(last) || hexNumericLabel(last) {
+	a, err := netx.ParseAuthority(raw, netx.AuthorityOptions{AllowBareIPv6: true})
+	if err != nil || a.ExplicitPort {
 		return "", false
 	}
-	return strings.ToLower(host), true
-}
-func hexNumericLabel(v string) bool {
-	if !strings.HasPrefix(strings.ToLower(v), "0x") {
-		return false
-	}
-	for i := 2; i < len(v); i++ {
-		c := v[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
-			return false
-		}
-	}
-	return true
-}
-func numericLabel(v string) bool {
-	if v == "" {
-		return false
-	}
-	for i := range len(v) {
-		if v[i] < '0' || v[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return a.Host, true
 }
 
-// parseAuthority is deliberately independent of URL parser's lenient host
-// syntax and yields a single canonical spelling. Only IPv6 uses brackets.
 func parseAuthority(raw string) (authority, host string, ok bool) {
-	if raw == "" || len(raw) > 260 {
-		return "", "", false
-	}
-	name, port := raw, ""
-	bracketed := strings.HasPrefix(raw, "[")
-	if bracketed {
-		end := strings.IndexByte(raw, ']')
-		if end < 0 {
-			return "", "", false
-		}
-		name = raw[1:end]
-		tail := raw[end+1:]
-		if tail != "" {
-			if !strings.HasPrefix(tail, ":") {
-				return "", "", false
-			}
-			port = tail[1:]
-			if port == "" {
-				return "", "", false
-			}
-		}
-		if ip, err := netip.ParseAddr(name); err != nil || !ip.Is6() || ip.Zone() != "" {
-			return "", "", false
-		}
-	} else {
-		if strings.ContainsAny(raw, "[]") {
-			return "", "", false
-		}
-		if colon := strings.IndexByte(raw, ':'); colon >= 0 {
-			name, port = raw[:colon], raw[colon+1:]
-			if port == "" {
-				return "", "", false
-			}
-		}
-	}
-	host, ok = canonicalHost(name)
-	if !ok {
-		return "", "", false
-	}
-	authority = host
-	if bracketed {
-		authority = "[" + host + "]"
-	}
-	// A colon outside brackets always introduces a port, never raw IPv6.
-	if port != "" {
-		if !numericLabel(port) {
-			return "", "", false
-		}
-		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || n == 0 {
-			return "", "", false
-		}
-		if n != 443 {
-			authority = net.JoinHostPort(host, strconv.FormatUint(n, 10))
-		}
-	}
-	return authority, host, true
+	a, err := netx.ParseAuthority(raw, netx.AuthorityOptions{DefaultPort: 443, AllowLeadingZeroPort: true})
+	return a.Canonical, a.Host, err == nil
 }

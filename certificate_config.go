@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/fastabc/fastkit/cryptox"
@@ -47,7 +46,7 @@ func decodeStoredCertificate(data []byte, id string, rec *CertificateRecord) err
 	return nil
 }
 
-func readStoredCertificate(ctx context.Context, store ledgerReader, id string, rec *CertificateRecord) error {
+func readStoredCertificate(ctx context.Context, store ledgerGetter, id string, rec *CertificateRecord) error {
 	row, err := store.Get(ctx, CollCerts, id)
 	if err != nil {
 		return err
@@ -207,7 +206,7 @@ func requireInactive(ctx context.Context, tx *storeTx, rec CertificateRecord) (O
 // GetCertificateRecord returns the metadata record for certID.
 func (m *Manager) GetCertificateRecord(ctx context.Context, certID string) (CertificateRecord, error) {
 	var rec CertificateRecord
-	if err := readStoredCertificate(ctx, m.ledger(), certID, &rec); err != nil {
+	if err := readStoredCertificate(ctx, m.ledgerFor(ctx), certID, &rec); err != nil {
 		return CertificateRecord{}, err
 	}
 	return rec, nil
@@ -215,10 +214,10 @@ func (m *Manager) GetCertificateRecord(ctx context.Context, certID string) (Cert
 
 // ListCertificateRecords returns all managed certificate records sorted by ID.
 func (m *Manager) ListCertificateRecords(ctx context.Context) ([]CertificateRecord, error) {
-	return listCertificateRecords(ctx, m.ledger())
+	return listCertificateRecords(ctx, m.ledgerFor(ctx))
 }
 
-func listCertificateRecords(ctx context.Context, store ledgerReader) ([]CertificateRecord, error) {
+func listCertificateRecords(ctx context.Context, store ledgerLister) ([]CertificateRecord, error) {
 	rows, err := store.List(ctx, CollCerts)
 	if err != nil {
 		return nil, err
@@ -231,7 +230,6 @@ func listCertificateRecords(ctx context.Context, store ledgerReader) ([]Certific
 		}
 		out = append(out, rec)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
@@ -298,7 +296,7 @@ func (m *Manager) deleteCertificate(ctx context.Context, certID string, expected
 				}
 				budget--
 			}
-			versions, err := tx.ListPrefix(ctx, CollBundleVersions, bundleVersionPrefix(certID))
+			versions, err := tx.listKeysByPrefix(ctx, CollBundleVersions, bundleVersionPrefix(certID))
 			if err != nil {
 				return err
 			}

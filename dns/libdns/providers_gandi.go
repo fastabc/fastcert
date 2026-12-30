@@ -17,8 +17,8 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&gandi.Provider{
-			BearerToken: credential(creds, "bearer_token", "api_token", "token"),
-			SharingId:   credential(creds, "sharing_id", "sharingId"),
+			BearerToken: Credential(creds, "bearer_token", "api_token", "token"),
+			SharingId:   Credential(creds, "sharing_id", "sharingId"),
 		})
 	})
 }

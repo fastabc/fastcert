@@ -18,9 +18,9 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&easydns.Provider{
-			APIToken: credential(creds, "api_token", "token"),
-			APIKey:   credential(creds, "api_key"),
-			APIUrl:   credential(creds, "api_url"),
+			APIToken: Credential(creds, "api_token", "token"),
+			APIKey:   Credential(creds, "api_key"),
+			APIUrl:   Credential(creds, "api_url"),
 		})
 	})
 }

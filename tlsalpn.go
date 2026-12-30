@@ -59,7 +59,11 @@ func normalizeALPNIdentifier(identifier string) string {
 }
 
 // ReverseARPA formats an IPv4 or IPv6 address into its RFC 8738 reverse DNS name.
+// It returns an empty string for an invalid address.
 func ReverseARPA(ip netip.Addr) string {
+	if !ip.IsValid() {
+		return ""
+	}
 	ip = ip.Unmap()
 	if ip.Is4() {
 		b := ip.As4()
@@ -270,28 +274,6 @@ func (m *Manager) clearTLSALPNChallenge(ctx context.Context, id string, expected
 	})
 }
 
-func (m *Manager) pruneTLSALPNChallenges(ctx context.Context) error {
-	rows, err := m.ledgerFor(ctx).List(ctx, CollTLSALPN01)
-	if err != nil {
-		return err
-	}
-	now := m.now()
-	for _, row := range rows {
-		var ch tlsChallengeEntry
-		if err := unmarshalJSON(row.Data, &ch); err != nil {
-			if now.Sub(row.UpdatedAt) < 5*time.Minute {
-				continue
-			}
-		} else if now.Before(ch.Expires) {
-			continue
-		}
-		if err := m.clearTLSALPNChallenge(ctx, row.Key.Name, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // ACMEChallenge serves RFC 8737/8738 TLS-ALPN-01 validation certificates strictly
 // for handshakes requesting only the acme-tls/1 ALPN protocol.
 func (m *Manager) ACMEChallenge(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -316,7 +298,7 @@ func (m *Manager) ACMEChallenge(h *tls.ClientHelloInfo) (*tls.Certificate, error
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	var ch tlsChallengeEntry
-	if err := getJSON(ctx, m.ledger(), CollTLSALPN01, tlsChallengeID(host), &ch); err != nil {
+	if err := getJSON(ctx, m.ledgerFor(ctx), CollTLSALPN01, tlsChallengeID(host), &ch); err != nil {
 		return nil, ErrNotFound
 	}
 	if ch.Host != host || !m.now().Before(ch.Expires) {

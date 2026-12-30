@@ -7,10 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/netip"
-	"strings"
 
-	"github.com/fastabc/fastkit/domainmatch"
+	"github.com/fastabc/fastcert/internal/ondemandhost"
 )
 
 // OnDemandTemplate provides certificate issuance defaults used by
@@ -35,34 +33,16 @@ type OnDemandTemplate struct {
 // OnDemandCertID returns the deterministic certificate ID used by
 // Manager.IssueOnDemand for a single concrete DNS hostname or IP literal.
 func OnDemandCertID(serverName string) (string, error) {
-	host, _, err := normalizeOnDemandHost(serverName)
-	if err != nil {
-		return "", err
+	host, _, ok := ondemandhost.Parse(serverName)
+	if !ok {
+		return "", fmt.Errorf("%w: invalid on-demand server name", ErrValidation)
 	}
-	sum := sha256.Sum256([]byte(host))
-	return "ondemand-" + hex.EncodeToString(sum[:16]), nil
+	return onDemandCertID(host), nil
 }
 
-func normalizeOnDemandHost(serverName string) (host string, isIP bool, err error) {
-	stripped := strings.TrimSpace(domainmatch.StripAuthority(serverName))
-	if stripped == "" {
-		return "", false, fmt.Errorf("%w: empty on-demand server name", ErrValidation)
-	}
-	if addr, parseErr := netip.ParseAddr(stripped); parseErr == nil {
-		if addr.Zone() != "" {
-			return "", false, fmt.Errorf("%w: zoned IP literal is not supported", ErrValidation)
-		}
-		return addr.Unmap().String(), true, nil
-	}
-	norm := domainmatch.NormalizeDomain(stripped)
-	if norm == "" || strings.HasPrefix(norm, "*.") {
-		return "", false, fmt.Errorf("%w: invalid on-demand server name", ErrValidation)
-	}
-	domains, _, normErr := NormalizeTargets([]string{norm}, nil)
-	if normErr != nil || len(domains) != 1 {
-		return "", false, fmt.Errorf("%w: invalid on-demand server name", ErrValidation)
-	}
-	return domains[0], false, nil
+func onDemandCertID(host string) string {
+	sum := sha256.Sum256([]byte(host))
+	return "ondemand-" + hex.EncodeToString(sum[:16])
 }
 
 // IssueOnDemand bridges ondemand.Controller.Config.Issue to Manager: it returns
@@ -71,18 +51,15 @@ func normalizeOnDemandHost(serverName string) (host string, isIP bool, err error
 // the newly adopted certificate via LookupCertificate (never falling back to
 // defaultSlot).
 func (m *Manager) IssueOnDemand(ctx context.Context, serverName string, tmpl OnDemandTemplate) (*tls.Certificate, error) {
-	host, isIP, err := normalizeOnDemandHost(serverName)
-	if err != nil {
-		return nil, err
+	host, isIP, ok := ondemandhost.Parse(serverName)
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid on-demand server name", ErrValidation)
 	}
 	hello := &tls.ClientHelloInfo{ServerName: host}
 	if existing, err := m.LookupCertificate(hello); err == nil && existing != nil {
 		return existing, nil
 	}
-	id, err := OnDemandCertID(host)
-	if err != nil {
-		return nil, err
-	}
+	id := onDemandCertID(host)
 	rec := CertificateRecord{
 		ID:                 id,
 		Name:               "On-Demand " + host,

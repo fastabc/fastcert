@@ -111,6 +111,37 @@ func TestDeleteAndPruneRespectTransactionLimiterAndCleanFence(t *testing.T) {
 	}
 }
 
+func TestArchiveKeyProjectionKeepsStagedWritesAndDeleteCAS(t *testing.T) {
+	ctx := t.Context()
+	st := memory.New()
+	tx := newStoreTx(st, objstore.DefaultScope)
+	key := tx.key(CollBundleVersions, "app/1")
+	if _, err := st.Put(ctx, objstore.Object{Key: key, Data: []byte("archive1")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"app/2", "app/3", "app2/1"} {
+		if err := tx.Put(ctx, CollBundleVersions, name, []byte("staged")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Delete(ctx, CollBundleVersions, "app/3"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.listKeysByPrefix(ctx, CollBundleVersions, "app/")
+	if err != nil || len(rows) != 2 || rows[0].Key != key || rows[1].Key.Name != "app/2" || rows[0].Revision == 0 || rows[0].Data != nil || rows[1].Data != nil {
+		t.Fatalf("expected sorted key-only projection of committed and staged generations; count=%d err=%v", len(rows), err)
+	}
+	if err := tx.Delete(ctx, CollBundleVersions, key.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Put(ctx, objstore.Object{Key: key, Data: []byte("replacement")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Apply(ctx, tx.buildChanges(false)); !errors.Is(err, objstore.ErrConflict) {
+		t.Fatalf("stale projected revision must not delete replacement: got %v", err)
+	}
+}
+
 func TestAssertOwnershipEnforcesAtomicReadSet(t *testing.T) {
 	ctx := t.Context()
 	base := memory.New()

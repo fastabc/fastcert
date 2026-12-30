@@ -400,3 +400,22 @@ func TestCustomRegistryPreservesExplicitZoneCapability(t *testing.T) {
 	}
 	t.Fatal("custom descriptor missing")
 }
+
+func TestNewRejectsFactoryFailureAndTypedNil(t *testing.T) {
+	cause := errors.New("mock provider secret")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{{"failing-provider-test", cause, cause}, {"nil-provider-test", nil, fastcert.ErrDNSUnavailable}} {
+		if err := clibdns.Register(fastcert.DNSProviderDescriptor{Name: tc.name}, func(map[string]string) (fastcert.DNSProvider, error) {
+			return (*clibdns.Provider)(nil), tc.err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		provider, err := clibdns.New(tc.name, nil)
+		if provider != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), cause.Error()) {
+			t.Fatalf("New(%q): provider=%T err=%v", tc.name, provider, err)
+		}
+	}
+}

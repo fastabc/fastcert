@@ -18,9 +18,9 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&netcup.Provider{
-			CustomerNumber: credential(creds, "customer_number", "customer_id"),
-			APIKey:         credential(creds, "api_key"),
-			APIPassword:    credential(creds, "api_password", "password"),
+			CustomerNumber: Credential(creds, "customer_number", "customer_id"),
+			APIKey:         Credential(creds, "api_key"),
+			APIPassword:    Credential(creds, "api_password", "password"),
 		})
 	})
 }

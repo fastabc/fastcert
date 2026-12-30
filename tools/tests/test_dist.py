@@ -54,7 +54,7 @@ if args[0] == "mod":
     assert cache.is_dir() and not list(cache.iterdir())
     assert os.environ["GOENV"] == "off" and os.environ["GOINSECURE"] == "none"
     assert not pathlib.Path(os.environ["DIST_TEST_CACHE"]) == cache
-    assert pathlib.Path("go.mod").read_text().startswith("module fastcert-release.invalid/resolve")
+    assert pathlib.Path("go.mod").read_text() == "module fastcert-release.invalid/resolve\\n\\ngo 1.26.0\\n"
     (cache/"resolved").write_text("fixture")
     print(json.dumps({"Path": "github.com/fastabc/fastcert/cmd/fastcert", "Version": os.environ.get("DIST_TEST_RESOLVE_VERSION", "v0.2.1"), "Sum": "h1:"+"A"*43+"=", "GoModSum": "h1:"+"B"*43+"="}))
 elif args[0] == "version":

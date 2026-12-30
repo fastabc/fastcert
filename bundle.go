@@ -16,7 +16,7 @@ import (
 // When includeKey is false, KeyPEM is cleared.
 func (m *Manager) GetBundle(ctx context.Context, certID string, includeKey bool) (CertificateBundle, error) {
 	var b CertificateBundle
-	if err := getJSON(ctx, m.ledger(), CollBundles, certID, &b); err != nil {
+	if err := getJSON(ctx, m.ledgerFor(ctx), CollBundles, certID, &b); err != nil {
 		return CertificateBundle{}, err
 	}
 	if !includeKey {
@@ -58,13 +58,14 @@ func (m *Manager) WithPublishedBundle(ctx context.Context, id string, expectedGe
 		}
 	}
 	st := m.storeFor(ctx)
-	certRng := objstore.Range{Scope: m.storeScope, Kind: CollCerts, NamePrefix: id}
-	bundleRng := objstore.Range{Scope: m.storeScope, Kind: CollBundles, NamePrefix: id}
+	// The exact ID sorts before every longer name sharing its prefix.
+	certRng := objstore.Range{Scope: m.storeScope, Kind: CollCerts, NamePrefix: id, Limit: 1}
+	bundleRng := objstore.Range{Scope: m.storeScope, Kind: CollBundles, NamePrefix: id, Limit: 1}
 	view, err := st.View(ctx, []objstore.Range{certRng, bundleRng})
 	if err != nil {
 		return translateStoreErr(err)
 	}
-	certObj, ok := findExactObject(view.Objects[certRng], id)
+	certObj, ok := exactViewObject(view.Objects[certRng], id)
 	if !ok {
 		return ErrNotFound
 	}
@@ -75,7 +76,7 @@ func (m *Manager) WithPublishedBundle(ctx context.Context, id string, expectedGe
 	if rec.CurrentGeneration != expectedGeneration || !strings.EqualFold(rec.CurrentInfo.SHA256Fingerprint, expectedFingerprint) {
 		return ErrPreconditionFailed
 	}
-	bundleObj, ok := findExactObject(view.Objects[bundleRng], id)
+	bundleObj, ok := exactViewObject(view.Objects[bundleRng], id)
 	if !ok {
 		return ErrNotFound
 	}
@@ -103,11 +104,9 @@ func (m *Manager) WithPublishedBundle(ctx context.Context, id string, expectedGe
 	return translateStoreErr(err)
 }
 
-func findExactObject(objs []objstore.Object, name string) (objstore.Object, bool) {
-	for _, o := range objs {
-		if o.Key.Name == name {
-			return o, true
-		}
+func exactViewObject(objs []objstore.Object, name string) (objstore.Object, bool) {
+	if len(objs) != 0 && objs[0].Key.Name == name {
+		return objs[0], true
 	}
 	return objstore.Object{}, false
 }

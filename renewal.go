@@ -31,7 +31,7 @@ type RenewalDecision struct {
 func (m *Manager) Renewal(ctx context.Context, rec CertificateRecord, opts RenewalOptions) (RenewalDecision, error) {
 	var prev Operation
 	if rec.LastOperationID != "" {
-		err := readStoredOperation(ctx, m.ledger(), rec.LastOperationID, &prev)
+		err := readStoredOperation(ctx, m.ledgerFor(ctx), rec.LastOperationID, &prev)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return RenewalDecision{Reason: "latest operation unavailable; reconcile ledger"}, nil

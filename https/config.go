@@ -10,6 +10,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"net/netip"
+
+	"github.com/fastabc/fastkit/netx"
 )
 
 const (
@@ -76,8 +78,8 @@ func validateConfig(c Config, origins Origins) error {
 	return nil
 }
 func loopback(addr string) bool {
-	ap, e := netip.ParseAddrPort(addr)
-	return e == nil && ap.Addr().Zone() == "" && ap.Addr().Unmap().IsLoopback()
+	ap, e := netx.ParseExplicitBind(addr)
+	return e == nil && ap.Addr().Unmap().IsLoopback()
 }
 func validateListen(c Config, listen string) error {
 	if c.EffectiveMode() == ModeProxy {
@@ -85,8 +87,7 @@ func validateListen(c Config, listen string) error {
 			return errors.New("https: proxy listen must be an explicit loopback IP:port behind a trusted HTTPS terminator")
 		}
 	} else {
-		ap, e := netip.ParseAddrPort(listen)
-		if e != nil || ap.Addr().Zone() != "" || ap.Addr().IsMulticast() {
+		if _, e := netx.ParseExplicitBind(listen); e != nil {
 			return errors.New("https: native TLS listen must be an explicit IP:port")
 		}
 	}

@@ -19,9 +19,9 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&huaweicloud.Provider{
-			AccessKeyId:     credential(creds, "access_key_id", "accessKeyId", "accessKeyID"),
-			SecretAccessKey: credential(creds, "secret_access_key", "secretAccessKey"),
-			RegionId:        credential(creds, "region_id", "region", "regionId"),
+			AccessKeyId:     Credential(creds, "access_key_id", "accessKeyId", "accessKeyID"),
+			SecretAccessKey: Credential(creds, "secret_access_key", "secretAccessKey"),
+			RegionId:        Credential(creds, "region_id", "region", "regionId"),
 		})
 	})
 }

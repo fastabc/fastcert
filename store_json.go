@@ -6,7 +6,7 @@ import (
 	"errors"
 )
 
-func getJSON(ctx context.Context, s ledgerReader, collection, id string, dst any) error {
+func getJSON(ctx context.Context, s ledgerGetter, collection, id string, dst any) error {
 	rec, err := s.Get(ctx, collection, id)
 	if err != nil {
 		return err

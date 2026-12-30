@@ -84,7 +84,7 @@ func (m *Manager) archiveBundleVersionTx(ctx context.Context, tx *storeTx, certI
 	if err := putJSON(ctx, tx, CollBundleVersions, currentKey, rec); err != nil {
 		return err
 	}
-	rows, err := tx.ListPrefix(ctx, CollBundleVersions, bundleVersionPrefix(certID))
+	rows, err := tx.listKeysByPrefix(ctx, CollBundleVersions, bundleVersionPrefix(certID))
 	if err != nil {
 		return err
 	}

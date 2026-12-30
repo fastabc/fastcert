@@ -18,7 +18,7 @@ FastCert 是嵌入式证书生命周期库，可以不依赖独立 Worker 或外
 
 普通 Go HTTPS 服务、域名白名单固定时，推荐 `https`；需要通配符、多 SAN、公网 IP 证书、自定义 CA/DNS 驱动、管理 API、发布或分布式 `objstore` 多节点协调时，推荐直接嵌入 `Manager`；集中签发的多副本服务推荐 `files`（网关终止 TLS 则采用 `proxy`）。
 
-根模块最低 Go 1.25.5；所有可选 SDK 子模块最低 Go 1.26.0。可选模块有各自的发布标签。使用发布版时选取真实可解析的模块版本，不能仅靠根标签代替子模块发布。参见[发布验收](../../CHANGELOG.md#release-qualification)。
+根模块最低 Go 1.26.0；所有可选 SDK 子模块最低 Go 1.26.0。可选模块有各自的发布标签。使用发布版时选取真实可解析的模块版本，不能仅靠根标签代替子模块发布。参见[发布验收](../../CHANGELOG.md#release-qualification)。
 
 ## 2. 嵌入 HTTPS Runtime
 

@@ -2,6 +2,7 @@ package prop
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"slices"
@@ -163,6 +164,19 @@ func (r *runState) networksForEndpoint(endpoint string) (udpNet, tcpNet string, 
 	}
 }
 
+var errDNSReplyMismatch = errors.New("dnsprop: response does not match question")
+
+// DNS answers are meaningful only in the context of the matching question.
+// miekg/dns correlates transport IDs; also check the DNS envelope before
+// using any SOA, NS, address or TXT records as propagation evidence.
+func matchesQuestion(rsp, req *dns.Msg) bool {
+	if rsp == nil || !rsp.Response || rsp.Id != req.Id || rsp.Opcode != req.Opcode || len(rsp.Question) != 1 {
+		return false
+	}
+	got, want := rsp.Question[0], req.Question[0]
+	return got.Qclass == want.Qclass && got.Qtype == want.Qtype && sameDNSName(got.Name, want.Name)
+}
+
 func (r *runState) query(ctx context.Context, server, name string, typ uint16, recursive bool) (*dns.Msg, fastcert.DNSAddressFamily, error) {
 	msg := new(dns.Msg).SetQuestion(dns.Fqdn(name), typ)
 	msg.SetEdns0(4096, false)
@@ -174,6 +188,12 @@ func (r *runState) query(ctx context.Context, server, name string, typ uint16, r
 	rsp, err := r.exchange(ctx, msg, server, udpNet)
 	if err == nil && rsp != nil && rsp.Truncated && ctx.Err() == nil {
 		rsp, err = r.exchange(ctx, msg, server, tcpNet)
+	}
+	if ctx.Err() != nil {
+		return nil, fam, ctx.Err()
+	}
+	if err == nil && !matchesQuestion(rsp, msg) {
+		return nil, fam, errDNSReplyMismatch
 	}
 	return rsp, fam, err
 }
@@ -201,7 +221,7 @@ func (r *runState) resolveNSAddresses(ctx context.Context, ns string) []string {
 		if wantV4 {
 			if rsp, _, err := r.query(ctx, resolver, ns, dns.TypeA, true); err == nil && rsp != nil && rsp.Rcode == dns.RcodeSuccess && !rsp.Truncated {
 				for _, rr := range rsp.Answer {
-					if a, ok := rr.(*dns.A); ok && sameDNSName(a.Hdr.Name, ns) {
+					if a, ok := rr.(*dns.A); ok && a.Hdr.Class == dns.ClassINET && sameDNSName(a.Hdr.Name, ns) {
 						if ip, ok := netip.AddrFromSlice(a.A.To4()); ok && ssrf.ValidateAddr(ip, policy, r.allowLocalNS) == nil {
 							raw = append(raw, net.JoinHostPort(ip.String(), port))
 						}
@@ -212,7 +232,7 @@ func (r *runState) resolveNSAddresses(ctx context.Context, ns string) []string {
 		if wantV6 {
 			if rsp, _, err := r.query(ctx, resolver, ns, dns.TypeAAAA, true); err == nil && rsp != nil && rsp.Rcode == dns.RcodeSuccess && !rsp.Truncated {
 				for _, rr := range rsp.Answer {
-					if aaaa, ok := rr.(*dns.AAAA); ok && sameDNSName(aaaa.Hdr.Name, ns) {
+					if aaaa, ok := rr.(*dns.AAAA); ok && aaaa.Hdr.Class == dns.ClassINET && sameDNSName(aaaa.Hdr.Name, ns) {
 						if ip, ok := netip.AddrFromSlice(aaaa.AAAA); ok && ip.Is6() && ssrf.ValidateAddr(ip, policy, r.allowLocalNS) == nil {
 							raw = append(raw, net.JoinHostPort(ip.String(), port))
 						}

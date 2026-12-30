@@ -12,42 +12,22 @@ import (
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastkit/httpx"
-	"github.com/fastabc/fastkit/pagex"
 )
 
-func parseOffsetCursor(raw string) (int, bool) {
-	if raw == "" {
-		return 0, true
-	}
-	numStr, ok := strings.CutPrefix(raw, "c_")
-	if !ok {
-		return 0, false
-	}
-	n, err := strconv.Atoi(numStr)
-	if err != nil || n < 0 {
-		return 0, false
-	}
-	return n, true
-}
-
-func formatOffsetCursor(offset int) string {
-	return "c_" + strconv.Itoa(offset)
-}
-
-func observeViewState(view presentation.Certificate, now time.Time) string {
-	if !view.CurrentInfo.Present || view.CurrentInfo.NotAfter.IsZero() {
+func observationState(info fastcert.CertInfo, renewAt, now time.Time) string {
+	if !info.Present || info.NotAfter.IsZero() {
 		return "missing"
 	}
-	if !view.CurrentInfo.NotBefore.IsZero() && view.CurrentInfo.NotBefore.After(now) {
+	if !info.NotBefore.IsZero() && info.NotBefore.After(now) {
 		return "unobserved"
 	}
-	if !view.CurrentInfo.NotAfter.After(now) {
+	if !info.NotAfter.After(now) {
 		return "expired"
 	}
-	if !view.CurrentInfo.Valid {
+	if !info.Valid {
 		return "error"
 	}
-	if view.RenewAt != nil && !view.RenewAt.After(now) {
+	if !renewAt.IsZero() && !renewAt.After(now) {
 		return "expiring"
 	}
 	return "valid"
@@ -116,22 +96,11 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 	_, hasLimit := query["limit"]
 	_, hasCursor := query["cursor"]
 	paginated := hasLimit || hasCursor
-	var pageQ pagex.Query
-	var cursorOffset int
+	var offset, limit int
 	if paginated {
-		pageQ, err = pagex.ParseValues(query, pagex.Policy{
-			Modes:        pagex.ModeCursor,
-			DefaultLimit: 50,
-			MaxLimit:     200,
-		})
+		offset, limit, err = parseCursorPage(query)
 		if err != nil {
-			writeError(w, fastcert.ErrValidation)
-			return
-		}
-		var ok bool
-		cursorOffset, ok = parseOffsetCursor(pageQ.Cursor)
-		if !ok {
-			writeError(w, fastcert.ErrValidation)
+			writeError(w, err)
 			return
 		}
 	}
@@ -202,7 +171,7 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 	views := make([]presentation.Certificate, 0, len(filteredRecs))
 	for i, rec := range filteredRecs {
 		view := a.observedCertificate(r, rec, activities[i])
-		obs := observeViewState(view, now)
+		obs := observationState(rec.CurrentInfo, activities[i].RenewAt, now)
 		if obsFilter != "" && obs != obsFilter {
 			continue
 		}
@@ -223,21 +192,7 @@ func (a *api) listCertificates(w http.ResponseWriter, r *http.Request) {
 		_ = httpx.WriteJSON(w, http.StatusOK, views)
 		return
 	}
-	if cursorOffset >= total {
-		page := pagex.NewPage([]presentation.Certificate{})
-		page.Total = total
-		page.Limit = pageQ.Limit
-		_ = httpx.WriteJSON(w, http.StatusOK, page)
-		return
-	}
-	end := min(cursorOffset+pageQ.Limit, total)
-	page := pagex.NewPage(views[cursorOffset:end])
-	page.Total = total
-	page.Limit = pageQ.Limit
-	if end < total {
-		page.NextCursor = formatOffsetCursor(end)
-	}
-	_ = httpx.WriteJSON(w, http.StatusOK, page)
+	_ = httpx.WriteJSON(w, http.StatusOK, offsetPage(views, offset, limit))
 }
 
 func matchesCertQuery(rec fastcert.CertificateRecord, q string) bool {
@@ -298,17 +253,21 @@ func matchesCertStatus(view presentation.Certificate, obs, filter string, now ti
 	}
 }
 
-func certDisplayName(c presentation.Certificate) string {
-	if c.Name != "" {
-		return strings.ToLower(c.Name)
+func displayName(id, name string, domains, ips []string) string {
+	if name != "" {
+		return name
 	}
-	if len(c.Domains) > 0 {
-		return strings.ToLower(c.Domains[0])
+	if len(domains) != 0 {
+		return domains[0]
 	}
-	if len(c.IPs) > 0 {
-		return strings.ToLower(c.IPs[0])
+	if len(ips) != 0 {
+		return ips[0]
 	}
-	return strings.ToLower(c.ID)
+	return id
+}
+
+func certSortName(c presentation.Certificate) string {
+	return strings.ToLower(displayName(c.ID, c.Name, c.Domains, c.IPs))
 }
 
 func sortCertificateViews(views []presentation.Certificate, sortBy string, desc bool) {
@@ -317,7 +276,7 @@ func sortCertificateViews(views []presentation.Certificate, sortBy string, desc 
 		var cmp int
 		switch sortBy {
 		case "name":
-			cmp = strings.Compare(certDisplayName(a), certDisplayName(b))
+			cmp = strings.Compare(certSortName(a), certSortName(b))
 		case "expires_at":
 			aHas, bHas := !a.CurrentInfo.NotAfter.IsZero(), !b.CurrentInfo.NotAfter.IsZero()
 			switch {
@@ -345,93 +304,5 @@ func sortCertificateViews(views []presentation.Certificate, sortBy string, desc 
 			return cmp > 0
 		}
 		return cmp < 0
-	})
-}
-
-func (a *api) batchCertificates(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Action string   `json:"action"`
-		IDs    []string `json:"ids"`
-		Force  bool     `json:"force"`
-	}
-	if !decodeBody(w, r, &body, false) {
-		return
-	}
-	action := strings.ToLower(strings.TrimSpace(body.Action))
-	if !slices.Contains([]string{"renew", "enable", "disable", "delete"}, action) || len(body.IDs) == 0 || len(body.IDs) > 100 {
-		writeError(w, fastcert.ErrValidation)
-		return
-	}
-	switch action {
-	case "renew":
-		if !a.authorize(w, r, ActionCertificatesIssue, false) {
-			return
-		}
-	case "delete":
-		if !a.authorize(w, r, ActionCertificatesDelete, false) {
-			return
-		}
-	}
-
-	type batchItemResult struct {
-		ID          string `json:"id"`
-		OK          bool   `json:"ok"`
-		OperationID string `json:"operation_id,omitempty"`
-		Code        string `json:"code,omitempty"`
-		Error       string `json:"error,omitempty"`
-	}
-	results := make([]batchItemResult, 0, len(body.IDs))
-	succeeded, failed := 0, 0
-	seen := make(map[string]struct{}, len(body.IDs))
-	for _, rawID := range body.IDs {
-		id := strings.TrimSpace(rawID)
-		if id == "" {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		res := batchItemResult{ID: id}
-		var opErr error
-		switch action {
-		case "renew":
-			opID, err := a.cfg.Manager.IssueAsync(r.Context(), id, fastcert.IssueOptions{
-				Force:   body.Force,
-				Trigger: "api",
-				Purpose: "renew",
-			})
-			res.OperationID = opID
-			opErr = err
-		case "enable", "disable":
-			rec, err := a.cfg.Manager.GetCertificateRecord(r.Context(), id)
-			if err != nil {
-				opErr = err
-			} else {
-				rec.Enabled = action == "enable"
-				_, opErr = a.cfg.Manager.UpdateCertificateIfVersion(r.Context(), rec, nil, rec.ConfigVersion)
-			}
-		case "delete":
-			opErr = a.cfg.Manager.DeleteCertificate(r.Context(), id)
-		}
-		if opErr != nil {
-			failed++
-			_, code, msg, _ := classifyAPIError(opErr)
-			res.Code = code
-			res.Error = msg
-			if res.Error == "" {
-				res.Error = presentation.ErrorDetail(opErr)
-			}
-		} else {
-			succeeded++
-			res.OK = true
-		}
-		results = append(results, res)
-	}
-	_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"action":    action,
-		"succeeded": succeeded,
-		"failed":    failed,
-		"results":   results,
 	})
 }

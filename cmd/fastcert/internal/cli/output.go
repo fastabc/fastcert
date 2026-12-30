@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -11,13 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/fastabc/fastcert"
-	"github.com/fastabc/fastcert/internal/presentation"
 	"github.com/fastabc/fastcert/publisher"
 	"github.com/fastabc/fastkit/domainmatch"
-	"github.com/fastabc/fastkit/fsx"
 )
 
 const (
@@ -35,21 +31,6 @@ type PublishedFiles struct {
 	IssuerPath string `json:"issuer_path,omitempty"`
 	LeafPath   string `json:"leaf_path,omitempty"`
 	MetaPath   string `json:"meta_path,omitempty"`
-}
-
-// legoCertMeta mirrors lego's <domain>.json metadata file with fastcert details.
-type legoCertMeta struct {
-	Domain            string    `json:"domain"`
-	CertID            string    `json:"cert_id"`
-	CertURL           string    `json:"certUrl,omitempty"`
-	Generation        uint64    `json:"generation"`
-	SANs              []string  `json:"sans,omitempty"`
-	IPs               []string  `json:"ips,omitempty"`
-	KeyType           string    `json:"key_type,omitempty"`
-	Issuer            string    `json:"issuer,omitempty"`
-	NotBefore         time.Time `json:"not_before,omitempty"`
-	NotAfter          time.Time `json:"not_after,omitempty"`
-	SHA256Fingerprint string    `json:"sha256_fingerprint,omitempty"`
 }
 
 // certExporter implements fastcert.DeployHookFunc for lego, flat, and versioned layouts
@@ -132,142 +113,6 @@ func (e *certExporter) Export(ctx context.Context, certID, primary string, b fas
 	}
 }
 
-func (e *certExporter) exportLego(ctx context.Context, certID, primary string, b fastcert.CertificateBundle) (PublishedFiles, error) {
-	if err := ctx.Err(); err != nil {
-		return PublishedFiles{}, err
-	}
-	certDir := filepath.Join(e.outDir, "certificates")
-	if err := os.MkdirAll(certDir, 0o700); err != nil {
-		return PublishedFiles{}, fmt.Errorf("create certificates dir: %w", err)
-	}
-	base := sanitizeLegoBaseName(primary)
-	if base == "" {
-		base = sanitizeLegoBaseName(certID)
-	}
-	if base == "" {
-		return PublishedFiles{}, fmt.Errorf("cannot derive filename for %q", primary)
-	}
-
-	lock, err := fsx.AcquireLockContext(ctx, filepath.Join(certDir, ".export-"+base+".lock"), 10*time.Millisecond)
-	if err != nil {
-		return PublishedFiles{}, fmt.Errorf("lock certificates dir: %w", err)
-	}
-	defer func() { _ = lock.Release() }()
-	if err := ctx.Err(); err != nil {
-		return PublishedFiles{}, err
-	}
-
-	certPath := filepath.Join(certDir, base+".crt")
-	keyPath := filepath.Join(certDir, base+".key")
-	issuerPath := filepath.Join(certDir, base+".issuer.crt")
-	metaPath := filepath.Join(certDir, base+".json")
-
-	meta := legoCertMeta{
-		Domain:            primary,
-		CertID:            certID,
-		CertURL:           presentation.DisplayURL(b.CertURL),
-		Generation:        b.Generation,
-		SANs:              b.Info.SANs,
-		IPs:               b.Info.IPs,
-		KeyType:           b.Info.KeyType,
-		Issuer:            b.Info.IssuerDisplayName,
-		NotBefore:         b.Info.NotBefore,
-		NotAfter:          b.Info.NotAfter,
-		SHA256Fingerprint: b.Info.SHA256Fingerprint,
-	}
-	metaBytes, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return PublishedFiles{}, err
-	}
-	metaBytes = append(metaBytes, '\n')
-
-	type outFile struct {
-		path  string
-		data  []byte
-		perm  os.FileMode
-		isKey bool
-	}
-	files := []outFile{
-		{path: certPath, data: b.FullchainPEM, perm: 0o644},
-		{path: keyPath, data: b.KeyPEM, perm: 0o600, isKey: true},
-		{path: metaPath, data: metaBytes, perm: 0o644},
-	}
-	if len(b.ChainPEM) > 0 {
-		files = append(files, outFile{path: issuerPath, data: b.ChainPEM, perm: 0o644})
-	} else {
-		issuerPath = ""
-	}
-
-	// Stage backups of existing files and all new files before atomic renames
-	// so partial failure rolls back cleanly without mixing cert/key generations.
-	staged := make([]*fsx.StagedFile, len(files))
-	backups := make([]*fsx.StagedFile, len(files))
-	defer func() {
-		for _, s := range staged {
-			if s != nil {
-				s.Discard()
-			}
-		}
-		for _, bk := range backups {
-			if bk != nil {
-				bk.Discard()
-			}
-		}
-	}()
-	for i, f := range files {
-		if prev, rerr := os.ReadFile(f.path); rerr == nil {
-			bPerm := f.perm
-			if f.isKey {
-				bPerm = 0o600
-			}
-			bk, berr := fsx.StageFileAtomic(f.path, prev, fsx.WriteOptions{Perm: bPerm, SyncFile: true})
-			clear(prev)
-			if berr != nil {
-				return PublishedFiles{}, fmt.Errorf("backup %s: %w", filepath.Base(f.path), berr)
-			}
-			backups[i] = bk
-		} else if !errors.Is(rerr, os.ErrNotExist) {
-			return PublishedFiles{}, fmt.Errorf("read existing %s: %w", filepath.Base(f.path), rerr)
-		}
-		s, err := fsx.StageFileAtomic(f.path, f.data, fsx.WriteOptions{
-			Perm:     f.perm,
-			SyncFile: true,
-			SyncDir:  true,
-		})
-		if err != nil {
-			return PublishedFiles{}, fmt.Errorf("stage %s: %w", filepath.Base(f.path), err)
-		}
-		staged[i] = s
-	}
-	for i, f := range files {
-		if err := os.Rename(staged[i].TempPath(), f.path); err != nil {
-			var rbErr error
-			for j := i - 1; j >= 0; j-- {
-				if backups[j] != nil {
-					rbErr = errors.Join(rbErr, os.Rename(backups[j].TempPath(), files[j].path))
-					backups[j] = nil
-				} else {
-					rbErr = errors.Join(rbErr, os.Remove(files[j].path))
-				}
-			}
-			return PublishedFiles{}, fmt.Errorf("commit %s: %w", filepath.Base(f.path), errors.Join(err, rbErr))
-		}
-		staged[i] = nil
-	}
-	if err := fsx.SyncDir(certDir); err != nil && !errors.Is(err, errors.ErrUnsupported) {
-		return PublishedFiles{}, fmt.Errorf("sync certificates dir: %w", err)
-	}
-
-	return PublishedFiles{
-		Layout:     LayoutLego,
-		Dir:        certDir,
-		CertPath:   certPath,
-		KeyPath:    keyPath,
-		IssuerPath: issuerPath,
-		MetaPath:   metaPath,
-	}, nil
-}
-
 func (e *certExporter) exportFlat(ctx context.Context, primary string, b fastcert.CertificateBundle) (PublishedFiles, error) {
 	pub, err := publisher.NewFlatPublisher(e.outDir, nil)
 	if err != nil {
@@ -336,7 +181,7 @@ func (e *certExporter) PredictFiles(rec fastcert.CertificateRecord) PublishedFil
 			CertPath:   filepath.Join(currentDir, "fullchain.pem"),
 			LeafPath:   filepath.Join(currentDir, "cert.pem"),
 			KeyPath:    filepath.Join(currentDir, "privkey.pem"),
-			IssuerPath: filepath.Join(currentDir, "chain.pem"),
+			IssuerPath: existingRegularFile(filepath.Join(currentDir, "chain.pem")),
 		}
 	default:
 		certDir := filepath.Join(e.outDir, "certificates")
@@ -349,10 +194,18 @@ func (e *certExporter) PredictFiles(rec fastcert.CertificateRecord) PublishedFil
 			Dir:        certDir,
 			CertPath:   filepath.Join(certDir, base+".crt"),
 			KeyPath:    filepath.Join(certDir, base+".key"),
-			IssuerPath: filepath.Join(certDir, base+".issuer.crt"),
+			IssuerPath: existingRegularFile(filepath.Join(certDir, base+".issuer.crt")),
 			MetaPath:   filepath.Join(certDir, base+".json"),
 		}
 	}
+}
+
+// Optional issuer files are not produced for a leaf-only bundle.
+func existingRegularFile(path string) string {
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		return path
+	}
+	return ""
 }
 
 // splitDomainsAndIPs lets users pass IP literals via -d or --ip without friction.
@@ -428,31 +281,32 @@ func sanitizeLegoBaseName(target string) string {
 }
 
 func primaryTargetFromBundle(b fastcert.CertificateBundle, fallback string) string {
-	for _, d := range b.Info.DNSNames {
-		if !strings.HasPrefix(d, "*.") {
-			return d
-		}
-	}
-	if len(b.Info.DNSNames) > 0 {
-		return b.Info.DNSNames[0]
-	}
-	if len(b.Info.IPs) > 0 {
-		return b.Info.IPs[0]
-	}
-	return fallback
+	return primaryTarget(b.Info.DNSNames, b.Info.IPs, fallback)
+}
+func primaryTargetFromRecord(rec fastcert.CertificateRecord) string {
+	domains, ips := recordExportTargets(rec)
+	return primaryTarget(domains, ips, rec.ID)
 }
 
-func primaryTargetFromRecord(rec fastcert.CertificateRecord) string {
-	for _, d := range rec.Domains {
+// The published generation belongs to CurrentInfo, not the desired config.
+// A pending target edit must not redirect callers to paths for a future bundle.
+func recordExportTargets(rec fastcert.CertificateRecord) (domains, ips []string) {
+	if rec.CurrentGeneration != 0 && rec.CurrentInfo.Present {
+		return rec.CurrentInfo.DNSNames, rec.CurrentInfo.IPs
+	}
+	return rec.Domains, rec.IPs
+}
+func primaryTarget(domains, ips []string, fallback string) string {
+	for _, d := range domains {
 		if !strings.HasPrefix(d, "*.") {
 			return d
 		}
 	}
-	if len(rec.Domains) > 0 {
-		return rec.Domains[0]
+	if len(domains) > 0 {
+		return domains[0]
 	}
-	if len(rec.IPs) > 0 {
-		return rec.IPs[0]
+	if len(ips) > 0 {
+		return ips[0]
 	}
-	return rec.ID
+	return fallback
 }

@@ -18,8 +18,8 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&westcn.Provider{
-			Username:    credential(creds, "username", "user"),
-			APIPassword: credential(creds, "api_password", "password"),
+			Username:    Credential(creds, "username", "user"),
+			APIPassword: Credential(creds, "api_password", "password"),
 		})
 	})
 }

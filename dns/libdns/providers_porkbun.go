@@ -17,8 +17,8 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&porkbun.Provider{
-			APIKey:       credential(creds, "api_key", "apiKey"),
-			APISecretKey: credential(creds, "api_secret_key", "apiSecretKey", "secret_key"),
+			APIKey:       Credential(creds, "api_key", "apiKey"),
+			APISecretKey: Credential(creds, "api_secret_key", "apiSecretKey", "secret_key"),
 		})
 	})
 }

@@ -20,10 +20,10 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&acmedns.Provider{
-			Username:  credential(creds, "username", "user"),
-			Password:  credential(creds, "password"),
-			Subdomain: credential(creds, "subdomain"),
-			ServerURL: credential(creds, "server_url", "endpoint"),
+			Username:  Credential(creds, "username", "user"),
+			Password:  Credential(creds, "password"),
+			Subdomain: Credential(creds, "subdomain"),
+			ServerURL: Credential(creds, "server_url", "endpoint"),
 		}, WithExplicitZone())
 	})
 }

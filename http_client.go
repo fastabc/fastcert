@@ -3,7 +3,6 @@ package fastcert
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"io"
 	"net/http"
 	"time"
 
@@ -28,20 +27,17 @@ func (t *cappedRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	if err != nil || resp == nil || resp.Body == nil {
 		return resp, err
 	}
-	resp.Body = &limitedReadCloser{
-		ReadCloser: resp.Body,
-		r:          io.LimitReader(resp.Body, t.maxBytes),
+	// Reject known oversize bodies immediately. For streaming/decompressed bodies
+	// report a size error on overflow instead of presenting a truncated prefix as EOF.
+	// HEAD and 304 carry no body but may advertise the size of the full GET
+	// representation. Continue to cap any bytes a custom transport supplies.
+	headerDescribesBody := (req == nil || req.Method != http.MethodHead) && resp.StatusCode != http.StatusNotModified
+	if headerDescribesBody && resp.ContentLength > t.maxBytes {
+		_ = resp.Body.Close()
+		return nil, &http.MaxBytesError{Limit: t.maxBytes}
 	}
+	resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
 	return resp, nil
-}
-
-type limitedReadCloser struct {
-	io.ReadCloser
-	r io.Reader
-}
-
-func (l *limitedReadCloser) Read(p []byte) (int, error) {
-	return l.r.Read(p)
 }
 
 func buildCAHTTPClient(policy ssrf.Policy, stack NetworkStack, roots *x509.CertPool, allowLoopback, allowPlainHTTP bool) *http.Client {

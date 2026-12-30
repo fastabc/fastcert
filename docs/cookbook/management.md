@@ -10,6 +10,8 @@ Construct an `http.Handler` with `httpapi.NewHandler(httpapi.Config{...})` and m
 
 All management API paths are relative to the actual mount.
 
+The v0.4.0 candidate exposes capability flags in `features`; previous duplicate top-level `supports_*` fields are removed. The overview is a compact projection, not a full certificate record. Where an explicit AuthHook is configured, recent operation details and batch actions enforce resource-level authorization.
+
 ### Conditional writes
 
 POST creates only (duplicate ID: 409). GET/list return `version`; single GET/POST/PUT return a quoted strong ETag. Certificate PUT/DELETE and settings PUT require `If-Match` (missing 428, malformed 400, stale 412, missing object 404). DNS credential POST creates only; PUT/DELETE require the exact `If-Match`. Provider identity is immutable.

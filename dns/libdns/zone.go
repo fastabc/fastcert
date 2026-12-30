@@ -95,10 +95,13 @@ func discoverZone(ctx context.Context, owner string, resolvers []string) (string
 				return "", ctx.Err()
 			}
 			r, err := queryZoneSOA(ctx, resolver, name)
-			if err == nil {
-				response = r
-				break
+			// Retry the same owner on another configured resolver only when the
+			// server cannot answer. Never walk up or ignore conflicting evidence.
+			if err != nil || r == nil || r.Rcode == dns.RcodeServerFailure || r.Rcode == dns.RcodeRefused {
+				continue
 			}
+			response = r
+			break
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err

@@ -66,7 +66,7 @@ func (m *Manager) runMaintenanceLeader(ctx context.Context) (retErr error) {
 		var stop context.CancelFunc
 		ctx, stop = context.WithCancel(ctx)
 		if m.leaseStoreNative {
-			ctx = withFencedStore(ctx, m.store.Fenced(func(context.Context) objstore.FenceToken {
+			ctx = m.withFencedStore(ctx, m.store.Fenced(func(context.Context) objstore.FenceToken {
 				return objstore.FenceToken{
 					Name:   leaseName,
 					Holder: m.nodeID,
@@ -132,7 +132,7 @@ func (m *Manager) runMaintenanceLeader(ctx context.Context) (retErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := errors.Join(m.pruneHTTP01Tokens(ctx), m.pruneTLSALPNChallenges(ctx), m.pruneOperations(ctx), m.pruneBundleVersions(ctx)); err != nil {
+	if err := errors.Join(m.pruneChallenges(ctx, CollHTTP01), m.pruneChallenges(ctx, CollTLSALPN01), m.pruneOperations(ctx), m.pruneBundleVersions(ctx)); err != nil {
 		return err
 	}
 	_, err := m.RenewDue(ctx)

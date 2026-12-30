@@ -19,9 +19,9 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&powerdns.Provider{
-			ServerURL: credential(creds, "server_url", "api_url"),
-			ServerID:  credential(creds, "server_id"),
-			APIToken:  credential(creds, "api_token", "api_key", "token"),
+			ServerURL: Credential(creds, "server_url", "api_url"),
+			ServerID:  Credential(creds, "server_id"),
+			APIToken:  Credential(creds, "api_token", "api_key", "token"),
 		})
 	})
 }

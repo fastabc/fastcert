@@ -30,7 +30,7 @@ one integration-only module (test/pebble). Integration modules are never tagged 
 products. Unknown modules, mismatched module paths, invalid dependency edges
 and unapproved replaces must be resolved before release.
 
-Use the matching Go minimum (1.25.5, 1.26.0 or 1.27.5), selected through `GO`,
+Use the matching Go minimum (1.26.0 or 1.27.5), selected through `GO`,
 with `GOTOOLCHAIN=local` and `GOWORK=off`. For minimum-Go Pebble tests,
 ensure the independent Go 1.27.5 CLI toolchain is installed and accessible
 via `PATH` or `FASTCERT_CLI_GO=/absolute/path/to/go`; the test does not
@@ -81,12 +81,8 @@ python3 tools/fastcert.py modules check --release --version "$VERSION"
 make fastrelease-prepare-checksums VERSION="$VERSION"
 # Optional focused check inside the isolated checkout/proxy/cache.
 python3 tools/fastcert.py candidate run "$VERSION" -- make test-root
-# Generic independent SDK qualification at each SDK Go floor with authenticated external evidence.
+# Generic independent SDK qualification at the unified SDK Go floor with authenticated external evidence.
 evidence_dir="$(mktemp -d)"
-export FASTRELEASE_EVIDENCE="$evidence_dir/external-1.25.5.json"
-report="$(make fastrelease-prefetch FASTRELEASE_VERSION="$VERSION" GO=/path/to/go1.25.5)"
-digest="$(jq -er '.evidence_sha256' <<<"$report")"
-make fastrelease-candidate FASTRELEASE_VERSION="$VERSION" FASTRELEASE_EVIDENCE_SHA256="$digest" GO=/path/to/go1.25.5
 export FASTRELEASE_EVIDENCE="$evidence_dir/external-1.26.0.json"
 report="$(make fastrelease-prefetch FASTRELEASE_VERSION="$VERSION" GO=/path/to/go1.26.0)"
 digest="$(jq -er '.evidence_sha256' <<<"$report")"
@@ -120,11 +116,10 @@ dependency purity. The root uses its original committed independent fixture;
 12 optional targets are explicitly build-only. The gate requires a clean
 checkout of the exact root tag commit, not unrelated or historical source.
 
-Prepare the two installed SDK toolchains (no automatic toolchain downloads)
+Prepare the installed SDK toolchain (no automatic toolchain downloads)
 and the Go 1.27.5+ CLI/HTTPS test toolchain:
 
 ```sh
-export FASTCERT_SDK_GO_1255=/absolute/path/to/go1.25.5
 export FASTCERT_SDK_GO_1260=/absolute/path/to/go1.26.0
 export GO=/absolute/path/to/go1.27.5
 # Public Go modules only; use the reviewed public checksum/proxy configuration.
@@ -214,7 +209,7 @@ python3 tools/fastcert.py release push "$VERSION" --commit "$FULL_SHA" --compone
 # With explicit authorization, repeat that command with --apply instead.
 python3 tools/fastcert.py release verify-tags "$VERSION" --commit "$FULL_SHA" --remote origin --component sdk
 # Optional early verification; --apply below always reruns the full SDK and
-# HTTPS publication gate and requires the two SDK toolchains described above.
+# HTTPS publication gate and requires the SDK verification toolchain described above.
 python3 tools/fastcert.py check consumer --mode published --version "$VERSION" --component sdk
 # Only after verified SDK consumption, preview the separate CLI trigger push.
 python3 tools/fastcert.py release push "$VERSION" --commit "$FULL_SHA" --component cli --ci-run "$CI_RUN" --dry-run
@@ -276,10 +271,7 @@ make fastrelease-check RELEASE_CHECK=1 VERSION=vX.Y.Z
 make fastrelease-plan
 make fastrelease-status
 make fastrelease-prepare-checksums VERSION=vX.Y.Z
-make fastrelease-prefetch GO=/path/to/go1.25.5
-make fastrelease-candidate GO=/path/to/go1.25.5
 make fastrelease-candidate GO=/path/to/go1.26.0
-make fastrelease-verify VERSION=vX.Y.Z GO=/path/to/go1.25.5
 make fastrelease-verify VERSION=vX.Y.Z GO=/path/to/go1.26.0
 make api-check BASE=vX.Y.Z API_VERSION=next-minor API_PREFETCH=1
 ```

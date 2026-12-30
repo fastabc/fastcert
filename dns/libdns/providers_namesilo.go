@@ -16,7 +16,7 @@ func init() {
 		},
 	}, func(creds map[string]string) (fastcert.DNSProvider, error) {
 		return NewProvider(&namesilo.Provider{
-			APIToken: credential(creds, "api_token", "api_key", "token"),
+			APIToken: Credential(creds, "api_token", "api_key", "token"),
 		})
 	})
 }

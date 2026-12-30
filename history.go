@@ -28,7 +28,7 @@ func decodeStoredOperation(data []byte, id string, op *Operation) error {
 	return nil
 }
 
-func readStoredOperation(ctx context.Context, store ledgerReader, id string, op *Operation) error {
+func readStoredOperation(ctx context.Context, store ledgerGetter, id string, op *Operation) error {
 	row, err := store.Get(ctx, CollOperations, id)
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func (m *Manager) ListOperations(ctx context.Context, certID string) ([]Operatio
 // GetOperation returns one persisted operation by its operation ID.
 func (m *Manager) GetOperation(ctx context.Context, operationID string) (Operation, error) {
 	var op Operation
-	if err := readStoredOperation(ctx, m.ledger(), operationID, &op); err != nil {
+	if err := readStoredOperation(ctx, m.ledgerFor(ctx), operationID, &op); err != nil {
 		return Operation{}, err
 	}
 	return sanitizeOperationForRead(op), nil

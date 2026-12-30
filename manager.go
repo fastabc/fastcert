@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -254,27 +253,11 @@ func New(opts ...Option) (*Manager, error) {
 			opt(m)
 		}
 	}
-	if m.store == nil {
-		return nil, fmt.Errorf("%w: store cannot be nil", ErrValidation)
-	}
-	if m.storeScope == "" {
-		m.storeScope = objstore.DefaultScope
-	}
-	if err := (objstore.Key{Scope: m.storeScope, Kind: CollCerts, Name: "check"}).Validate(); err != nil {
-		return nil, fmt.Errorf("%w: invalid store scope", ErrValidation)
-	}
 	if m.maxBundleVersions < 0 {
 		return nil, fmt.Errorf("%w: max bundle versions must be non-negative", ErrValidation)
 	}
-	if !m.leaseStoreSet {
-		if ls, ok := objstore.LeaseStoreOf(m.store); ok {
-			m.leaseStore = ls
-			m.leaseStoreNative = true
-		}
-	} else if m.leaseStore != nil {
-		if storeLS, ok := objstore.LeaseStoreOf(m.store); ok && sameLeaseStore(m.leaseStore, storeLS) {
-			m.leaseStoreNative = true
-		}
+	if err := m.configureStorage(); err != nil {
+		return nil, err
 	}
 	if m.sniFallback != nil {
 		m.sniStore.SetFallback(m.sniFallback)
@@ -475,14 +458,6 @@ func (m *Manager) emitAudit(ctx context.Context, ev AuditEvent) error {
 		ev.OccurredAt = m.now()
 	}
 	return m.auditHook(ctx, ev)
-}
-
-func sameLeaseStore(a, b objstore.LeaseStore) bool {
-	if a == nil || b == nil {
-		return false
-	}
-	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
-	return ta == tb && ta.Comparable() && a == b
 }
 
 func (m *Manager) effectiveStack(settings Settings) NetworkStack {

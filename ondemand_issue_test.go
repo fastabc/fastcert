@@ -17,6 +17,7 @@ import (
 
 	"github.com/fastabc/fastcert"
 	"github.com/fastabc/fastcert/ondemand"
+	"github.com/fastabc/fastkit/netx/ssrf"
 )
 
 func TestManagerIssueOnDemandBridge(t *testing.T) {
@@ -63,6 +64,36 @@ func TestManagerIssueOnDemandBridge(t *testing.T) {
 	rec2, err := m.GetCertificateRecord(ctx, id)
 	if err != nil || rec2.CurrentGeneration != 1 {
 		t.Fatalf("expected generation to stay 1, got %d err=%v", rec2.CurrentGeneration, err)
+	}
+}
+
+func TestOnDemandIdentityMatchesAdmission(t *testing.T) {
+	for _, tc := range []struct{ canonical, alternate string }{
+		{"tenant.example.test", "TENANT.example.test."},
+		{"127.0.0.1", "::ffff:127.0.0.1"},
+		{"::1", "0:0:0:0:0:0:0:1"},
+		{"localhost", "LOCALHOST"},
+	} {
+		id, err := fastcert.OnDemandCertID(tc.canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := fastcert.OnDemandCertID(tc.alternate)
+		if err != nil || other != id {
+			t.Fatalf("identity changed for %q: %q, %v", tc.alternate, other, err)
+		}
+		client, err := ondemand.NewAskClient("", []string{tc.canonical}, ssrf.Policy{}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := client.Allow(t.Context(), tc.alternate); err != nil {
+			t.Fatalf("%s: %v", tc.alternate, err)
+		}
+	}
+	for _, name := range []string{"", "tenant.example.test:443", "[::1]", "*.example.test", "tenant..example.test"} {
+		if _, err := fastcert.OnDemandCertID(name); !errors.Is(err, fastcert.ErrValidation) {
+			t.Errorf("%q: %v", name, err)
+		}
 	}
 }
 

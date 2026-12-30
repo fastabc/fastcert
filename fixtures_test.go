@@ -31,6 +31,17 @@ func configureTestCert(t *testing.T, m *Manager, id string, autoRenew bool) {
 	}
 }
 
+func (m *Manager) ledger() storeAdapter {
+	return storeAdapter{store: m.store, scope: m.storeScope}
+}
+
+// Direct writes are test-only for seeding recovery and corruption fixtures;
+// production ledger mutations go through storeTx.
+func (a storeAdapter) Put(ctx context.Context, collection, id string, data []byte) error {
+	_, err := a.store.Put(ctx, objstore.Object{Key: a.key(collection, id), Data: data})
+	return translateStoreErr(err)
+}
+
 // limitedTxStore advertises a transaction size limit. beforeApply, when set,
 // runs once before the next Apply, e.g. to let a competing writer win after
 // the callback prepared its mutations; the real store checks stale revisions.

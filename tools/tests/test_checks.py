@@ -22,7 +22,7 @@ KIT = checks.KIT
 VERSION = "v0.3.0"
 
 
-def record(directory, requires=(), floor="1.25.5", role="sdk"):
+def record(directory, requires=(), floor="1.26.0", role="sdk"):
     return {"path": BASE if directory == "." else f"{BASE}/{directory}", "floor": floor,
             "role": role, "requires": dict.fromkeys(requires, VERSION), "manifest": {}}
 
@@ -42,7 +42,7 @@ class DependencyGates(unittest.TestCase):
     def https_paths(self, tags):
         paths = {BASE + "/https", BASE + "/https.test", KIT + "/tlsstore", KIT + "/fsx"}
         if tags:
-            paths.update({BASE, BASE + "/issuer/acmex", "golang.org/x/crypto/acme", "golang.org/x/sys/unix"})
+            paths.update({BASE, BASE + "/issuer/acmex", "golang.org/x/crypto/acme", "golang.org/x/sys/unix", *checks.HTTPS_ACME_INTERNAL})
         if "dns_" in tags:
             paths.update({BASE + "/dns/libdns", BASE + "/dns/prop", "github.com/libdns/libdns",
                           "github.com/miekg/dns", *checks.X_NET_DNS})
@@ -70,6 +70,16 @@ class DependencyGates(unittest.TestCase):
                     BASE + "/dns/libdns", "golang.org/x/crypto/acme"):
             with self.subTest(dep=dep), self.assertRaises(ValueError):
                 checks.assert_https_packages(paths | {dep}, "")
+
+    def test_acme_internal_shared_helpers_are_exact_and_tagged(self):
+        for path in checks.HTTPS_ACME_INTERNAL:
+            with self.assertRaises(ValueError):
+                checks.assert_https_packages(self.https_paths("") | {path}, "")
+            for tags in checks.HTTPS_TAGS[1:]:
+                with self.assertRaises(ValueError):
+                    checks.assert_https_packages(self.https_paths(tags) - {path}, tags)
+                with self.assertRaises(ValueError):
+                    checks.assert_https_packages(self.https_paths(tags) | {path + "/unexpected"}, tags)
 
     def test_dns_socket_and_public_suffix_exceptions_are_exact_and_tagged(self):
         for tags in ("", "fastcert_acme"):
@@ -154,7 +164,7 @@ class TestMatrix(unittest.TestCase):
             self.assertEqual(test.call_count, len(records))
             test.reset_mock()
             checks.module_minimum(r)
-            self.assertCountEqual([c.args[1] for c in test.call_args_list], ["https", "test/pebble"])
+            self.assertCountEqual([c.args[1] for c in test.call_args_list], [".", "https", "dns/libdns", "test/pebble"])
             self.assertTrue(all(c.kwargs["floor"] for c in test.call_args_list))
             r.run.return_value = "go1.26.1\n"
             with self.assertRaisesRegex(ValueError, "exact Go minimum"):
@@ -303,8 +313,19 @@ class Consumers(unittest.TestCase):
                     evidence_sha256=evidence_sha256,
                     scope="public-proxy-sumdb-and-direct-origin", targets=rows)
 
+    def test_sdk_targets_require_one_declared_floor_and_include_every_sdk(self):
+        self.assertEqual(checks.sdk_targets(self.records), {
+            "1.26.0": {d: rec["path"] for d, rec in self.records.items() if rec["role"] == "sdk"}
+        })
+        for unsupported in ("1.25.5", "1.26.1", "1.27.5"):
+            records = dict(self.records, **{".": record(".", floor=unsupported)})
+            with self.assertRaisesRegex(ValueError, "no approved SDK verification toolchain"):
+                checks.sdk_targets(records)
+        with self.assertRaisesRegex(ValueError, "missing SDK verification floor"):
+            checks.sdk_targets({"cmd/fastcert": self.records["cmd/fastcert"]})
+
     def test_sdk_report_rejects_partial_wrong_source_or_skipped_fixture(self):
-        floor = "1.25.5"
+        floor = "1.26.0"
         def validate(report):
             checks.assert_sdk_report(report, VERSION, "a"*40, floor, checks.sdk_targets(self.records)[floor],
                                      "p"*64, "b"*40, "c"*40, "e"*64)
@@ -323,14 +344,13 @@ class Consumers(unittest.TestCase):
             mutate(bad)
             with self.assertRaises(ValueError):
                 validate(bad)
-        floor = "1.26.0"
         report = self.sdk_report(floor)
         validate(report)
-        report["targets"][0]["packages_built"] = []
+        next(row for row in report["targets"] if row["directory"] == "https")["packages_built"] = []
         with self.assertRaises(ValueError):
             validate(report)
 
-    def test_publication_requires_both_sdk_toolchains_and_full_report_before_https(self):
+    def test_publication_requires_sdk_toolchain_and_full_report_before_https(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             policy = root / checks.inventory.POLICY
@@ -342,7 +362,7 @@ class Consumers(unittest.TestCase):
             with mock.patch.object(checks, "published_sdk_source", return_value="a"*40), \
                     mock.patch.object(checks, "sdk_git", side_effect=["b"*40, "c"*40]), \
                     mock.patch.object(checks.subprocess, "check_output") as call:
-                with self.assertRaisesRegex(ValueError, "FASTCERT_SDK_GO_1255"):
+                with self.assertRaisesRegex(ValueError, "FASTCERT_SDK_GO_1260"):
                     checks.verify_published_sdk(r, VERSION, self.records)
                 call.assert_not_called()
             for floor, key in checks.SDK_TOOLCHAINS.items():
@@ -350,7 +370,7 @@ class Consumers(unittest.TestCase):
                 executable.touch()
                 r.env[key] = str(executable)
 
-            digests = {"1.25.5": "d"*64, "1.26.0": "e"*64}
+            digests = {"1.26.0": "e"*64}
             evidence_paths = {}
 
             def report(command, **kwargs):
@@ -383,7 +403,7 @@ class Consumers(unittest.TestCase):
                     mock.patch.object(checks, "https_consumer") as consumer:
                 checks.verify_published_sdk(r, VERSION, self.records)
                 self.assertEqual([c.args[0][1] for c in call.call_args_list],
-                                 ["version", "prefetch", "verify", "prefetch", "verify"])
+                                 ["version", "prefetch", "verify"])
                 deps.assert_called_once_with(r)
                 consumer.assert_called_once_with(r, "published", VERSION, self.records)
             for stale in ("v0.1.3\n", "v0.1.4\n"):

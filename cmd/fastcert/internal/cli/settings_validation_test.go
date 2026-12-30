@@ -105,6 +105,18 @@ func TestCLIPreservesOmittedSettingsAndResetsExplicitFields(t *testing.T) {
 	if got := readSettings(t, stateDir); !reflect.DeepEqual(got, before) {
 		t.Fatal("implicit renewal changed persisted config or version")
 	}
+	// Restating the same resolver list must not create a settings revision.
+	same, err := json.Marshal(map[string]any{"dns": map[string]any{"resolvers": before.RecursiveNameservers}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, same, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run("renew", "preserve.test")
+	if got := readSettings(t, stateDir); !reflect.DeepEqual(got, before) {
+		t.Fatal("restating the same resolvers changed persisted settings")
+	}
 	// Explicit zero and auto reset only the named fields. Empty resolver list
 	// is an explicit request to return to the system resolver.
 	if err := os.WriteFile(config, []byte(`{"dns":{"resolvers":[]}}`), 0600); err != nil {

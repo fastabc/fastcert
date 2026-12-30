@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"os"
@@ -44,8 +45,10 @@ func TestSelfSignedLifecycleDefaultLegoAndAlternateLayouts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected default lego key at %s: %v", keyPath, err)
 	}
-	if st, err := os.Stat(keyPath); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("expected 0600 permissions on private key, got %v (err=%v)", st.Mode().Perm(), err)
+	if st, err := os.Stat(keyPath); err != nil {
+		t.Fatal(err)
+	} else if st.Mode().Perm() != 0o600 {
+		t.Fatalf("private key permissions: %v", st.Mode().Perm())
 	}
 	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
 		t.Fatalf("exported lego keypair invalid: %v", err)
@@ -63,6 +66,43 @@ func TestSelfSignedLifecycleDefaultLegoAndAlternateLayouts(t *testing.T) {
 	}
 	if !strings.Contains(envOut, "export FASTCERT_CERT=") || !strings.Contains(envOut, certPath) || !strings.Contains(envOut, "export FASTCERT_KEY=") {
 		t.Fatalf("unexpected env export output:\n%s", envOut)
+	}
+
+	if !strings.Contains(envOut, "unset FASTCERT_ISSUER_CERT\n") || strings.Contains(envOut, "export FASTCERT_ISSUER_CERT=") {
+		t.Fatal("leaf-only env must clear an earlier issuer path", envOut)
+	}
+	// A previous generation may have supplied an issuer. The next leaf-only
+	// export must remove its companion file rather than expose the stale chain.
+	issuerPath := filepath.Join(stateRoot, "certificates", "app.local.test.issuer.crt")
+	if err := os.WriteFile(issuerPath, []byte("stale issuer"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut = runCLI(t, []string{"export", "app.local.test", "--no-dotenv", "--path", stateRoot}, cli.Runtime{}); code != 0 {
+		t.Fatal(errOut)
+	}
+	if _, err := os.Lstat(issuerPath); !os.IsNotExist(err) {
+		t.Fatalf("stale issuer retained: %v", err)
+	}
+	// A previous CLI could export a leaf sharing the .issuer suffix. Do not
+	// mistake that leaf for our disposable companion when its key is present.
+	overlapKey := filepath.Join(stateRoot, "certificates", "app.local.test.issuer.key")
+	if err := os.WriteFile(overlapKey, []byte("unrelated fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(issuerPath, []byte("unrelated leaf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut = runCLI(t, []string{"export", "app.local.test", "--no-dotenv", "--path", stateRoot}, cli.Runtime{}); code == 0 || !strings.Contains(errOut, "conflicts") {
+		t.Fatalf("overlapping filename accepted: %d %s", code, errOut)
+	}
+	if got, err := os.ReadFile(issuerPath); err != nil || string(got) != "unrelated leaf" {
+		t.Fatalf("overlap changed: %q, %v", got, err)
+	}
+	if err := os.Remove(overlapKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(issuerPath); err != nil {
+		t.Fatal(err)
 	}
 
 	// 3. Export to flat and versioned layouts.
@@ -168,5 +208,36 @@ func TestShellQuoteSafety(t *testing.T) {
 	want := `'a'\''b $HOME ` + "`id`" + ` "x"` + "\ny'"
 	if got != want {
 		t.Fatalf("ShellQuote mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+}
+
+func TestLegoExportDoesNotReplaceAnotherRecord(t *testing.T) {
+	initAllTestProviders(t)
+	dir := t.TempDir()
+	output := filepath.Join(dir, "out")
+	run := func(id string) (int, string, string) {
+		return runCLI(t, []string{"run", "--no-dotenv", "--ca", "selfsigned",
+			"--path", filepath.Join(dir, id), "--out", output, "--id", id, "-d", "same.example.test"}, cli.Runtime{})
+	}
+	if code, _, errOut := run("first"); code != 0 {
+		t.Fatal(errOut)
+	}
+	base := filepath.Join(output, "certificates", "same.example.test")
+	old := make(map[string][]byte)
+	for _, suffix := range []string{".crt", ".key", ".json"} {
+		raw, err := os.ReadFile(base + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[suffix] = raw
+	}
+	if code, _, errOut := run("second"); code == 0 || !strings.Contains(errOut, "deploy_hook_failed") {
+		t.Fatalf("expected slot conflict, got %d: %s", code, errOut)
+	}
+	for suffix, want := range old {
+		got, err := os.ReadFile(base + suffix)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("slot changed after conflict: %s, %v", suffix, err)
+		}
 	}
 }

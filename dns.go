@@ -13,6 +13,7 @@ import (
 
 	"github.com/fastabc/fastkit/cryptox"
 	"github.com/fastabc/fastkit/domainmatch"
+	"github.com/fastabc/fastkit/errx"
 	"github.com/fastabc/fastkit/objstore"
 )
 
@@ -73,7 +74,8 @@ func normalizeDNSRouteName(raw string) string {
 // BuildDNSTarget computes the canonical DNS-01 target FQDN, optional CNAME target,
 // and TXT value for a domain identifier.
 func BuildDNSTarget(identifier, keyAuth, zone, cnameTarget string, ttl int) DNSTarget {
-	clean := strings.TrimPrefix(domainmatch.NormalizeDomain(identifier), "*.")
+	identifier = domainmatch.NormalizeDomain(identifier)
+	clean := strings.TrimPrefix(identifier, "*.")
 	fqdn := "_acme-challenge." + clean + "."
 	effective := fqdn
 	if c := normalizeDNSRouteName(cnameTarget); c != "" {
@@ -84,7 +86,7 @@ func BuildDNSTarget(identifier, keyAuth, zone, cnameTarget string, ttl int) DNST
 	}
 	token, _, _ := strings.Cut(keyAuth, ".")
 	return DNSTarget{
-		Identifier:    domainmatch.NormalizeDomain(identifier),
+		Identifier:    identifier,
 		Domain:        clean,
 		FQDN:          fqdn,
 		EffectiveFQDN: effective,
@@ -130,13 +132,22 @@ type resolvedDNSProvider struct {
 }
 
 func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, credentialID string) (resolvedDNSProvider, error) {
+	return m.lookupDNSProvider(ctx, providerName, credentialID, ErrDNSUnavailable)
+}
+
+// Diagnostic tools distinguish an unknown credential from an unavailable driver;
+// issuance treats a missing credential as an unavailable challenge.
+func (m *Manager) lookupDNSProvider(ctx context.Context, providerName, credentialID string, missingCredential error) (resolvedDNSProvider, error) {
+	if err := ctx.Err(); err != nil {
+		return resolvedDNSProvider{}, err
+	}
 	key, factory, desc := m.dnsRegistry.Resolve(providerName)
 	creds := map[string]string{}
 	var version string
 	if credentialID != "" {
 		row, err := m.ledgerFor(ctx).Get(ctx, CollDNSCreds, credentialID)
 		if errors.Is(err, ErrNotFound) {
-			return resolvedDNSProvider{}, ErrDNSUnavailable
+			return resolvedDNSProvider{}, missingCredential
 		}
 		if err != nil {
 			return resolvedDNSProvider{}, err
@@ -163,7 +174,7 @@ func (m *Manager) resolveDNSProviderDetails(ctx context.Context, providerName, c
 	}
 	prov, err := factory(creds)
 	if err != nil {
-		return resolvedDNSProvider{}, err
+		return resolvedDNSProvider{}, errx.SafeError("DNS provider initialization failed", err)
 	}
 	if nilDNSProvider(prov) {
 		return resolvedDNSProvider{}, ErrDNSUnavailable
@@ -309,7 +320,7 @@ func decodeDNSCredential(row objstore.Object) (DNSCredentialRecord, error) {
 	return rec, nil
 }
 
-func referencingCertsByCredential(ctx context.Context, store ledgerReader) (map[string][]string, error) {
+func referencingCertsByCredential(ctx context.Context, store ledgerLister) (map[string][]string, error) {
 	certs, err := listCertificateRecords(ctx, store)
 	if err != nil {
 		return nil, err

@@ -257,3 +257,45 @@ func TestTrustedResolverEndpoints(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverZoneFallsBackOnlyForUnavailableResolver(t *testing.T) {
+	const owner = "_acme-challenge.app.example.test."
+	for _, tc := range []struct {
+		name       string
+		rcode      int
+		foreignSOA bool
+	}{
+		{"server failure", dns.RcodeServerFailure, false},
+		{"refused", dns.RcodeRefused, false},
+		{"inconsistent evidence", dns.RcodeSuccess, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := withZoneServer(t, func(w dns.ResponseWriter, q *dns.Msg) {
+				msg := new(dns.Msg).SetRcode(q, tc.rcode)
+				msg.RecursionAvailable = true
+				if tc.foreignSOA {
+					msg.Ns = []dns.RR{testSOA("unrelated.test.")}
+				}
+				_ = w.WriteMsg(msg)
+			})
+			seen := make(chan string, 2)
+			second := withZoneServer(t, func(w dns.ResponseWriter, q *dns.Msg) {
+				seen <- q.Question[0].Name
+				msg := new(dns.Msg).SetReply(q)
+				msg.RecursionAvailable = true
+				msg.Ns = []dns.RR{testSOA("example.test.")}
+				_ = w.WriteMsg(msg)
+			})
+			zone, err := discoverZone(t.Context(), owner, []string{first, second})
+			if tc.foreignSOA {
+				if err == nil || zone != "" || len(seen) != 0 {
+					t.Fatalf("conflicting evidence must stop discovery: zone=%q err=%v fallback=%d", zone, err, len(seen))
+				}
+				return
+			}
+			if err != nil || zone != "example.test." || len(seen) != 1 || <-seen != owner {
+				t.Fatalf("fallback must retry the original owner: zone=%q err=%v", zone, err)
+			}
+		})
+	}
+}

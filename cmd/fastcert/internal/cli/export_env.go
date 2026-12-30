@@ -19,18 +19,16 @@ func FormatCertExports(rec fastcert.CertificateRecord, files PublishedFiles) str
 	var b strings.Builder
 	writeKV := func(k, v string) {
 		if v == "" {
+			fmt.Fprintf(&b, "unset %s\n", k)
 			return
 		}
 		fmt.Fprintf(&b, "export %s=%s\n", k, ShellQuote(v))
 	}
 	writeKV("FASTCERT_CERT_ID", rec.ID)
 	writeKV("FASTCERT_PRIMARY", primaryTargetFromRecord(rec))
-	if len(rec.Domains) > 0 {
-		writeKV("FASTCERT_DOMAINS", strings.Join(rec.Domains, ","))
-	}
-	if len(rec.IPs) > 0 {
-		writeKV("FASTCERT_IPS", strings.Join(rec.IPs, ","))
-	}
+	domains, ips := recordExportTargets(rec)
+	writeKV("FASTCERT_DOMAINS", strings.Join(domains, ","))
+	writeKV("FASTCERT_IPS", strings.Join(ips, ","))
 	writeKV("FASTCERT_LAYOUT", files.Layout)
 	writeKV("FASTCERT_CERT_DIR", files.Dir)
 	writeKV("FASTCERT_CERT", files.CertPath)
@@ -39,15 +37,16 @@ func FormatCertExports(rec fastcert.CertificateRecord, files PublishedFiles) str
 	writeKV("FASTCERT_ISSUER_CERT", files.IssuerPath)
 	writeKV("FASTCERT_LEAF_CERT", files.LeafPath)
 	writeKV("FASTCERT_META_FILE", files.MetaPath)
+	generation, notAfter := "", ""
 	if rec.CurrentGeneration > 0 {
-		writeKV("FASTCERT_GENERATION", strconv.FormatUint(rec.CurrentGeneration, 10))
-	}
-	if rec.CurrentInfo.SHA256Fingerprint != "" {
-		writeKV("FASTCERT_FINGERPRINT", rec.CurrentInfo.SHA256Fingerprint)
+		generation = strconv.FormatUint(rec.CurrentGeneration, 10)
 	}
 	if !rec.CurrentInfo.NotAfter.IsZero() {
-		writeKV("FASTCERT_NOT_AFTER", rec.CurrentInfo.NotAfter.UTC().Format(time.RFC3339))
+		notAfter = rec.CurrentInfo.NotAfter.UTC().Format(time.RFC3339)
 	}
+	writeKV("FASTCERT_GENERATION", generation)
+	writeKV("FASTCERT_FINGERPRINT", rec.CurrentInfo.SHA256Fingerprint)
+	writeKV("FASTCERT_NOT_AFTER", notAfter)
 	return b.String()
 }
 
