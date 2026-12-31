@@ -42,5 +42,176 @@
     "https",
     "issuer/lego",
     "issuer/acmex"
-  ]
+  ],
+  "docs": {
+    "include": [
+      "."
+    ],
+    "exclude": {
+      "docs/archive/": "Historical archived docs",
+      "docs/plans/archive/": "Historical archived plans"
+    },
+    "changelog": "CHANGELOG.md",
+    "version_refs": [
+      {
+        "path": "README.md",
+        "modules": [
+          "github.com/fastabc/fastcert",
+          "github.com/fastabc/fastcert/https",
+          "github.com/fastabc/fastcert/cmd/fastcert"
+        ]
+      },
+      {
+        "path": "README.zh.md",
+        "modules": [
+          "github.com/fastabc/fastcert",
+          "github.com/fastabc/fastcert/https",
+          "github.com/fastabc/fastcert/cmd/fastcert"
+        ]
+      },
+      {
+        "path": "https/README.md",
+        "modules": [
+          "github.com/fastabc/fastcert",
+          "github.com/fastabc/fastcert/https",
+          "github.com/fastabc/fastcert/cmd/fastcert"
+        ]
+      },
+      {
+        "path": "https/README.zh.md",
+        "modules": [
+          "github.com/fastabc/fastcert",
+          "github.com/fastabc/fastcert/https",
+          "github.com/fastabc/fastcert/cmd/fastcert"
+        ]
+      },
+      {
+        "path": "cmd/fastcert/README.md",
+        "modules": [
+          "github.com/fastabc/fastcert",
+          "github.com/fastabc/fastcert/https",
+          "github.com/fastabc/fastcert/cmd/fastcert"
+        ]
+      },
+      {
+        "path": "cmd/fastcert/README.zh.md",
+        "modules": [
+          "github.com/fastabc/fastcert",
+          "github.com/fastabc/fastcert/https",
+          "github.com/fastabc/fastcert/cmd/fastcert"
+        ]
+      }
+    ],
+    "github": "https://github.com/fastabc/fastcert",
+    "cli_dir": "cmd/fastcert"
+  },
+  "quality": {
+    "profiles": {
+      "root": {
+        "module": ".",
+        "packages": [
+          "./..."
+        ],
+        "goos": "linux",
+        "goarch": "amd64",
+        "cgo": false,
+        "tests": true,
+        "allow_package_prefixes": [
+          "github.com/fastabc/fastcert",
+          "github.com/fastabc/fastkit"
+        ],
+        "allow_modules": [
+          "github.com/fastabc/fastcert",
+          "github.com/fastabc/fastkit"
+        ]
+      }
+    },
+    "internal_import_exceptions": [
+      {
+        "from": "cmd/fastcert",
+        "package": "github.com/fastabc/fastcert/internal/presentation",
+        "reason": "HTTP and CLI share one redacted read-only operator view; keep it internal to the FastCert namespace."
+      },
+      {
+        "from": "issuer/acmex",
+        "package": "github.com/fastabc/fastcert/internal/issuerconfig",
+        "reason": "ACME adapters share validated signer, directory and EAB input checks; do not make these implementation helpers public API."
+      },
+      {
+        "from": "issuer/lego",
+        "package": "github.com/fastabc/fastcert/internal/issuerconfig",
+        "reason": "ACME adapters share validated signer, directory and EAB input checks; do not make these implementation helpers public API."
+      }
+    ]
+  },
+  "artifacts": {
+    "product": "fastcert",
+    "checksums": "SHA256SUMS",
+    "manifest": {
+      "file": "manifest.json",
+      "tag_prefix": "cmd/fastcert/",
+      "variant_field": true,
+      "canonical_checksums": true
+    },
+    "bundle": {
+      "file": "bundle.json",
+      "commit_file": "COMMIT",
+      "notes": [
+        "SDK.md",
+        "CLI.md"
+      ]
+    },
+    "variants": [
+      {
+        "role": "cli",
+        "variant": "full",
+        "os": [
+          "linux",
+          "darwin",
+          "windows"
+        ],
+        "arch": [
+          "amd64",
+          "arm64"
+        ],
+        "format": "auto",
+        "archive": "fastcert_{version_no_v}_{os}_{arch}.{ext}",
+        "binary": "{base}/fastcert{binary_ext}",
+        "files": [
+          "{binary}",
+          "{base}/LICENSE",
+          "{base}/README.md",
+          "{base}/README.zh.md"
+        ],
+        "required_directories": [
+          "{base}"
+        ]
+      },
+      {
+        "role": "cli",
+        "variant": "lite",
+        "os": [
+          "linux",
+          "darwin",
+          "windows"
+        ],
+        "arch": [
+          "amd64",
+          "arm64"
+        ],
+        "format": "auto",
+        "archive": "fastcert-lite_{version_no_v}_{os}_{arch}.{ext}",
+        "binary": "{base}/fastcert{binary_ext}",
+        "files": [
+          "{binary}",
+          "{base}/LICENSE",
+          "{base}/README.md",
+          "{base}/README.zh.md"
+        ],
+        "required_directories": [
+          "{base}"
+        ]
+      }
+    ]
+  }
 }

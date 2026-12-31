@@ -15,6 +15,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import checks
+import inventory
 import dist
 
 BASE = checks.BASE
@@ -371,31 +372,25 @@ class Consumers(unittest.TestCase):
                 r.env[key] = str(executable)
 
             digests = {"1.26.0": "e"*64}
-            evidence_paths = {}
 
             def report(command, **kwargs):
                 if command[1] == "version":
-                    return f"{checks.FASTRELEASE_VERSION}\n"
+                    return f"{inventory.FASTRELEASE_VERSION}\n"
                 floor = Path(command[-1]).name.removeprefix("go")
-                if command[1] == "prefetch":
-                    self.assertIn("--ref", command)
-                    self.assertIn("a"*40, command)
-                    self.assertIn("--version", command)
-                    self.assertIn(VERSION, command)
-                    self.assertIn("--evidence-out", command)
-                    evidence_paths[floor] = command[command.index("--evidence-out") + 1]
-                    return json.dumps(dict(commit="a"*40, policy_sha256=policy_sha,
-                                           policy_blob="b"*40, evidence_sha256=digests[floor]))
-                self.assertEqual(command[1], "verify")
+                self.assertEqual(command[1], "qualify")
+                self.assertIn("--version", command)
+                self.assertIn(VERSION, command)
                 self.assertIn("--published", command)
                 self.assertIn("--network", command)
                 self.assertIn("--trust-fixtures", command)
                 self.assertIn("--match-go", command)
-                self.assertEqual(command[command.index("--evidence") + 1], evidence_paths[floor])
-                self.assertEqual(command[command.index("--evidence-sha256") + 1], digests[floor])
+                self.assertNotIn("--source-mode", command)
+                prefetch = dict(commit="a"*40, policy_sha256=policy_sha,
+                                policy_blob="b"*40, evidence_sha256=digests[floor],
+                                targets=list(checks.sdk_targets(self.records)[floor]))
                 value = self.sdk_report(floor, evidence_sha256=digests[floor])
                 value["policy_sha256"] = policy_sha
-                return json.dumps(value)
+                return json.dumps(dict(scope=value["scope"], prefetch=prefetch, verification=value))
             with mock.patch.object(checks, "published_sdk_source", return_value="a"*40), \
                     mock.patch.object(checks, "sdk_git", side_effect=["b"*40, "c"*40]), \
                     mock.patch.object(checks.subprocess, "check_output", side_effect=report) as call, \
@@ -403,30 +398,30 @@ class Consumers(unittest.TestCase):
                     mock.patch.object(checks, "https_consumer") as consumer:
                 checks.verify_published_sdk(r, VERSION, self.records)
                 self.assertEqual([c.args[0][1] for c in call.call_args_list],
-                                 ["version", "prefetch", "verify"])
+                                 ["version", "qualify"])
                 deps.assert_called_once_with(r)
                 consumer.assert_called_once_with(r, "published", VERSION, self.records)
-            for stale in ("v0.1.3\n", "v0.1.4\n"):
+            for stale in ("v0.1.4\n", "v0.1.5\n"):
                 with mock.patch.object(checks, "published_sdk_source", return_value="a"*40), \
                         mock.patch.object(checks, "sdk_git", side_effect=["b"*40, "c"*40]), \
                         mock.patch.object(checks.subprocess, "check_output", return_value=stale) as call, \
                         mock.patch.object(checks, "https_consumer") as consumer:
-                    with self.assertRaisesRegex(ValueError, checks.FASTRELEASE_VERSION):
+                    with self.assertRaisesRegex(ValueError, inventory.FASTRELEASE_VERSION):
                         checks.verify_published_sdk(r, VERSION, self.records)
                     self.assertEqual(call.call_count, 1)
                     consumer.assert_not_called()
             with mock.patch.object(checks, "published_sdk_source", return_value="a"*40), \
                     mock.patch.object(checks, "sdk_git", side_effect=["b"*40, "c"*40]), \
-                    mock.patch.object(checks.subprocess, "check_output", side_effect=[f"{checks.FASTRELEASE_VERSION}\n", "{}"]), \
+                    mock.patch.object(checks.subprocess, "check_output", side_effect=[f"{inventory.FASTRELEASE_VERSION}\n", "{}"]), \
                     mock.patch.object(checks, "https_consumer") as consumer:
                 with self.assertRaisesRegex(ValueError, "evidence SHA-256"):
                     checks.verify_published_sdk(r, VERSION, self.records)
                 consumer.assert_not_called()
-            good_prefetch = json.dumps(dict(commit="a"*40, policy_sha256=policy_sha,
-                                            policy_blob="b"*40, evidence_sha256="d"*64))
+            good_prefetch = dict(commit="a"*40, policy_sha256=policy_sha,
+                                 policy_blob="b"*40, evidence_sha256="d"*64, targets=list(checks.sdk_targets(self.records)["1.26.0"]))
             with mock.patch.object(checks, "published_sdk_source", return_value="a"*40), \
                     mock.patch.object(checks, "sdk_git", side_effect=["b"*40, "c"*40]), \
-                    mock.patch.object(checks.subprocess, "check_output", side_effect=[f"{checks.FASTRELEASE_VERSION}\n", good_prefetch, "{}"]), \
+                    mock.patch.object(checks.subprocess, "check_output", side_effect=[f"{inventory.FASTRELEASE_VERSION}\n", json.dumps(dict(prefetch=good_prefetch, verification={}))]), \
                     mock.patch.object(checks, "https_consumer") as consumer:
                 with self.assertRaisesRegex(ValueError, "provenance"):
                     checks.verify_published_sdk(r, VERSION, self.records)
@@ -507,6 +502,20 @@ class FormatAndMakefileGates(unittest.TestCase):
                     else:
                         self.assertIn("--published", args)
                         self.assertIn("--network", args)
+
+            rehearsal = json.loads(run_make("fastrelease-qualify"))
+            self.assertIn("--source-mode", rehearsal)
+            self.assertIn("--match-go", rehearsal)
+            self.assertEqual(rehearsal[rehearsal.index("--version") + 1], "auto")
+            for mode in ("PUBLISHED=1", "RELEASE_CHECK=1"):
+                self.assertIn("exact VERSION", run_make("fastrelease-qualify", mode, expect=2))
+            run_make("fastrelease-qualify", "PUBLISHED=1", "RELEASE_CHECK=1", "VERSION=v0.5.0", expect=2)
+            formal = json.loads(run_make("fastrelease-qualify", "RELEASE_CHECK=1", "VERSION=v0.5.0"))
+            self.assertNotIn("--source-mode", formal)
+            self.assertIn("--ref", formal)
+            published = json.loads(run_make("fastrelease-qualify", "PUBLISHED=1", "VERSION=v0.4.0"))
+            self.assertIn("--published", published)
+            self.assertNotIn("--ref", published)
 
             pub_prefetch = json.loads(run_make(
                 "fastrelease-prefetch", "PUBLISHED=1", "VERSION=v0.3.0",

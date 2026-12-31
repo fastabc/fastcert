@@ -16,7 +16,6 @@ from dist import CLI_TAGS, assert_cli_packages, heavy, within
 
 BASE = inventory.BASE
 KIT = inventory.FASTKIT
-FASTRELEASE_VERSION = "v0.1.5"
 HTTPS_TAGS = ("", "fastcert_acme", "fastcert_acme,dns_cloudflare",
               "fastcert_acme,dns_tencentcloud",
               "fastcert_acme,dns_cloudflare,dns_tencentcloud")
@@ -532,33 +531,30 @@ def verify_published_sdk(r, version, records):
         go_paths[floor] = str(go)
     def run(*args):
         return subprocess.check_output([tool, *args], cwd=r.root, env=env, text=True)
-    require(run("version").strip() == FASTRELEASE_VERSION,
-            f"published SDK verification requires FastRelease {FASTRELEASE_VERSION}")
+    require(run("version").strip() == inventory.FASTRELEASE_VERSION,
+            f"published SDK verification requires FastRelease {inventory.FASTRELEASE_VERSION}")
     policy_args = ("--repo", ".", "--policy-path", inventory.POLICY)
-    with inventory.scratch("fastcert-sdk-evidence-") as tmp:
-        for floor, expected in targets.items():
-            go = go_paths[floor]
-            evidence = tmp / f"external-{floor}.json"
-            prefetch = json.loads(run(
-                "prefetch", *policy_args, "--ref", commit, "--version", version,
-                "--match-go", "--network", "--evidence-out", str(evidence),
-                "--timeout", "20m", "--go", go,
-            ))
-            digest = prefetch.get("evidence_sha256") if isinstance(prefetch, dict) else None
-            require(isinstance(prefetch, dict) and prefetch.get("commit") == commit
-                    and prefetch.get("policy_sha256") == policy_digest
-                    and prefetch.get("policy_blob") == policy_blob
-                    and isinstance(digest, str) and bool(re.fullmatch(r"[0-9a-f]{64}", digest)),
-                    f"published SDK Go {floor}: prefetch did not return exact commit, policy and evidence SHA-256")
-            report = json.loads(run(
-                "verify", *policy_args, "--published", "--version", version,
-                "--match-go", "--network", "--trust-fixtures",
-                "--evidence", str(evidence), "--evidence-sha256", digest,
-                "--timeout", "20m", "--go", go,
-            ))
-            assert_sdk_report(report, version, commit, floor, expected,
-                              policy_digest, policy_blob, fixture_blob, digest)
-            print(f"published SDK Go {floor}: verified {len(expected)} exact targets with public and direct-source evidence", flush=True)
+    for floor, expected in targets.items():
+        go = go_paths[floor]
+        qualification = json.loads(run(
+            "qualify", *policy_args, "--published", "--version", version,
+            "--match-go", "--network", "--trust-fixtures",
+            "--timeout", "40m", "--go", go,
+        ))
+        prefetch = qualification.get("prefetch") if isinstance(qualification, dict) else None
+        report = qualification.get("verification") if isinstance(qualification, dict) else None
+        digest = prefetch.get("evidence_sha256") if isinstance(prefetch, dict) else None
+        require(isinstance(prefetch, dict) and prefetch.get("commit") == commit
+                and prefetch.get("policy_sha256") == policy_digest
+                and prefetch.get("policy_blob") == policy_blob
+                and set(prefetch.get("targets", [])) == set(expected)
+                and isinstance(digest, str) and bool(re.fullmatch(r"[0-9a-f]{64}", digest)),
+                f"published SDK Go {floor}: qualify did not return exact commit, targets, policy and evidence SHA-256")
+        require(isinstance(report, dict) and qualification.get("scope") == report.get("scope"),
+                "SDK qualification lacks consistent public provenance")
+        assert_sdk_report(report, version, commit, floor, expected,
+                          policy_digest, policy_blob, fixture_blob, digest)
+        print(f"published SDK Go {floor}: verified {len(expected)} exact targets with public and direct-source evidence", flush=True)
     # FastRelease verifies the root manifest and fixture. Preserve FastCert's
     # exact complete transitive module/package purity gate from the same checkout.
     root_deps(r)

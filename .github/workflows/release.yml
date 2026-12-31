@@ -91,12 +91,10 @@ jobs:
                   print(f"{component}_{k}={str(v).lower() if isinstance(v, bool) else v}")
           PY
 
-      - name: Install fastrelease v0.1.5 (verified SHA-256)
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
-        uses: fastabc/fastrelease@f96f3775e8d1ac0a8c199a7fa69a3c584f4d795a # v0.1.5
+      - uses: fastabc/fastrelease@c72e642f644891292cf5c7374e8e735837c72e74 # v0.2.1
         with:
-          version: v0.1.5
-          sha256: 41e46e1afc6da48d8268c799a7996b141babe1128c1cd72bdd9941c9794aaf64
+          version: v0.2.1
+          sha256: 14311dd6c04769b8d31e72bfb72208cabd30d2fa862327b4fd9458a6ca4dc68f
 
       - name: Require complete immutable SDK and CLI tag set at the approved commit
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
@@ -105,11 +103,13 @@ jobs:
           SOURCE_COMMIT: ${{ steps.meta.outputs.commit }}
         run: |
           set -euo pipefail
+          test "$("$FASTRELEASE" version)" = v0.2.1
           "$FASTRELEASE" check --repo . --policy-path tools/release-policy.json --published --version "$SOURCE_VERSION"
+          make fastrelease-docs fastrelease-imports DOC_VERSION="$SOURCE_VERSION"
           "$FASTRELEASE" status --repo . --policy-path tools/release-policy.json --version "$SOURCE_VERSION" --remote-readback
           python3 tools/fastcert.py release verify-tags "$SOURCE_VERSION" --commit "$SOURCE_COMMIT" --remote origin
-          python3 tools/fastcert.py release notes "$SOURCE_VERSION" --component sdk --ref "$SOURCE_COMMIT" > "$RUNNER_TEMP/release-notes-sdk.md"
-          python3 tools/fastcert.py release notes "$SOURCE_VERSION" --component cli --ref "$SOURCE_COMMIT" > "$RUNNER_TEMP/release-notes-cli.md"
+          "$FASTRELEASE" notes extract --repo . --policy-path tools/release-policy.json --ref "$SOURCE_COMMIT" --version "$SOURCE_VERSION" --component sdk > "$RUNNER_TEMP/release-notes-sdk.md"
+          "$FASTRELEASE" notes extract --repo . --policy-path tools/release-policy.json --ref "$SOURCE_COMMIT" --version "$SOURCE_VERSION" --component cli > "$RUNNER_TEMP/release-notes-cli.md"
 
       - name: Verify public SDK provenance at Go 1.26.0 and HTTPS feature variants
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cmd/fastcert/v')
@@ -147,6 +147,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/fastcert.py dist verify --complete --version "$SOURCE_VERSION" --output "$RUNNER_TEMP/fastcert-dist"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/cmd/fastcert/v* ]]; then
+            "$FASTRELEASE" artifacts verify --repo . --ref "$GITHUB_SHA" --policy-path tools/release-policy.json --version "$SOURCE_VERSION" --dist-dir "$RUNNER_TEMP/fastcert-dist" --source-mode published
+          fi
           python3 tools/fastcert.py dist smoke --version "$SOURCE_VERSION" --output "$RUNNER_TEMP/fastcert-dist"
 
       - name: Stage verified release bundle and pinned notes
@@ -193,6 +196,10 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: false
+      - uses: fastabc/fastrelease@c72e642f644891292cf5c7374e8e735837c72e74 # v0.2.1
+        with:
+          version: v0.2.1
+          sha256: 14311dd6c04769b8d31e72bfb72208cabd30d2fa862327b4fd9458a6ca4dc68f
       - uses: actions/download-artifact@v8
         with:
           name: ${{ needs.validate.outputs.artifact-name }}
@@ -204,9 +211,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/fastcert.py release verify-tags "$SOURCE_VERSION" --commit "$SOURCE_COMMIT" --remote origin
+          "$FASTRELEASE" artifacts verify --repo . --ref "$SOURCE_COMMIT" --policy-path tools/release-policy.json --version "$SOURCE_VERSION" --dist-dir "$RUNNER_TEMP/release-bundle" --bundle --source-mode published
           python3 tools/fastcert.py dist verify-bundle --published --output "$RUNNER_TEMP/release-bundle" --commit "$SOURCE_COMMIT" --version "$SOURCE_VERSION"
-          python3 tools/fastcert.py release notes "$SOURCE_VERSION" --component sdk --ref "$SOURCE_COMMIT" > "$RUNNER_TEMP/recomputed-sdk.md"
-          python3 tools/fastcert.py release notes "$SOURCE_VERSION" --component cli --ref "$SOURCE_COMMIT" > "$RUNNER_TEMP/recomputed-cli.md"
+          "$FASTRELEASE" notes extract --repo . --ref "$SOURCE_COMMIT" --policy-path tools/release-policy.json --version "$SOURCE_VERSION" --component sdk > "$RUNNER_TEMP/recomputed-sdk.md"
+          "$FASTRELEASE" notes extract --repo . --ref "$SOURCE_COMMIT" --policy-path tools/release-policy.json --version "$SOURCE_VERSION" --component cli > "$RUNNER_TEMP/recomputed-cli.md"
           cmp "$RUNNER_TEMP/recomputed-sdk.md" "$RUNNER_TEMP/release-bundle/SDK.md"
           cmp "$RUNNER_TEMP/recomputed-cli.md" "$RUNNER_TEMP/release-bundle/CLI.md"
       - name: Publish SDK and verified CLI artifacts without overwriting existing assets

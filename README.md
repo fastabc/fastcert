@@ -186,7 +186,7 @@ make test-tools         # tooling regression tests
 make bench
 ```
 
-Install FastRelease v0.1.5 for the generic release gates and use the declared Go minimum for each module. FastCert is in active development; historical API compatibility is not a release gate. Changes to the current API, consumer integrations, and FastUI are checked together. The [tooling guide](tools/README.md) distinguishes local, candidate and published-source checks; see [release qualification](CHANGELOG.md#release-qualification) for the publication boundary. These validation commands do not create tags, publish releases or request certificates from a public CA or real DNS provider.
+Install FastRelease v0.2.1 for the generic release gates and use the declared Go minimum for each module. FastCert is in active development; historical API compatibility is not a release gate. Changes to the current API, consumer integrations, and FastUI are checked together. The [tooling guide](tools/README.md) distinguishes local, candidate and published-source checks; see [release qualification](CHANGELOG.md#release-qualification) for the publication boundary. These validation commands do not create tags, publish releases or request certificates from a public CA or real DNS provider.
 
 ## License
 

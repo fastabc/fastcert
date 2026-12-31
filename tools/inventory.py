@@ -24,6 +24,7 @@ SDK_GO_MINIMUM = "1.26.0"
 CLI_GO_MINIMUM = "1.27.5"
 ROLES = frozenset(("sdk", "cli", "integration"))
 POLICY = "tools/release-policy.json"
+FASTRELEASE_VERSION = "v0.2.1"
 _POLICY_ROLE_MAP = {"sdk": "sdk", "cli": "cli", "test": "integration"}
 _GO_FLOOR = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?")
 _VERSION = re.compile(

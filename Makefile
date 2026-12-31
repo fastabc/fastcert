@@ -4,7 +4,8 @@
 	build-cli dist dist-verify bench tidy tidy-check test-https check-https-deps \
 	test-https-consumer check-feature-deps check-module-minimum module-matrix api-check \
 	fastrelease-check fastrelease-plan fastrelease-status fastrelease-prepare-checksums \
-	fastrelease-prefetch fastrelease-candidate fastrelease-verify
+	fastrelease-prefetch fastrelease-candidate fastrelease-verify fastrelease-qualify \
+	fastrelease-matrix fastrelease-docs fastrelease-imports fastrelease-closure fastrelease-artifacts fastrelease-notes
 
 GO ?= go
 PYTHON ?= python3
@@ -31,7 +32,12 @@ FASTRELEASE_BASE_POLICY ?= $(if $(filter v0.2.0,$(BASE)),$(CURDIR)/tools/baselin
 FASTRELEASE_APIDIFF ?=
 FASTRELEASE_EVIDENCE ?=
 FASTRELEASE_EVIDENCE_SHA256 ?=
-FASTRELEASE_TIMEOUT ?= 20m
+FASTRELEASE_TIMEOUT ?= 40m
+FASTRELEASE_REF ?= HEAD
+FASTRELEASE_PROFILE ?= root
+DOC_VERSION ?= $(if $(filter dev,$(VERSION)),,$(VERSION))
+ARTIFACT_MODE ?= checkout
+NOTES_COMPONENT ?= sdk
 GOENV = GOWORK=off GOPRIVATE="$(GOPRIVATE)" GOPROXY="$(GOPROXY)" GOTOOLCHAIN=local
 GORUN = $(GOENV) "$(GO)"
 TOOL = $(GOENV) GO="$(GO)" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -B tools/fastcert.py
@@ -199,3 +205,41 @@ fastrelease-verify:
 		--version "$(VERSION)" $(if $(FASTRELEASE_TARGET),--target "$(FASTRELEASE_TARGET)",--match-go) \
 		$(if $(FASTRELEASE_EVIDENCE),--evidence "$(FASTRELEASE_EVIDENCE)" --evidence-sha256 "$(FASTRELEASE_EVIDENCE_SHA256)") \
 		--published --network --trust-fixtures --timeout "$(FASTRELEASE_TIMEOUT)" --go "$(GO)"
+
+
+# Frozen read-only FastRelease v0.2.1 qualification; ordinary dev/source rehearsal never
+# claims the signature candidate or public SDK publication gate.
+fastrelease-qualify:
+	@if [ "$(PUBLISHED)" = 1 ] && [ "$(RELEASE_CHECK)" = 1 ]; then echo 'Choose either PUBLISHED=1 or RELEASE_CHECK=1' >&2; exit 2; fi
+	@if [ "$(PUBLISHED)" = 1 ] || [ "$(RELEASE_CHECK)" = 1 ]; then \
+		case "$(VERSION)" in ""|dev|auto) echo 'An exact VERSION=vX.Y.Z is required for formal or published qualification' >&2; exit 2;; esac; \
+	fi
+	@GOWORK=off GOTOOLCHAIN=local "$(FASTRELEASE)" qualify --repo . --policy-path "$(FASTRELEASE_POLICY_PATH)" \
+		$(if $(filter 1,$(PUBLISHED)),--published --version "$(VERSION)",--ref "$(FASTRELEASE_REF)" --version "$(if $(filter 1,$(RELEASE_CHECK)),$(VERSION),$(FASTRELEASE_VERSION))" $(if $(filter 1,$(RELEASE_CHECK)),,--source-mode)) \
+		$(if $(FASTRELEASE_TARGET),--target "$(FASTRELEASE_TARGET)",--match-go) \
+		--network --trust-fixtures --timeout "$(FASTRELEASE_TIMEOUT)" --go "$(GO)"
+
+fastrelease-matrix:
+	@"$(FASTRELEASE)" modules --repo . --ref "$(FASTRELEASE_REF)" --policy-path "$(FASTRELEASE_POLICY_PATH)" --format github-matrix
+
+fastrelease-docs:
+	@set -e; version="$(DOC_VERSION)"; \
+		if [ -z "$$version" ]; then \
+			version="$$(git show "$(FASTRELEASE_REF):CHANGELOG.md" | sed -n 's/^## \[\(v[0-9][0-9A-Za-z.+-]*\)\].*/\1/p' | head -n 1)"; \
+		fi; test -n "$$version"; \
+		"$(FASTRELEASE)" docs check --repo . --ref "$(FASTRELEASE_REF)" --policy-path "$(FASTRELEASE_POLICY_PATH)" --version "$$version"
+
+fastrelease-imports:
+	@"$(FASTRELEASE)" check imports --repo . --ref "$(FASTRELEASE_REF)" --policy-path "$(FASTRELEASE_POLICY_PATH)"
+
+fastrelease-closure:
+	@"$(FASTRELEASE)" check closure --repo . --ref "$(FASTRELEASE_REF)" --policy-path "$(FASTRELEASE_POLICY_PATH)" \
+		--profile "$(FASTRELEASE_PROFILE)" --trust-source --go "$(GO)" --mod-cache "$$($(GO) env GOMODCACHE)"
+
+fastrelease-artifacts:
+	@"$(FASTRELEASE)" artifacts verify --repo . --ref "$(FASTRELEASE_REF)" --policy-path "$(FASTRELEASE_POLICY_PATH)" \
+		--version "$(DIST_VERSION)" --dist-dir "$(DIST_DIR)" --source-mode "$(ARTIFACT_MODE)"
+
+fastrelease-notes:
+	@"$(FASTRELEASE)" notes extract --repo . --ref "$(FASTRELEASE_REF)" --policy-path "$(FASTRELEASE_POLICY_PATH)" \
+		--version "$(VERSION)" --component "$(NOTES_COMPONENT)"

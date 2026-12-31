@@ -9,22 +9,15 @@ import argparse
 import json
 import os
 from pathlib import Path
-import posixpath
 import re
 import subprocess
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import inventory
 
 REPO = "fastabc/fastcert"
-GITHUB = f"https://github.com/{REPO}"
 CLI_DIR = "cmd/fastcert"
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-HEADING = re.compile(r"^ {0,3}(#{2,3})(?!#)[ \t]+(.+?)\s*$")
-LINK = re.compile(r"(\]\([ \t]*)(<[^>\n]+>|[^\s()<>]+)(?=(?:\s+[\"'][^\n]*?[\"'])?\s*\))")
-REFERENCE = re.compile(r"^( {0,3}\[[^\]\n]+\]:[ \t]*)(<[^>\n]+>|[^\s<>]+)")
-INLINE_CODE = re.compile(r"(`+)(.*?)\1(?!`)")
 
 
 class ReleaseError(ValueError):
@@ -88,106 +81,15 @@ def metadata(root, value, ref):
             "cli": {"title": f"{value} (CLI)", "tag": f"{CLI_DIR}/{value}", "latest": not pre}}
 
 
-def markdown_lines(lines):
-    """Yield (line, heading or None, fenced). Fence closers match type/length."""
-    fence = None
-    for line in lines:
-        marker = FENCE.match(line)
-        if fence is not None:
-            yield line, None, True
-            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
-                fence = None
-        elif marker and (marker[1][0] != "`" or "`" not in marker[2]):
-            fence = marker[1]
-            yield line, None, True
-        else:
-            heading = HEADING.match(line)
-            item = None
-            if heading:
-                title = re.sub(r"\s+#+\s*$", "", heading[2]).strip()
-                item = len(heading[1]), title
-            yield line, item, False
-    if fence is not None:
-        raise ReleaseError("unclosed Markdown code fence")
-
-
-def note_sections(changelog, value):
-    version(value)
-    lines = changelog.splitlines()
-    headings = [(i, *h) for i, (_, h, _) in enumerate(markdown_lines(lines)) if h]
-    version_header = re.compile(r"(?:\[" + re.escape(value) + r"\]|" + re.escape(value) + r")(?:\s+.*)?\Z")
-    matches = [i for i, level, title in headings if level == 2 and version_header.fullmatch(title)]
-    if len(matches) != 1:
-        raise ReleaseError(f"expected exactly one changelog version section for {value}")
-    start = matches[0]
-    end = next((i for i, level, _ in headings if i > start and level == 2), len(lines))
-    sub = [(i, title) for i, level, title in headings if start < i < end and level == 3]
-    if len(sub) != 2 or {title for _, title in sub} != {"SDK", "CLI"}:
-        raise ReleaseError("version section requires exactly one ### SDK and ### CLI (use #### for subsections)")
-    sections = {}
-    for n, (i, title) in enumerate(sub):
-        stop = sub[n + 1][0] if n + 1 < len(sub) else end
-        body = "\n".join(lines[i + 1:stop]).strip()
-        if not body:
-            raise ReleaseError(f"empty {title} notes for {value}")
-        sections[title.lower()] = body
-    return sections
-
-
-def pinned_destination(destination, commit):
-    bracket = destination.startswith("<")
-    value = destination[1:-1] if bracket else destination
-    try:
-        parts = urlsplit(value)
-    except ValueError as exc:
-        raise ReleaseError("invalid changelog link") from exc
-    if parts.scheme or parts.netloc or value.startswith("/"):
-        return destination
-    path = posixpath.normpath(parts.path or "CHANGELOG.md")
-    if path == ".":
-        path = ""
-    if path == ".." or path.startswith("../"):
-        raise ReleaseError("changelog link escapes repository root")
-    fixed = f"{GITHUB}/blob/{commit}/{quote(path, safe='/%')}"
-    if parts.query:
-        fixed += "?" + parts.query
-    if parts.fragment:
-        fixed += "#" + parts.fragment
-    return f"<{fixed}>" if bracket else fixed
-
-
-def pin_links(text, commit):
-    def replace(match):
-        return match[1] + pinned_destination(match[2], commit)
-
-    def plain(part):
-        return LINK.sub(replace, part)
-
-    out = []
-    for line, _, fenced in markdown_lines(text.splitlines()):
-        if fenced:
-            out.append(line)
-            continue
-        line = REFERENCE.sub(replace, line)
-        # Markdown inline code is not a link; preserve it verbatim.
-        pieces, at = [], 0
-        for code in INLINE_CODE.finditer(line):
-            pieces.extend((plain(line[at:code.start()]), code[0]))
-            at = code.end()
-        pieces.append(plain(line[at:]))
-        out.append("".join(pieces))
-    return "\n".join(out)
-
-
 def notes(root, value, component, ref):
     info = metadata(root, value, ref)
     if component not in ("sdk", "cli"):
         raise ReleaseError("unknown release component")
-    changelog = git(root, "show", f"{info['commit']}:CHANGELOG.md")
-    body = pin_links(note_sections(changelog, value)[component], info["commit"])
-    other = "cli" if component == "sdk" else "sdk"
-    counterpart = f"{GITHUB}/releases/tag/{info[other]['tag']}"
-    return body + f"\n\nSee also [{info[other]['title']}]({counterpart}).\n"
+    tool = os.environ.get("FASTRELEASE", "fastrelease")
+    if command(root, tool, "version").stdout.strip() != inventory.FASTRELEASE_VERSION:
+        raise ReleaseError(f"release notes require FastRelease {inventory.FASTRELEASE_VERSION}")
+    return command(root, tool, "notes", "extract", "--repo", ".", "--ref", info["commit"],
+                   "--policy-path", inventory.POLICY, "--version", value, "--component", component).stdout
 
 
 def tag_specs(modules, value):

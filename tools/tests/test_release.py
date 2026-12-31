@@ -27,7 +27,7 @@ Unreleased text.
 ## [v0.3.0] — 2026-01-01
 
 ### SDK
-- Pinned [integration](docs/host.md#setup).
+- Pinned [integration](docs/host.md#setup) and [guides](docs/).
 - [外部](https://example.test/path)
 - `[literal](not-a-link.md)`
 
@@ -56,43 +56,13 @@ Historical content without new headings.
 
 
 class NotesTest(unittest.TestCase):
-    def test_version_shape_and_unique_sections(self):
+    def test_version_shape(self):
         for bad in ("Unreleased", "0.3.0", "v01.3.0", "v1.2.3-01", "v1.2.3-", "v1.2.3+metadata",
                     "v1.2.3/other", "v1.2.3-alpha..2"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 release.version(bad)
         for good in ("v0.3.0", "v1.2.3-alpha.1", "v1.2.3-rc.0"):
             self.assertEqual(release.version(good), good)
-        sections = release.note_sections(CHANGELOG, VERSION)
-        self.assertIn("SDK-only information", sections["sdk"])
-        self.assertIn("### SDK", sections["sdk"])  # literal fenced text
-        self.assertNotIn("Full and Lite", sections["sdk"])
-        self.assertNotIn("Historical", sections["cli"])
-        self.assertIn("~~~sh\n### CLI\n~~~", sections["cli"])
-        for text in (
-            "## v0.3.0\n### SDK\n\n### CLI\nhello",
-            "## v0.3.0\n### SDK\nhello",
-            "## v0.3.0\n### SDK\nhello\n### SDK\nrepeat\n### CLI\nhello",
-            "## v0.3.0\n### SDK\nhello\n### CLI\nhello\n## v0.3.0\nagain",
-            "## Unreleased\n### SDK\nhello\n### CLI\nhello",
-            "## v0.3.0\n### SDK\nhello\n### CLI\n~~~\nunterminated",
-        ):
-            with self.subTest(text=text), self.assertRaises(ValueError):
-                release.note_sections(text, VERSION)
-        with self.assertRaises(ValueError):
-            release.note_sections(CHANGELOG, "v0.2.0")
-
-    def test_pin_relative_links_not_code_or_external(self):
-        commit = "a" * 40
-        text = release.pin_links(release.note_sections(CHANGELOG, VERSION)["sdk"], commit)
-        base = release.GITHUB + "/blob/" + commit
-        self.assertIn(base + "/docs/host.md#setup", text)
-        self.assertIn(base + "/docs/other.md", text)
-        self.assertIn("https://example.test/path", text)
-        self.assertEqual(text.count("(not-a-link.md)"), 2)
-        with self.assertRaisesRegex(ValueError, "escapes repository"):
-            release.pin_links("[bad](../outside.md)", commit)
-
     def test_remote_ssh_alias_resolves_only_expected_host(self):
         url = "git@github-fastabc:fastabc/fastcert.git"
         with mock.patch.object(release, "command") as ssh:
@@ -264,7 +234,12 @@ class ReleaseTest(unittest.TestCase):
         self.git("config", "user.signingkey", str(key))
         self.git("config", "gpg.ssh.allowedSignersFile", str(allowed))
         roles = {".": "sdk", "optional/driver": "sdk", "cmd/fastcert": "cli", "test/local": "test"}
-        self.write("tools/release-policy.json", json.dumps({"roles": roles}))
+        self.write("tools/release-policy.json", json.dumps({
+            "roles": roles, "docs": {"github": "https://github.com/fastabc/fastcert",
+                                     "cli_dir": "cmd/fastcert", "changelog": "CHANGELOG.md"}}))
+        self.write("docs/host.md", "# Host\n\n## Setup\n")
+        self.write("docs/other.md", "# Other\n")
+        self.write("get.sh", "#!/bin/sh\n")
         self.write("go.mod", f"module {BASE}\n\ngo 1.26.0\n\nrequire {inventory.FASTKIT} v0.2.0\n")
         self.write("optional/driver/go.mod", f"module {BASE}/optional/driver\n\ngo 1.26.0\n\nrequire {BASE} {VERSION}\n")
         self.write("cmd/fastcert/go.mod", f"module {BASE}/cmd/fastcert\n\ngo 1.27.5\n\nrequire {BASE}/optional/driver {VERSION}\n")
@@ -299,7 +274,10 @@ class ReleaseTest(unittest.TestCase):
 
     def test_notes_from_approved_commit_not_worktree_and_latest(self):
         old = release.notes(self.root, VERSION, "sdk", self.commit)
-        self.assertIn(self.commit, old)
+        self.assertIn(f"/blob/{self.commit}/docs/host.md#setup", old)
+        self.assertIn(f"/tree/{self.commit}/docs", old)
+        self.assertIn("[literal](not-a-link.md)", old)
+        self.assertNotIn("Full and Lite", old)
         self.assertIn(f"/releases/tag/{self.cli}", old)
         self.write("CHANGELOG.md", CHANGELOG.replace("SDK-only information", "Changed later"))
         self.sign_commit("later content")
@@ -313,6 +291,21 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(stable["sdk"]["latest"])
         self.assertTrue(prerelease["prerelease"])
         self.assertFalse(prerelease["cli"]["latest"])
+
+    def test_canonical_renderer_rejects_invalid_frozen_notes(self):
+        for changelog in (
+            "## v0.3.0\n### SDK\n\n### CLI\nhello",
+            "## v0.3.0\n### SDK\nhello",
+            "## v0.3.0\n### SDK\nhello\n### SDK\nrepeat\n### CLI\nhello",
+            "## v0.3.0\n### SDK\nhello\n### CLI\nhello\n## v0.3.0\nagain",
+            "## Unreleased\n### SDK\nhello\n### CLI\nhello",
+            "## v0.3.0\n### SDK\nhello\n### CLI\n~~~\nunterminated",
+            "## v0.3.0\n### SDK\n[outside](../outside)\n### CLI\nhello",
+        ):
+            self.write("CHANGELOG.md", changelog)
+            ref = self.sign_commit("invalid notes fixture")
+            with self.subTest(changelog=changelog), self.assertRaises(release.ReleaseError):
+                release.notes(self.root, VERSION, "sdk", ref)
 
     def test_dryrun_dirty_unsigned_and_wrong_sha_stop(self):
         result = release.tag_candidate(self.root, VERSION, None, "origin")
